@@ -1,4 +1,5 @@
 import json
+import subprocess
 import time
 from unittest.mock import Mock
 
@@ -232,3 +233,156 @@ def test_adb_ui_state_fails_closed_when_dumpsys_lacks_fields(power, window):
 
     with pytest.raises(E2EError, match="锁屏或屏幕几何"):
         adb.ui_state()
+
+
+ACTIVITY_WINDOW_XML = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node class="android.widget.TextView" package="com.aifei.testapp" text="底层页面" clickable="false" checked="false" bounds="[0,0][1080,200]" />
+  <node class="android.widget.Button" package="com.aifei.testapp" text="打开列表页" clickable="true" checked="false" bounds="[40,300][500,420]" />
+</hierarchy>"""
+
+DIALOG_WINDOW_XML = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node class="android.widget.TextView" package="com.aifei.testapp" text="测试对话框" clickable="false" checked="false" bounds="[80,800][1000,900]" />
+  <node class="android.widget.Button" package="com.aifei.testapp" text="确定" clickable="true" checked="false" bounds="[640,1200][900,1300]" />
+  <node class="android.widget.Button" package="com.aifei.testapp" text="取消" clickable="true" checked="false" bounds="[200,1200][500,1300]" />
+</hierarchy>"""
+
+SYSTEM_WINDOW_XML = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node class="android.widget.TextView" package="com.android.permissioncontroller" text="允许 AI飞测试 访问相机？" clickable="false" checked="false" bounds="[80,700][1000,820]" />
+  <node class="android.widget.Button" package="com.android.permissioncontroller" text="允许" clickable="true" checked="false" bounds="[640,1200][900,1300]" />
+</hierarchy>"""
+
+SHEET_WINDOW_XML = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node class="android.widget.Button" package="com.aifei.testapp" text="底部弹窗：选项一" clickable="true" checked="false" bounds="[80,1500][1000,1620]" />
+</hierarchy>"""
+
+
+def _labels(elements):
+    return [element["label"] for element in elements]
+
+
+def test_parse_ui_elements_separates_activity_and_dialog_windows():
+    from e2e_agent import parse_ui_elements
+
+    # uiautomator dump 只输出当前活动窗口：对话框夹具不含底层 Activity 节点。
+    dialog = parse_ui_elements(DIALOG_WINDOW_XML, 1080, 2400)
+    activity = parse_ui_elements(ACTIVITY_WINDOW_XML, 1080, 2400)
+
+    assert _labels(dialog) == ["测试对话框", "确定", "取消"]
+    assert _labels(activity) == ["底层页面", "打开列表页"]
+
+
+def test_parse_ui_elements_covers_system_window_and_bottom_sheet():
+    from e2e_agent import parse_ui_elements
+
+    assert _labels(parse_ui_elements(SYSTEM_WINDOW_XML, 1080, 2400)) == [
+        "允许 AI飞测试 访问相机？",
+        "允许",
+    ]
+    assert _labels(parse_ui_elements(SHEET_WINDOW_XML, 1080, 2400)) == ["底部弹窗：选项一"]
+
+
+def test_parse_ui_elements_reports_editable_and_checked_nodes():
+    from e2e_agent import parse_ui_elements
+
+    xml = """<hierarchy rotation="0">
+      <node class="android.widget.EditText" package="com.aifei.testapp" text="" clickable="true" checked="false" bounds="[40,300][500,420]" />
+      <node class="androidx.appcompat.widget.AppCompatEditText" package="com.aifei.testapp" text="" clickable="true" checked="false" bounds="[40,650][500,770]" />
+      <node class="android.widget.CheckBox" package="com.aifei.testapp" text="同意" clickable="true" checkable="true" checked="true" bounds="[40,500][500,620]" />
+      <node class="android.widget.Button" package="com.aifei.testapp" text="普通按钮" clickable="true" checkable="false" checked="false" bounds="[40,900][500,1020]" />
+      <node class="android.widget.CheckBox" package="com.aifei.testapp" text="未同意" clickable="true" checkable="true" checked="false" bounds="[40,1100][500,1220]" />
+    </hierarchy>"""
+
+    elements = parse_ui_elements(xml, 1080, 2400)
+
+    assert elements[0]["editable"] is True
+    assert elements[1]["editable"] is True
+    assert elements[2]["checked"] is True
+    assert elements[3]["checked"] is None
+    assert elements[4]["checked"] is False
+
+
+def test_parse_ui_elements_skips_nodes_outside_the_frame():
+    from e2e_agent import parse_ui_elements
+
+    xml = """<hierarchy rotation="0">
+      <node class="android.widget.Button" package="com.aifei.testapp" text="屏幕外" clickable="true" bounds="[2000,2000][2200,2200]" />
+    </hierarchy>"""
+
+    assert parse_ui_elements(xml, 1080, 2400) == []
+
+
+def test_parse_ui_elements_keeps_clipped_nodes_with_negative_bounds():
+    from e2e_agent import parse_ui_elements
+
+    xml = """<hierarchy rotation="0">
+      <node class="android.widget.Button" package="com.aifei.testapp" text="裁切按钮" clickable="true" bounds="[-100,300][400,420]" />
+    </hierarchy>"""
+
+    elements = parse_ui_elements(xml, 1080, 2400)
+
+    assert _labels(elements) == ["裁切按钮"]
+    assert elements[0]["nx"] == round(150 / 1080 * 1000)
+
+
+def test_parse_ui_elements_drops_layout_noise_but_keeps_clickable_containers():
+    from e2e_agent import parse_ui_elements
+
+    xml = """<hierarchy rotation="0">
+      <node class="android.widget.FrameLayout" package="com.aifei.testapp" text="" clickable="false" checkable="false" bounds="[0,0][1080,2400]" />
+      <node class="android.widget.LinearLayout" package="com.aifei.testapp" text="" clickable="true" checkable="false" bounds="[0,1200][1080,1400]" />
+    </hierarchy>"""
+
+    elements = parse_ui_elements(xml, 1080, 2400)
+
+    assert _labels(elements) == ["LinearLayout"]
+    assert elements[0]["clickable"] is True
+
+
+def test_parse_ui_elements_accepts_empty_tree_and_rejects_malformed_xml():
+    from e2e_agent import parse_ui_elements
+
+    assert parse_ui_elements('<hierarchy rotation="0" />', 1080, 2400) == []
+    with pytest.raises(E2EError, match="控件树为空响应"):
+        parse_ui_elements("   ", 1080, 2400)
+    with pytest.raises(E2EError, match="控件树"):
+        parse_ui_elements("not xml", 1080, 2400)
+
+
+def test_adb_ui_elements_uses_active_window_dump():
+    adb = Adb()
+    adb.shell_text = Mock(return_value=DIALOG_WINDOW_XML)
+
+    elements = adb.ui_elements(1080, 2400)
+
+    command = adb.shell_text.call_args.args[0]
+    assert "uiautomator dump" in command
+    assert "cat " in command
+    assert "am broadcast" not in command
+    assert "ui.json" not in command
+    assert _labels(elements) == ["测试对话框", "确定", "取消"]
+    assert elements[1]["nx"] == round(((640 + 900) / 2) / 1080 * 1000)
+
+
+def test_adb_ui_elements_propagates_observation_failure():
+    adb = Adb()
+    adb.shell_text = Mock(side_effect=E2EError("uiautomator dump 失败"))
+
+    with pytest.raises(E2EError, match="uiautomator dump 失败"):
+        adb.ui_elements(1080, 2400)
+
+
+def test_adb_run_wraps_command_timeouts(monkeypatch):
+    import e2e_agent
+
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd="adb", timeout=30)
+
+    monkeypatch.setattr(e2e_agent.subprocess, "run", timeout)
+    adb = Adb()
+
+    with pytest.raises(E2EError, match="超时"):
+        adb.run("shell", "uiautomator dump")

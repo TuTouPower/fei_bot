@@ -1,0 +1,15 @@
+{
+  "tid": "t010",
+  "attempt": 1,
+  "execution_id": "3a60d64fc22a4cb7a19dc2375680ad53",
+  "status": "done",
+  "branch": "t010_active_window_observation",
+  "base_sha": "f320ce0cc05a7279598c67f742bd1cc066aa6132",
+  "spec_source_sha": "f320ce0cc05a7279598c67f742bd1cc066aa6132",
+  "tests": "Python 语法、94 项 Python 单测（新增 16 项活动窗口观察用例）、Android Debug 构建与 lint 通过，模板契约 389 通过 / 1 跳过。",
+  "blackbox": "ADB 设备当前未连接（`adb devices` 为空），无法执行 `tests/e2e/test_testapp.py`；按 `testing.md` 用活动窗口 XML 夹具、运行时观察器与执行器替身测试替代验收。",
+  "review": "第 5 轮代码与测试 review 均 PASS、零 finding，`reviewed_scope=995605b0563838b3`；`TestUiDumpReceiver` 去留由既有 t019 决策。",
+  "review_scope": "995605b0563838b3",
+  "pending": [],
+  "findings": []
+}

@@ -57,6 +57,53 @@ E2EError = AgentRuntimeError
 WorkBuddy = WorkBuddyClient
 
 
+def parse_ui_elements(xml, width, height):
+    """解析当前活动窗口的 uiautomator 控件树。"""
+    if not xml or not xml.strip():
+        raise E2EError("控件树为空响应")
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError as error:
+        raise E2EError(f"控件树解析失败: {error}") from error
+    elements = []
+    for node in root.iter("node"):
+        bounds = re.findall(r"-?\d+", node.get("bounds", ""))
+        if len(bounds) != 4:
+            continue
+        left, top, right, bottom = map(int, bounds)
+        if left >= right or top >= bottom:
+            continue
+        center_x = (left + right) / 2
+        center_y = (top + bottom) / 2
+        if not (0 <= center_x < width and 0 <= center_y < height):
+            continue
+        text = (node.get("text") or "").strip()
+        description = (node.get("content-desc") or "").strip()
+        class_name = str(node.get("class", ""))
+        simple_class = class_name.rsplit(".", 1)[-1] or "View"
+        clickable = node.get("clickable") == "true"
+        editable = simple_class.endswith("EditText") or simple_class.endswith("AutoCompleteTextView")
+        checkable = node.get("checkable") == "true"
+        if not (text or description or clickable or editable or checkable):
+            continue
+        label = text or description or simple_class
+        checked = node.get("checked")
+        elements.append(
+            {
+                "label": label.replace("\n", " "),
+                "class": simple_class,
+                "clickable": clickable,
+                "editable": editable,
+                "checked": checked == "true"
+                if checkable and checked in ("true", "false")
+                else None,
+                "nx": round(center_x / width * 1000),
+                "ny": round(center_y / height * 1000),
+            }
+        )
+    return elements
+
+
 def pairing_config(state_dir):
     path = state_dir / "aifei_pairing.json"
     if not path.exists():
@@ -74,7 +121,10 @@ class Adb:
         if self.serial:
             command.extend(["-s", self.serial])
         command.extend(args)
-        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired as error:
+            raise E2EError(f"adb 命令超时: {' '.join(args)}") from error
         if check and result.returncode != 0:
             raise E2EError(result.stderr.strip() or result.stdout.strip() or f"adb 命令失败: {' '.join(args)}")
         return result.stdout
@@ -287,48 +337,12 @@ class Adb:
         raise E2EError(missing)
 
     def ui_elements(self, width, height):
-        self.shell(
-            f"am broadcast -a com.aifei.testapp.action.DUMP_UI "
-            f"-n {TEST_APP}/.TestUiDumpReceiver",
-            check=False,
+        xml = self.shell_text(
+            'xml=$(mktemp /data/local/tmp/aifei-ui.XXXXXX) || exit 1; '
+            'trap \'rm -f "$xml"\' EXIT; '
+            'uiautomator dump "$xml" >/dev/null && cat "$xml"'
         )
-        time.sleep(0.2)
-        raw = self.run("exec-out", "run-as", TEST_APP, "cat", "files/ui.json", check=False)
-        if not raw.strip():
-            return []
-        try:
-            nodes = json.loads(raw)
-        except json.JSONDecodeError:
-            return []
-        elements = []
-        for node in nodes:
-            left = int(node.get("left", 0))
-            top = int(node.get("top", 0))
-            right = int(node.get("right", 0))
-            bottom = int(node.get("bottom", 0))
-            center_x = (left + right) / 2
-            center_y = (top + bottom) / 2
-            if not (0 <= center_x < width and 0 <= center_y < height):
-                continue
-            label = (
-                str(node.get("text", "") or node.get("desc", "") or node.get("hint", ""))
-                .replace("\n", " ")
-                .strip()
-            )
-            if not label:
-                label = str(node.get("class", "控件"))
-            elements.append(
-                {
-                    "label": label,
-                    "class": str(node.get("class", "View")),
-                    "clickable": bool(node.get("clickable")),
-                    "editable": bool(node.get("editable")),
-                    "checked": node.get("checked") if isinstance(node.get("checked"), bool) else None,
-                    "nx": round(center_x / width * 1000),
-                    "ny": round(center_y / height * 1000),
-                }
-            )
-        return elements
+        return parse_ui_elements(xml, width, height)
 
     def stop_sharing(self):
         self.shell(f"am force-stop {APP}")
