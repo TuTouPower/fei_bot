@@ -1,0 +1,126 @@
+# AI 飞 (ai_fei) 项目交接文档 (Handoff)
+
+> 更新于 `2026-12-01T23:10:34+08:00`  
+
+## 当前目标
+
+Android App 负责采集和传输画面。Mac 接收画面，供模型和任务编排读取。手机上的点击、滑动、输入和启动应用由 ESP32 HID 外设执行。
+
+## 已完成（0.3.0）
+
+- **Android 取屏**。无障碍服务仅声明截图能力，移除了 App 内直接执行手机操作、录音、调用模型和读取控件树的路径。锁屏或熄屏时暂停采集，App 和通知栏均提供停止入口。
+- **Mac 接收端**。HTTPS 画面接收器使用配对文件鉴权，App 绑定 Wi-Fi 向配对的 Mac 发送 JPEG。接收端提供 `POST /frame` 和 `GET /frame`，只在内存保留最近一帧，约 5 秒后过期。[接收脚本](scripts/screen_receiver.py) · [配对与运行说明](README.md)
+- **NFC 拉起**。`MainActivity` 注册 `NDEF_DISCOVERED`，匹配 `aifei://wake`，同时保留 `VIEW` 深链入口。用 ADB 模拟 NFC Intent 验证了 App 已打开时的触发。
+- **USB 拉起**。注册 `USB_DEVICE_ATTACHED`，按 Espressif 厂商 ID `0x303A` 过滤。用 ADB 模拟 USB 附着 Intent 验证了拉起和自动共享。固件若使用其他 VID，需要同步修改 [`usb_device_filter.xml`](app/src/main/res/xml/usb_device_filter.xml)。
+- **自动共享**。配件触发后，在已启用取屏权限且已导入配对文件时自动开始共享；服务未连接或未配对时显示提示，条件就绪后自动继续。锁屏或熄屏时共享保持开启但暂停取帧，解锁后继续。停止共享后，新的 NFC/USB 触发会重新开始共享。
+- **构建与验证**。`assembleDebug`、`lintDebug` 通过。本轮用 ADB 模拟 NFC/USB Intent，确认能拉起 App 并出现共享通知。未解锁手机，因此本轮未验证解锁后的实际出帧和通知栏停止操作；上一轮已验证真实帧传输与停止后旧帧过期。
+- **现场状态**。魅族 20（Android 16）已安装 0.3.0 Debug APK，配对文件仍有效。测试后已停止共享并关闭 Mac 测试接收端。重装 APK 后 Flyme 可能保留无障碍开关但服务未绑定，本轮已重新绑定并确认服务在运行。其他应用的无障碍状态未改动。0.2.0 取屏版已提交，0.3.0 改动在本地工作区。
+
+## 未完成
+
+### 待实物验证的 App 入口
+
+| 项目 | 现在的状态和验收条件 |
+| --- | --- |
+| NFC 碰一碰 | 代码与 ADB 模拟已通过。用 NTAG215 写入 `aifei://wake`，在魅族 20 上验证息屏、锁屏、冷启动和重复碰卡。 |
+| USB 插入拉起 | 代码与 ADB 模拟已通过。待 ESP32-S3 固件确定 VID／PID 后验证设备枚举、首次系统确认弹窗、重复拔插，以及纯 HID 设备是否触发入口。 |
+| 自动共享 | 已实现。待解锁手机验证真实取帧，以及锁屏触发后解锁继续传输。 |
+
+### 待联调的系统闭环
+
+- **ESP32 输入**。ESP32-S3 固件、BLE／USB HID 配对及点击、滑动、输入尚未完成实物联调。
+- **Mac 决策与回读**。已有画面接收接口。仍需将画面接入 WorkBuddy，编排模型决策、ESP32 执行和执行后重新取帧。
+
+---
+
+## 历史快照（0.1.0）
+
+以下记录用于追溯旧版无障碍执行原型。0.2.0 的构建和运行按 README 操作。
+
+### 1. 旧版已完成事项
+
+#### 1.1 代码与仓库
+- **本地工程目录**：`ai_fei`
+- **GitHub 公开仓库**：https://github.com/TuTouPower/ai_fei （分支 `main`，初始提交 `1c76b37`）
+- **构建产物**：`./gradlew assembleDebug` 已通过（零 Kotlin 编译警告），产物 `app/build/outputs/apk/debug/app-debug.apk`（`13M`）。
+- **已实现模块（Phase 1 Android 无障碍闭环）**：
+  - `service/AiFeiAccessibilityService.kt`：Android 11+ `takeScreenshot()` 静默截图（无录屏确认弹窗）、`AccessibilityNodeInfo` 控件树摘要、归一化 `[0..1000]` 坐标 `tap` / `longPress` / `swipe` / `inputText`、`openApp`（优先常用中文应用包名映射，回落 `PackageManager` 查询）。
+  - `net/LlmVisionClient.kt`：OpenAI `/chat/completions` 多模态视觉决策客户端，接入 `workbuddy` 的 `hy4flash-free`（1M 上下文，支持图片输入）。
+  - `audio/WavAudioRecorder.kt` + `net/GroqWhisperClient.kt`：录制 `16kHz Mono 16-bit PCM WAV`，按 `omni_media` 项目的 Groq 客户端实现上传 Groq `whisper-large-v3`（`response_format=verbose_json`、`language=zh`、`temperature=0`、标点引导 `prompt`，支持可选 HTTP 代理）。
+  - `audio/VoiceTtsManager.kt`：系统中文 `TTS` 播报操作进度与最终回答。
+  - `agent/AgentCoordinator.kt` + `agent/SafetyGuard.kt`：完整「截图 → 决策 → 风险校验 → 执行」循环；支付/转账/输密码/删除类界面触发 `SafetyGuard` 暂停并在悬浮窗弹窗确认。
+  - `service/FloatingOverlayService.kt`：跨应用可拖动悬浮条（按住说话、中途停止、高风险确认）。
+  - `config/PermissionHealHelper.kt`：无障碍/悬浮窗/录音体检，支持在 ADB 授予 `WRITE_SECURE_SETTINGS` 后自动自愈重启无障碍服务。
+  - `ui/NfcTriggerActivity.kt`：支持写入 `aifei://wake` 的 `NTAG215` 标签一碰唤醒。
+  - `hardware/InputDriver.kt` + `hardware/Esp32BleStub.kt`：输入驱动抽象层与 ESP32 BLE HID 占位接口。
+
+#### 1.2 本地敏感配置隔离（重要）
+- 真实 API Key 与本地代理配置保存在 **`local.properties`**（已加入 `.gitignore`，**未提交到 GitHub**）。
+- 公开仓库提供占位模板 `local.properties.example`。
+- 关键参数已实测验证：
+  - **WorkBuddy Base URL**：`http://127.0.0.1:7864/v1`（本机 Mac `OrbStack` 监听 `*:7864`，同一 Wi-Fi 下可用 Mac 的局域网地址直连）。
+  - **真实免费模型 ID**：`hy4flash-free`（用户口头简称 `hy4-free`，通过 `GET /v1/models` 核实实际 `id` 为 `hy4flash-free`，`credits: x0.00`）。
+  - **Groq Whisper**：`https://api.groq.com/openai/v1/audio/transcriptions`，`model=whisper-large-v3`；密钥与调用细节参考 `omni_media` 项目的 Groq 转写实现。注意中国大陆直连 Groq 会返回 `403`，需通过本地代理（Mac `127.0.0.1:7890` + `adb reverse tcp:7890 tcp:7890`）或手机端境外 VPN。
+
+---
+
+### 2. 旧版联调环境
+
+#### 2.1 Mac 工具链（已通过 Homebrew 安装就绪）
+- JDK 17：`openjdk@17` (`17.0.21.1`) -> `/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home`（keg-only，未软链覆盖 `/usr/bin/java`，命令行构建需显式带 `JAVA_HOME`）
+- Android SDK：`android-commandlinetools` (`15859902`) -> `/opt/homebrew/share/android-commandlinetools`（已装 `platform-tools`、`platforms;android-35`、`build-tools;35.0.0`、`build-tools;34.0.0`）
+- Gradle：`9.9.3` 已安装，项目内带 Gradle `8.7` Wrapper (`./gradlew`)
+- `adb`：`/opt/homebrew/bin/adb`
+
+编译命令示例：
+```bash
+cd ai_fei
+JAVA_HOME="/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home" \
+ANDROID_HOME="/opt/homebrew/share/android-commandlinetools" \
+./gradlew assembleDebug
+```
+
+#### 2.2 魅族 20 真机状态（已无线 ADB 在线）
+- 设备标识与局域网 IP 不写入文档
+- 机型 / 系统：`MEIZU 20` / **Android 16 (SDK 36)**
+- 分辨率：`1080x2400`
+
+---
+
+### 3. 原订购硬件清单
+
+| 物品 | 规格与注意事项 |
+| :--- | :--- |
+| **ESP32-S3 开发板** | `ESP32-S3-DevKitC-1 N16R8`（16MB Flash / 8MB OPI PSRAM / 双 Type-C / CH343 / 已焊排针） |
+| **INMP441 I2S 麦克风** | 已焊排针。**接线避坑**：卖家详情页标的是旧款 ESP32 的 `GPIO32`，而 **ESP32-S3 N16R8 的 GPIO26~32 被 Flash/PSRAM 占用，绝对不能接！** 请改用空闲引脚（如 GPIO 4/5/6 或 4/15/16） |
+| **杜邦线** | `10cm` 公对公 + 母对母 + 公对母 共 120 根 |
+| **NFC 标签** | `NTAG215` 抗磁贴片 10 张，无需读卡器，手机装「NFC Tools」写入 `aifei://wake` 即可 |
+
+---
+
+### 4. 旧版待办记录
+
+#### P0：魅族 20 真机联调与适配（立刻可做）
+1. **一键安装并打通端口转发**：
+   ```bash
+   scripts/dev_meizu.sh
+   ```
+   确认无线 ADB 下 `adb reverse tcp:7864 tcp:7864` 与 `tcp:7890` 正常工作（如无法转发可改用 Mac 的局域网地址）。
+2. **首次权限配置与 Flyme/Android 16 实测**：
+   - 在手机上开启「AI 飞无障碍助手」与「悬浮窗」。
+   - 验证点「测试截图」能否拿到 `1080x2400` 截图与控件树。
+   - 验证「设置 -> 测试视觉大模型连通性」返回 `hy4flash-free` 的 `OK`。
+   - 测试「按住说话 -> Groq Whisper 转写 -> 自动执行打开微信/浏览/返回桌面」全链路。
+   - 测试 `WRITE_SECURE_SETTINGS` 自愈在 Flyme Android 16 上被杀后台后是否能自动拉起，并在 Flyme 手机管家中锁定后台与关闭电池优化。
+
+#### P1：Agent 稳定性与防卡死打磨
+2. **输入兜底**：部分第三方 App 禁用 `AccessibilityNodeInfo.ACTION_SET_TEXT`，补充剪贴板 `ClipboardManager` + 长按/点击粘贴兜底。
+3. **测试补全**：为 `LlmVisionClient.parseDecision` 和 `SafetyGuard.evaluateRisk` 增加 JUnit 单元测试；在设置页补一个「测试 Whisper 连通性」按钮。
+4. **NFC 标签验证**：用手机写入 `aifei://wake` 到 `NTAG215` 贴片，测试息屏/桌面一碰拉起悬浮条监听。
+
+#### P2：ESP32-S3 + INMP441 到货后硬件联调
+2. 将 Android 端 `Esp32BleStub` 实现为可配对、可自动切换的 `Esp32BleDriver`（无障碍正常时优先无障碍；遇到禁止无障碍截图/点击的页面或无障碍失效时由硬件接管）。
+
+---
+
+### 5. 开源合规提醒

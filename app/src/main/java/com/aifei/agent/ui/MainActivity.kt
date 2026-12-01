@@ -3,7 +3,9 @@ package com.aifei.agent.ui
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.usb.UsbManager
 import android.net.Uri
+import android.nfc.NfcAdapter
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -28,6 +30,7 @@ class MainActivity : AppCompatActivity() {
     private val prefs by lazy { getSharedPreferences("screen_receiver", MODE_PRIVATE) }
     private var pairing: ReceiverPairing? = null
     private var message: String? = null
+    private var autoSharePending = false
 
     private val importFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) importPairing(uri)
@@ -60,10 +63,53 @@ class MainActivity : AppCompatActivity() {
         }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                AiFeiAccessibilityService.state.collect { render() }
+                AiFeiAccessibilityService.state.collect {
+                    maybeStartAutoShare()
+                    render()
+                }
             }
         }
+        if (savedInstanceState == null) handleLaunchIntent(intent)
         render()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleLaunchIntent(intent)
+    }
+
+    private fun handleLaunchIntent(intent: Intent?) {
+        val uri = intent?.data
+        val accessory = when (intent?.action) {
+            NfcAdapter.ACTION_NDEF_DISCOVERED, Intent.ACTION_VIEW ->
+                uri?.scheme == "aifei" && uri.host == "wake"
+            UsbManager.ACTION_USB_DEVICE_ATTACHED -> true
+            else -> false
+        }
+        if (accessory) {
+            autoSharePending = true
+            maybeStartAutoShare()
+        }
+    }
+
+    private fun maybeStartAutoShare() {
+        if (!autoSharePending) return
+        val state = AiFeiAccessibilityService.state.value
+        if (state.sharing) {
+            autoSharePending = false
+            return
+        }
+        if (AiFeiAccessibilityService.instance == null) {
+            showMessage("等待取屏权限连接后自动开始共享")
+            return
+        }
+        if (pairing == null) {
+            showMessage("请先导入 Mac 接收端生成的配对文件")
+            return
+        }
+        autoSharePending = false
+        startSharing()
     }
 
     private fun importPairing(uri: Uri) {
@@ -79,6 +125,7 @@ class MainActivity : AppCompatActivity() {
                 prefs.edit().putString("pairing", json).apply()
                 pairing = config
                 showMessage(null)
+                maybeStartAutoShare()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

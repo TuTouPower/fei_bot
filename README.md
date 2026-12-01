@@ -27,6 +27,13 @@ Android 11+ 取屏客户端。用户开启共享后，App 通过无障碍服务�
    python3 scripts/screen_receiver.py fetch > .gradle/latest_screen.jpg
    ```
 
+## 配件拉起与自动共享
+
+- **NFC**：用 NFC Tools 往 NTAG215 写入 URI `aifei://wake`，碰一碰即可拉起 App。
+- **USB**：插入 ESP32-S3 后由系统按 USB 设备过滤拉起 App。当前过滤 Espressif 厂商 ID `0x303A`；固件改用其他 VID 时同步修改 [`usb_device_filter.xml`](app/src/main/res/xml/usb_device_filter.xml)。首次连接可能需要在系统弹窗中确认。
+- 触发拉起时，若已启用取屏权限并导入配对文件，App 会自动开始共享。锁屏或熄屏时先暂停，解锁后继续取帧。
+- 纯 HID 设备能否触发 USB 拉起取决于固件枚举和系统策略，需实物验证。
+
 ## 接收接口
 
 局域网接收端使用 HTTPS 和配对文件里的 Bearer Token。`POST /frame` 接收 `image/jpeg`，同时要求 `X-Screen-Width` 和 `X-Screen-Height`，其值为手机原始画面的像素尺寸。成功返回 `204`。`GET /frame` 返回最近一帧，响应头包含帧序号、帧龄和原始尺寸。无可用新帧时返回 `404`。接收服务仅在内存中保存最近一帧。
