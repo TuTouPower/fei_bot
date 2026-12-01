@@ -9,10 +9,13 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Handler
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
+import com.aifei.agent.net.ConnectionPhase
 import com.aifei.agent.net.ReceiverPairing
+import com.aifei.agent.net.ReconnectBackoffPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +32,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.Executors
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
@@ -36,7 +41,9 @@ import kotlin.math.roundToInt
 internal data class SharingState(
     val connected: Boolean = false,
     val sharing: Boolean = false,
-    val message: String = "未共享"
+    val phase: ConnectionPhase = ConnectionPhase.IDLE,
+    val message: String = "未共享",
+    val detail: String? = null
 )
 
 class AiFeiAccessibilityService : AccessibilityService() {
@@ -76,7 +83,12 @@ class AiFeiAccessibilityService : AccessibilityService() {
     internal fun startSharing(pairing: ReceiverPairing) {
         if (sharingJob != null || !canShowControls()) return
         controls.show()
-        status.value = SharingState(connected = true, sharing = true, message = "正在连接接收端…")
+        status.value = SharingState(
+            connected = true,
+            sharing = true,
+            phase = ConnectionPhase.CONNECTING,
+            message = "正在连接接收端…"
+        )
         sharingJob = scope.launch(start = CoroutineStart.LAZY) {
             val wifiNetworks = linkedSetOf<Network>()
             val wifiCallback = object : ConnectivityManager.NetworkCallback() {
@@ -90,7 +102,10 @@ class AiFeiAccessibilityService : AccessibilityService() {
             }
             val request = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build()
             connectivity.registerNetworkCallback(request, wifiCallback, Handler(mainLooper))
+            val throttle = FrameThrottlePolicy()
+            val backoff = ReconnectBackoffPolicy()
             var sent = 0
+            var lastSuccessTime: String? = null
             try {
                 while (isActive) {
                     if (!canShowControls()) {
@@ -99,26 +114,79 @@ class AiFeiAccessibilityService : AccessibilityService() {
                     }
                     val wifi = wifiNetworks.lastOrNull()
                     if (!canCapture()) {
-                        report("屏幕已锁定或熄屏，暂停共享")
-                    } else if (wifi == null) {
-                        report("等待连接 Wi-Fi")
-                    } else {
-                        try {
-                            val frame = withTimeoutOrNull(4_000L) { captureFrame() }
-                            when {
-                                !canCapture() -> report("屏幕已锁定或熄屏，暂停共享")
-                                frame == null -> report("当前画面无法捕获，等待下一帧")
-                                else -> {
+                        throttle.reset()
+                        backoff.reset()
+                        report(ConnectionPhase.PAUSED, "屏幕已锁定或熄屏，暂停共享")
+                        delay(IDLE_POLL_INTERVAL_MS)
+                        continue
+                    }
+                    if (wifi == null) {
+                        throttle.reset()
+                        backoff.reset()
+                        report(ConnectionPhase.PAUSED, "等待连接 Wi-Fi")
+                        delay(IDLE_POLL_INTERVAL_MS)
+                        continue
+                    }
+
+                    val captured = withTimeoutOrNull(CAPTURE_TIMEOUT_MS) { captureBitmap() }
+                    if (!canCapture()) {
+                        captured?.bitmap?.recycle()
+                        throttle.reset()
+                        backoff.reset()
+                        report(ConnectionPhase.PAUSED, "屏幕已锁定或熄屏，暂停共享")
+                        delay(IDLE_POLL_INTERVAL_MS)
+                        continue
+                    }
+                    if (captured == null) {
+                        report(ConnectionPhase.PAUSED, "当前画面无法捕获，等待下一帧")
+                        delay(IDLE_POLL_INTERVAL_MS)
+                        continue
+                    }
+
+                    val nextDelayMs = try {
+                        val nowMs = SystemClock.elapsedRealtime()
+                        val decision = throttle.evaluate(
+                            fingerprint = captured.fingerprint,
+                            nowMs = nowMs,
+                            forceSend = backoff.consecutiveFailures > 0
+                        )
+                        if (!decision.shouldSend) {
+                            val text = SharingStatusFormatter.connected(sent, decision.isThrottled, lastSuccessTime)
+                            report(ConnectionPhase.CONNECTED, text.message, text.detail)
+                            decision.nextDelayMs
+                        } else {
+                            val frame = encode(captured.bitmap)
+                            if (frame == null) {
+                                report(ConnectionPhase.PAUSED, "当前画面编码失败，等待下一帧")
+                                IDLE_POLL_INTERVAL_MS
+                            } else {
+                                try {
                                     pairing.sendFrame(wifi, frame.jpeg, frame.screenWidth, frame.screenHeight)
+                                    throttle.markSent(captured.fingerprint, nowMs)
+                                    backoff.onSuccess()
                                     sent++
-                                    report("正在共享 · 已发送 $sent 帧")
+                                    lastSuccessTime = LocalTime.now().format(TIME_FORMATTER)
+                                    val text = SharingStatusFormatter.connected(
+                                        sentCount = sent,
+                                        isThrottled = decision.isThrottled,
+                                        lastSuccessTime = lastSuccessTime
+                                    )
+                                    report(ConnectionPhase.CONNECTED, text.message, text.detail)
+                                    decision.nextDelayMs
+                                } catch (e: IOException) {
+                                    val failure = backoff.onFailure(e.message)
+                                    val text = SharingStatusFormatter.failure(failure)
+                                    report(failure.phase, text.message, text.detail)
+                                    failure.delayMs
                                 }
                             }
-                        } catch (e: IOException) {
-                            report("等待接收端：${e.message ?: "连接失败"}")
+                        }
+                    } finally {
+                        if (!captured.bitmap.isRecycled) {
+                            captured.bitmap.recycle()
                         }
                     }
-                    delay(1_000L)
+                    delay(nextDelayMs)
                 }
             } finally {
                 connectivity.unregisterNetworkCallback(wifiCallback)
@@ -133,19 +201,24 @@ class AiFeiAccessibilityService : AccessibilityService() {
         sharingJob = null
         job?.cancel()
         controls.hide()
-        status.value = SharingState(connected = instance === this, message = message)
+        status.value = SharingState(
+            connected = instance === this,
+            phase = ConnectionPhase.IDLE,
+            message = message,
+            detail = null
+        )
     }
 
-    private fun report(message: String) {
-        status.value = status.value.copy(message = message)
+    private fun report(phase: ConnectionPhase, message: String, detail: String? = null) {
+        status.value = status.value.copy(phase = phase, message = message, detail = detail)
     }
 
     private fun canCapture(): Boolean = power.isInteractive && !keyguard.isKeyguardLocked
 
-    private suspend fun captureFrame(): JpegFrame? = suspendCancellableCoroutine { continuation ->
+    private suspend fun captureBitmap(): CapturedBitmap? = suspendCancellableCoroutine { continuation ->
         takeScreenshot(Display.DEFAULT_DISPLAY, screenshotExecutor, object : TakeScreenshotCallback {
             override fun onSuccess(result: ScreenshotResult) {
-                val frame = result.hardwareBuffer.use { buffer ->
+                val captured = result.hardwareBuffer.use { buffer ->
                     if (!continuation.isActive) return
                     runCatching {
                         val hardware = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
@@ -155,10 +228,19 @@ class AiFeiAccessibilityService : AccessibilityService() {
                         } finally {
                             hardware.recycle()
                         }
-                        bitmap?.let { encode(it) }
+                        if (bitmap == null) {
+                            null
+                        } else {
+                            try {
+                                CapturedBitmap(bitmap, computeFingerprint(bitmap))
+                            } catch (t: Throwable) {
+                                bitmap.recycle()
+                                throw t
+                            }
+                        }
                     }.getOrNull()
                 }
-                continuation.resume(frame)
+                continuation.resume(captured)
             }
 
             override fun onFailure(errorCode: Int) {
@@ -167,35 +249,48 @@ class AiFeiAccessibilityService : AccessibilityService() {
         })
     }
 
-    private fun encode(bitmap: Bitmap): JpegFrame? {
-        try {
-            val ratio = (1_600f / maxOf(bitmap.width, bitmap.height)).coerceAtMost(1f)
-            val scaled = if (ratio < 1f) {
-                Bitmap.createScaledBitmap(
-                    bitmap,
-                    (bitmap.width * ratio).roundToInt().coerceAtLeast(1),
-                    (bitmap.height * ratio).roundToInt().coerceAtLeast(1),
-                    true
-                )
-            } else {
-                bitmap
-            }
-            try {
-                val jpeg = ByteArrayOutputStream()
-                if (!scaled.compress(Bitmap.CompressFormat.JPEG, 75, jpeg)) return null
-                return JpegFrame(jpeg.toByteArray(), bitmap.width, bitmap.height)
-            } finally {
-                if (scaled !== bitmap) scaled.recycle()
-            }
+    private fun computeFingerprint(bitmap: Bitmap): FrameFingerprint {
+        val thumb = Bitmap.createScaledBitmap(bitmap, FINGERPRINT_SIZE, FINGERPRINT_SIZE, true)
+        return try {
+            val samples = IntArray(FINGERPRINT_SIZE * FINGERPRINT_SIZE)
+            thumb.getPixels(samples, 0, FINGERPRINT_SIZE, 0, 0, FINGERPRINT_SIZE, FINGERPRINT_SIZE)
+            FrameFingerprint(samples)
         } finally {
-            bitmap.recycle()
+            if (thumb !== bitmap) thumb.recycle()
         }
     }
+
+    private fun encode(bitmap: Bitmap): JpegFrame? {
+        val ratio = (1_600f / maxOf(bitmap.width, bitmap.height)).coerceAtMost(1f)
+        val scaled = if (ratio < 1f) {
+            Bitmap.createScaledBitmap(
+                bitmap,
+                (bitmap.width * ratio).roundToInt().coerceAtLeast(1),
+                (bitmap.height * ratio).roundToInt().coerceAtLeast(1),
+                true
+            )
+        } else {
+            bitmap
+        }
+        return try {
+            val jpeg = ByteArrayOutputStream()
+            if (!scaled.compress(Bitmap.CompressFormat.JPEG, 75, jpeg)) return null
+            JpegFrame(jpeg.toByteArray(), bitmap.width, bitmap.height)
+        } finally {
+            if (scaled !== bitmap) scaled.recycle()
+        }
+    }
+
+    private data class CapturedBitmap(val bitmap: Bitmap, val fingerprint: FrameFingerprint)
 
     private data class JpegFrame(val jpeg: ByteArray, val screenWidth: Int, val screenHeight: Int)
 
     companion object {
         private const val TAG = "AiFeiScreen"
+        private const val IDLE_POLL_INTERVAL_MS = 1_000L
+        private const val CAPTURE_TIMEOUT_MS = 4_000L
+        private const val FINGERPRINT_SIZE = 32
+        private val TIME_FORMATTER = DateTimeFormatter.ofPattern("HH:mm:ss")
         private val status = MutableStateFlow(SharingState())
         internal val state = status.asStateFlow()
         internal var instance: AiFeiAccessibilityService? = null

@@ -9,6 +9,7 @@ import android.nfc.NfcAdapter
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.View
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.Lifecycle
@@ -167,5 +168,8 @@ class MainActivity : AppCompatActivity() {
         binding.btnShare.isEnabled = state.connected && pairing != null
         binding.btnShare.text = if (state.sharing) "停止共享" else getString(R.string.start_sharing)
         binding.tvStatus.text = message ?: state.message
+        val detail = if (message == null) state.detail else null
+        binding.tvDetail.text = detail
+        binding.tvDetail.visibility = if (detail.isNullOrBlank()) View.GONE else View.VISIBLE
     }
 }
