@@ -52,7 +52,7 @@ Android App 负责采集和传输画面。Mac 接收画面，供模型和任务�
 
 #### 1.1 代码与仓库
 - **本地工程目录**：`ai_fei`
-- **GitHub 公开仓库**：https://github.com/TuTouPower/ai_fei （分支 `main`，初始提交 `1c76b37`）
+- **GitHub 公开仓库**：https://github.com/TuTouPower/fei_bot （分支 `main`，初始提交 `1c76b37`）
 - **构建产物**：`./gradlew assembleDebug` 已通过（零 Kotlin 编译警告），产物 `app/build/outputs/apk/debug/app-debug.apk`（`13M`）。
 - **已实现模块（Phase 1 Android 无障碍闭环）**：
   - `service/AiFeiAccessibilityService.kt`：Android 11+ `takeScreenshot()` 静默截图（无录屏确认弹窗）、`AccessibilityNodeInfo` 控件树摘要、归一化 `[0..1000]` 坐标 `tap` / `longPress` / `swipe` / `inputText`、`openApp`（优先常用中文应用包名映射，回落 `PackageManager` 查询）。
