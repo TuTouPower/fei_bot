@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">AI 飞助手</string>
+    <string name="accessibility_service_label">AI 飞无障碍助手</string>
+    <string name="accessibility_service_description">用于静默读取屏幕界面与截图、代您自动点击和输入文字，并支持支付与删除前的安全确认。</string>
+</resources>

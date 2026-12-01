@@ -1,0 +1,10 @@
+sdk.dir=/opt/homebrew/share/android-commandlinetools
+workbuddy.baseUrl=http://127.0.0.1:7864/v1
+workbuddy.apiKey=YOUR_LLM_API_KEY
+workbuddy.model=hy4flash-free
+groq.url=https://api.groq.com/openai/v1/audio/transcriptions
+groq.apiKey=YOUR_GROQ_API_KEY
+groq.model=whisper-large-v3
+mac.lanIp=192.168.1.100
+proxy.host=127.0.0.1
+proxy.port=7890
