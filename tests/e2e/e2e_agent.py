@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -26,11 +27,9 @@ from agent_runtime import (
     APP,
     APP_ALIASES,
     MAIN_ACTIVITY,
-    NFC_ACTION,
     SYSTEM_PROMPT,
     TEST_APP,
     TEST_HOME,
-    WAKE_URI,
     AgentRuntime,
     AgentRuntimeError,
     RuntimeConfig,
@@ -228,9 +227,37 @@ class Adb:
         return "unknown"
 
     def start_sharing(self):
-        self.shell(
-            f"am start -W -a {NFC_ACTION} -d {WAKE_URI} -n {MAIN_ACTIVITY}"
+        self.shell(f"am start -W -n {MAIN_ACTIVITY}")
+        xml = self.shell_text(
+            'xml=$(mktemp /data/local/tmp/aifei-share.XXXXXX) || exit 1; '
+            'trap \'rm -f "$xml"\' EXIT; '
+            'uiautomator dump "$xml" >/dev/null && cat "$xml"'
         )
+        missing = "无法点击「开始共享画面」，请确认取屏 App 在前台、已配对并启用取屏权限"
+        try:
+            view = ET.fromstring(xml)
+        except ET.ParseError as error:
+            raise E2EError(missing) from error
+
+        for node in view.iter("node"):
+            if node.get("resource-id") != f"{APP}:id/btnShare" or node.get("package") != APP:
+                continue
+            if node.get("text") == "停止共享":
+                return
+            if (
+                node.get("text") != "开始共享画面"
+                or node.get("enabled") != "true"
+                or node.get("clickable") != "true"
+            ):
+                break
+            bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
+            if bounds and self.current_package() == APP:
+                left, top, right, bottom = map(int, bounds.groups())
+                if left < right and top < bottom:
+                    self.shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
+                    return
+            break
+        raise E2EError(missing)
 
     def ui_elements(self, width, height):
         self.shell(

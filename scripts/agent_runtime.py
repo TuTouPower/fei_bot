@@ -21,8 +21,6 @@ APP = "com.aifei.agent"
 MAIN_ACTIVITY = f"{APP}/.ui.MainActivity"
 ACCESSIBILITY = f"{APP}/{APP}.service.AiFeiAccessibilityService"
 ACCESSIBILITY_LABEL = "AI 飞画面采集"
-NFC_ACTION = "android.nfc.action.NDEF_DISCOVERED"
-WAKE_URI = "aifei://wake"
 TEST_APP = "com.aifei.testapp"
 TEST_HOME = f"{TEST_APP}/.TestHomeActivity"
 

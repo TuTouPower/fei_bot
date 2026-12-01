@@ -8,7 +8,7 @@
 - branch：`main`
 - head_commit：以当前 `git rev-parse HEAD` 为准（历史已重写，哈希与旧记录不同）。
 - 已完成：
-    - 取屏 App（`src/app`，0.3.0）：无障碍截图，HTTPS 把 JPEG 发到配对的 Mac；NFC `aifei://wake` 与 USB `USB_DEVICE_ATTACHED` 拉起并自动共享；锁屏暂停取帧；通知栏停止。
+    - 取屏 App（`src/app`，0.3.0）：无障碍截图，HTTPS 把 JPEG 发到配对的 Mac；NFC `aifei://wake` 与 USB `USB_DEVICE_ATTACHED` 拉起 App，用户点「开始共享画面」后才开始共享；锁屏暂停取帧；通知栏停止。
     - Mac 接收端（`scripts/screen_receiver.py`）：TLS + Bearer 鉴权，`POST /frame` 与 `GET /frame`，内存只留最近一帧，约 5 秒过期。
     - 测试 App（`src/testapp`，0.1.0）：列表、表单、上传、相机、输入检测、标签页、控件与弹窗、WebView、媒体、画板；支持 `aifei-test://<页面>` 深链。
     - 确定性回归（`tests/e2e/test_testapp.py`）：11 类页面能力，魅族 20 解锁后全部通过。

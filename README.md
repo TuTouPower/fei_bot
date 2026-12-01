@@ -42,11 +42,11 @@ Gradle 工程在 `src/`，根目录用 `./src/gradlew -p src <task>` 调用；�
     python3 scripts/screen_receiver.py fetch > .gradle/latest_screen.jpg
     ```
 
-## 配件拉起与自动共享
+## 配件拉起与确认共享
 
 - **NFC**：用 NFC Tools 往 NTAG215 写入 URI `aifei://wake`，碰一碰即可拉起 App。
 - **USB**：插入 ESP32-S3 后由系统按 USB 设备过滤拉起 App。当前过滤 Espressif 厂商 ID `0x303A`；固件改用其他 VID 时同步修改 [`usb_device_filter.xml`](src/app/src/main/res/xml/usb_device_filter.xml)。首次连接可能需要在系统弹窗中确认。
-- 触发拉起时，若已启用取屏权限并导入配对文件，App 会自动开始共享。锁屏或熄屏时先暂停，解锁后继续取帧。
+- 配件和唤醒链接打开取屏 App。导入配对文件、启用取屏权限后，点「开始共享画面」授权本次共享。锁屏或熄屏时暂停取帧，解锁后继续。
 - 纯 HID 设备能否触发 USB 拉起取决于固件枚举和系统策略，需实物验证。
 
 ## ADB 端到端测试（模拟 ESP32）
@@ -83,7 +83,7 @@ Gradle 工程在 `src/`，根目录用 `./src/gradlew -p src <task>` 调用；�
     python3 tests/e2e/e2e_agent.py doctor
     ```
 
-3. 运行测试。脚本会自动启动 Mac 接收端、通过 NFC Intent 拉起取屏 App、从测试 App 首页开始，结束后停止共享。
+3. 运行测试。脚本启动 Mac 接收端，通过已授权的 ADB 打开取屏 App 并点击「开始共享画面」，再从测试 App 首页开始。结束后停止共享。
 
     ```bash
     python3 tests/e2e/e2e_agent.py run --goal "打开列表页，向下滚动直到看见列表底部文字，然后点返回首页回到测试 App 首页"
