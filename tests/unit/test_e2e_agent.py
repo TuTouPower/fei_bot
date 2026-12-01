@@ -1,6 +1,12 @@
 import json
+from unittest.mock import Mock
+
+import pytest
 
 from e2e_agent import (
+    Adb,
+    E2EError,
+    HidGestures,
     clamp_int,
     describe,
     element_signature,
@@ -59,3 +65,48 @@ def test_element_signature_is_stable():
     second = element_signature(elements)
     assert first == second
     assert json.loads(first)[0][0] == "开始共享"
+
+
+def test_adb_input_text_rejected_on_system_ui_before_sending():
+    adb = Adb()
+    adb.shell = Mock()
+    adb.current_package = Mock(return_value="com.android.systemui")
+
+    with pytest.raises(E2EError, match="测试 App"):
+        adb.input_text("hello")
+
+    assert adb.shell.call_count == 0
+
+
+def test_adb_input_text_allowed_on_test_app():
+    adb = Adb()
+    adb.shell = Mock()
+    adb.current_package = Mock(return_value="com.aifei.testapp")
+
+    adb.input_text("hello")
+
+    assert adb.shell.call_args.args == ("input text hello",)
+
+
+def test_hid_input_text_rejected_on_system_ui_before_sending():
+    adb = Adb()
+    adb.current_package = Mock(return_value="com.android.systemui")
+    adb._send_testapp_text = Mock()
+    bridge = Mock()
+
+    with pytest.raises(E2EError, match="测试 App"):
+        HidGestures(adb, bridge).input_text("hello")
+
+    bridge.type_text.assert_not_called()
+    bridge.send.assert_not_called()
+    adb._send_testapp_text.assert_not_called()
+
+
+def test_hid_input_text_allowed_on_test_app():
+    adb = Adb()
+    adb.current_package = Mock(return_value="com.aifei.testapp")
+    bridge = Mock()
+
+    HidGestures(adb, bridge).input_text("hello")
+
+    bridge.type_text.assert_called_once_with("hello")

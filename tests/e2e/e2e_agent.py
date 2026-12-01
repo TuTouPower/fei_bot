@@ -39,6 +39,7 @@ from agent_runtime import (
     element_signature,
     execute_action as execute,
     format_elements,
+    input_text_allowed,
     load_properties,
     normalize_decision,
     package_allowed,
@@ -178,6 +179,8 @@ class Adb:
         if not text:
             return
         package = self.current_package()
+        if not input_text_allowed(package):
+            raise E2EError(f"拒绝向 {package} 输入文字，仅测试 App 允许输入")
         router = ChineseInputRouter(
             ascii_sender=lambda chunk: self.shell("input text " + shlex.quote(chunk.replace(" ", "%s"))),
             key_sender=lambda combo: self.key({"space": "KEYCODE_SPACE", "enter": "KEYCODE_ENTER"}.get(combo, "KEYCODE_SPACE")),
@@ -331,6 +334,8 @@ class HidGestures:
 
     def input_text(self, text):
         package = self.adb.current_package()
+        if not input_text_allowed(package):
+            raise E2EError(f"拒绝向 {package} 输入文字，仅测试 App 允许输入")
         try:
             self.router.dispatch(text, package=package)
         except ChineseInputError as error:

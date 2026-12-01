@@ -115,7 +115,7 @@ python3 tests/e2e/e2e_agent.py run --executor hid --hid-host 127.0.0.1 --hid-por
 
 模拟桥把 `tap`/`swipe`/`type`/`homescreen` 等 HID 命令翻译成 ADB 动作；`open_app` 和最近任务仍走 ADB 以保证测试稳定。接上真实 ESP32 后，去掉模拟桥，把 `--hid-host` 和 `--hid-token` 指向固件配置即可。
 
-测试脚本只允许操作 `com.aifei.testapp` 和系统界面，遇到微信、抖音等第三方应用会立即停止。测试 App 的文本通过专用广播写入当前输入框，避免中文输入法把 ADB 按键重排；实体 ESP32 仍需自行处理输入法。系统文件选择器没有测试 App 的控件树，上传回归当前使用「使用内置示例文件」；真实文件选择器还需要更强的系统 UI 识别。截图和日志只写入 `.gradle/e2e` 和 `.gradle/screen_receiver`，不会提交到仓库。
+测试脚本只允许操作 `com.aifei.testapp` 和明确列出的系统界面包（桌面、状态栏、文件选择器、权限弹窗、系统设置），前缀相似的包会被拒绝；文字输入只对测试 App 放行，其它界面在点击前即拒绝。遇到微信、抖音等第三方应用会立即停止。测试 App 的文本通过专用广播写入当前输入框，避免中文输入法把 ADB 按键重排；实体 ESP32 仍需自行处理输入法。系统文件选择器没有测试 App 的控件树，上传回归当前使用「使用内置示例文件」；真实文件选择器还需要更强的系统 UI 识别。截图和日志只写入 `.gradle/e2e` 和 `.gradle/screen_receiver`，不会提交到仓库。
 
 ## ESP32 HID 固件（实现）
 

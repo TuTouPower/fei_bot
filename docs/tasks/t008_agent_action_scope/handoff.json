@@ -1,0 +1,15 @@
+{
+  "tid": "t008",
+  "attempt": 1,
+  "execution_id": "3bae26f3d37441b9891485ebe6302d62",
+  "status": "done",
+  "branch": "t008_agent_action_scope",
+  "base_sha": "1594f90fd9e36bca742695d09276dbea1608a7a7",
+  "spec_source_sha": "1594f90fd9e36bca742695d09276dbea1608a7a7",
+  "tests": "Python 语法、55 项 Python 单测（新增 8 项动作边界用例）、Android Debug 构建与 lint 通过，模板契约 389 通过 / 1 跳过。",
+  "blackbox": "魅族 20 已连接但处于 Dozing 锁屏，无法执行 `tests/e2e/test_testapp.py`；按 `testing.md` 用离线的运行时策略测试与 ADB/HID 执行器替身测试替代验收，系统界面包名按真机 `pm list packages` 核对。",
+  "review": "第 2 轮代码与测试 review 均 PASS，零 finding，reviewed_scope=`419f460e9c54908f`。",
+  "review_scope": "419f460e9c54908f",
+  "pending": [],
+  "findings": []
+}
