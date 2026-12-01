@@ -1,0 +1,15 @@
+{
+  "tid": "t001",
+  "attempt": 1,
+  "execution_id": "060c976d1f234b5d928c21cda15bc6b6",
+  "status": "done",
+  "branch": "t001_agent_runtime",
+  "base_sha": "57f3c36fbc16da360346497e6709ea0a3611be73",
+  "spec_source_sha": "57f3c36fbc16da360346497e6709ea0a3611be73",
+  "tests": "`python3 -m py_compile scripts/*.py tests/e2e/*.py` 通过；`pytest tests/unit -q` 31 passed；`pytest .repo_template/tests -q -m contract` 389 passed, 1 skipped",
+  "blackbox": "魅族 20 解锁 + `mock_hid_bridge.py` + `WORKBUDDY_MODEL=fast-model` 实测：`run_regression.py --mode vision_only`（`vision_only_list_and_back` 6 步 finished）与 `e2e_agent.py run` 中文输入「你好，测试」（4 步 finished）均通过",
+  "review": "Round 1 独立通用审查 PASS（零 finding，reviewed_scope `033ab78877bc4886`，AC-001~AC-005 均为 TICK-VALID）",
+  "review_scope": "033ab78877bc4886",
+  "pending": [],
+  "findings": []
+}
