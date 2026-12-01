@@ -12,7 +12,7 @@ if [[ ! -f secrets.h ]]; then
   exit 1
 fi
 
-FQBN="${FQBN:-esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=cdc,FlashSize=16M,PSRAM=opi,PartitionScheme=default_16MB}"
+FQBN="${FQBN:-esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=cdc,FlashSize=16M,PSRAM=opi,PartitionScheme=app3M_fat9M_16MB}"
 DEFS="-DUSE_ABS_MOUSE=${USE_ABS_MOUSE:-1}"
 arduino-cli compile \
   -b "$FQBN" \

@@ -1,0 +1,15 @@
+{
+  "tid": "t003",
+  "attempt": 1,
+  "execution_id": "f42c753350454cc6b676a904c9450ef8",
+  "status": "done",
+  "branch": "t003_firmware_offline_compile",
+  "base_sha": "57f3c36fbc16da360346497e6709ea0a3611be73",
+  "spec_source_sha": "57f3c36fbc16da360346497e6709ea0a3611be73",
+  "tests": "`USE_ABS_MOUSE=1 ./src/firmware/build.sh`（exit 0，1088480 bytes）与 `USE_ABS_MOUSE=0 ./src/firmware/build.sh`（exit 0，1088008 bytes）；`python3 -m py_compile scripts/*.py tests/e2e/*.py tests/unit/*.py` 通过；`pytest tests/unit -q`（23 passed）；`pytest .repo_template/tests -q -m contract`（389 passed, 1 skipped）",
+  "blackbox": "不适用（无 ESP32-S3 实体硬件与真机连接，按 `task.md` 有意不测与可测试性声明，以双分支离线编译和本地 TCP loopback 协议单测替代验收）",
+  "review": "PASS（single 级 Round 1 零 finding，`reviewed_scope: 9f26df9fbcf25823`，AC-001/002/003 全部 `TICK-VALID`）",
+  "review_scope": "9f26df9fbcf25823",
+  "pending": [],
+  "findings": []
+}

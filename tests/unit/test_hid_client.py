@@ -1,6 +1,36 @@
+import json
+import socket
+import sys
+import threading
+
 import pytest
 
-from hid_client import BridgeError, HidBridge, axis
+import hid_client
+from hid_client import BridgeError, HidBridge, axis, bridge_config
+
+
+class FakeFirmwareServer:
+    """In-process TCP server simulating the ESP32-S3 HID bridge line protocol."""
+
+    def __init__(self, handler):
+        self.handler = handler
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(1)
+        self.port = self.sock.getsockname()[1]
+        self.received_lines = []
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self):
+        conn, _ = self.sock.accept()
+        with conn:
+            reader = conn.makefile("rb")
+            self.handler(conn, reader, self.received_lines)
+
+    def close(self):
+        self.sock.close()
+        self._thread.join(timeout=2)
 
 
 def test_axis_maps_normalized_edges():
@@ -31,3 +61,169 @@ def test_type_text_rejects_newline():
     bridge = HidBridge("127.0.0.1", 1, "token")
     with pytest.raises(BridgeError):
         bridge.type_text("a\nb")
+
+
+def test_type_text_rejects_carriage_return():
+    bridge = HidBridge("127.0.0.1", 1, "token")
+    with pytest.raises(BridgeError):
+        bridge.type_text("a\rb")
+
+
+def test_bridge_config_requires_host_and_token(monkeypatch, tmp_path):
+    monkeypatch.setattr(hid_client, "ROOT", tmp_path)
+    monkeypatch.delenv("HID_HOST", raising=False)
+    monkeypatch.delenv("HID_PORT", raising=False)
+    monkeypatch.delenv("HID_TOKEN", raising=False)
+    with pytest.raises(BridgeError):
+        bridge_config()
+
+    host, port, token = bridge_config(host="192.168.1.9", port="7204", token="sec")
+    assert (host, port, token) == ("192.168.1.9", 7204, "sec")
+
+
+def test_hello_auth_failure_raises_and_closes():
+    def handler(conn, reader, lines):
+        lines.append(reader.readline().decode("utf-8").strip())
+        conn.sendall(b"err auth\n")
+
+    server = FakeFirmwareServer(handler)
+    try:
+        bridge = HidBridge("127.0.0.1", server.port, "wrong-token", timeout=2)
+        with pytest.raises(BridgeError, match="鉴权失败"):
+            bridge.connect()
+        assert server.received_lines == ["hello wrong-token"]
+        assert bridge.socket is None
+    finally:
+        server.close()
+
+
+def test_hello_and_commands_protocol_roundtrip():
+    status_payload = {
+        "up": 1234,
+        "ip": "192.168.1.50",
+        "rssi": -42,
+        "heap": 210000,
+        "mode": "abs",
+        "usb": "ok",
+    }
+
+    def handler(conn, reader, lines):
+        hello = reader.readline().decode("utf-8").strip()
+        lines.append(hello)
+        conn.sendall(b"ok hello\n")
+        for _ in range(10):
+            raw = reader.readline()
+            if not raw:
+                break
+            line = raw.decode("utf-8").strip()
+            lines.append(line)
+            req_id, cmd = line.split(" ", 1)
+            # Simulate interleaved async status & slow-command warning lines
+            conn.sendall(b'status {"up":999}\n')
+            if cmd == "status":
+                conn.sendall(f"{req_id} ok {json.dumps(status_payload)}\n".encode("utf-8"))
+            else:
+                conn.sendall(b"warn slow 1200\n")
+                conn.sendall(f"{req_id} ok\n".encode("utf-8"))
+
+    server = FakeFirmwareServer(handler)
+    try:
+        with HidBridge("127.0.0.1", server.port, "tok123", timeout=2) as bridge:
+            assert bridge.send("ping") == "ok"
+            assert bridge.tap(500, 1000) == "ok"
+            assert bridge.swipe(100, 200, 900, 800, duration=450) == "ok"
+            assert bridge.hold(0, 500, ms=800) == "ok"
+            assert bridge.type_text("abc 123!") == "ok"
+            assert bridge.send("key ctrl+a") == "ok"
+            assert bridge.send("reset") == "ok"
+            assert bridge.send("back") == "ok"
+            assert bridge.send("home") == "ok"
+            assert bridge.status() == status_payload
+
+        assert server.received_lines == [
+            "hello tok123",
+            "1 ping",
+            "2 tap 16384 32767",
+            "3 swipe 3277 6553 29490 26214 450",
+            "4 hold 0 16384 800",
+            "5 type abc 123!",
+            "6 key ctrl+a",
+            "7 reset",
+            "8 back",
+            "9 home",
+            "10 status",
+        ]
+    finally:
+        server.close()
+
+
+def test_firmware_err_reply_and_unexpected_id_raise():
+    def handler(conn, reader, lines):
+        reader.readline()
+        conn.sendall(b"ok hello\n")
+        line1 = reader.readline().decode("utf-8").strip()
+        lines.append(line1)
+        req_id = line1.split(" ", 1)[0]
+        conn.sendall(f"{req_id} err phone usb asleep\n".encode("utf-8"))
+
+        line2 = reader.readline().decode("utf-8").strip()
+        lines.append(line2)
+        conn.sendall(b"999 ok\n")
+
+    server = FakeFirmwareServer(handler)
+    try:
+        with HidBridge("127.0.0.1", server.port, "tok", timeout=2) as bridge:
+            with pytest.raises(BridgeError, match="err phone usb asleep"):
+                bridge.send("home")
+            with pytest.raises(BridgeError, match="意外回复"):
+                bridge.send("ping")
+    finally:
+        server.close()
+
+
+def test_disconnected_stream_raises():
+    def handler(conn, reader, lines):
+        reader.readline()
+        conn.sendall(b"ok hello\n")
+        reader.readline()
+        # Close without replying
+
+    server = FakeFirmwareServer(handler)
+    try:
+        with HidBridge("127.0.0.1", server.port, "tok", timeout=2) as bridge:
+            with pytest.raises(BridgeError, match="连接已断开"):
+                bridge.send("ping")
+    finally:
+        server.close()
+
+
+def test_cli_press_for_maps_to_firmware_underscore_command(monkeypatch, capsys):
+    def handler(conn, reader, lines):
+        lines.append(reader.readline().decode("utf-8").strip())
+        conn.sendall(b"ok hello\n")
+        lines.append(reader.readline().decode("utf-8").strip())
+        conn.sendall(b"1 ok\n")
+
+    server = FakeFirmwareServer(handler)
+    try:
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "hid_client.py",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(server.port),
+                "--token",
+                "cli-tok",
+                "press-for",
+                "250",
+            ],
+        )
+        hid_client.main()
+        captured = capsys.readouterr()
+        assert captured.out.strip() == "ok"
+        assert server.received_lines == ["hello cli-tok", "1 press_for 250"]
+    finally:
+        server.close()
