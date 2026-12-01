@@ -1,2 +1,7 @@
 # Android SDK 路径。可改用 ANDROID_HOME 环境变量。
 sdk.dir=/opt/homebrew/share/android-commandlinetools
+
+# ESP32 HID bridge（见 firmware/hid_bridge/README.md）
+hid.host=192.168.1.50
+hid.port=7203
+hid.token=YOUR_HID_TOKEN

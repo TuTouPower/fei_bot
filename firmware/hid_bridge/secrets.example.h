@@ -1,0 +1,6 @@
+#pragma once
+
+#define WIFI_SSID "YOUR_WIFI_SSID"
+#define WIFI_PASS "YOUR_WIFI_PASSWORD"
+#define HID_TOKEN "GENERATE_A_RANDOM_TOKEN"
+#define HID_PORT 7203

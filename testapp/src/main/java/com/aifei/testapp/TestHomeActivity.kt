@@ -24,5 +24,8 @@ class TestHomeActivity : TestBaseActivity() {
         binding.btnCamera.setOnClickListener {
             startActivity(Intent(this, TestCameraActivity::class.java))
         }
+        binding.btnInput.setOnClickListener {
+            startActivity(Intent(this, TestInputProbeActivity::class.java))
+        }
     }
 }

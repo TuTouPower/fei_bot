@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/hid_bridge"
+
+if ! command -v arduino-cli >/dev/null 2>&1; then
+  echo "缺少 arduino-cli。先安装：brew install arduino-cli" >&2
+  echo "再安装 ESP32 core：arduino-cli core install esp32:esp32" >&2
+  exit 1
+fi
+if [[ ! -f secrets.h ]]; then
+  echo "缺少 secrets.h。先执行：cp secrets.example.h secrets.h 并填写 Wi-Fi 与 token。" >&2
+  exit 1
+fi
+
+FQBN="${FQBN:-esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=cdc,FlashSize=16M,PSRAM=opi,PartitionScheme=default_16MB}"
+DEFS="-DUSE_ABS_MOUSE=${USE_ABS_MOUSE:-1}"
+arduino-cli compile \
+  -b "$FQBN" \
+  --build-property "compiler.cpp.extra_flags=$DEFS" \
+  --output-dir build \
+  .

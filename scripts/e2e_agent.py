@@ -67,10 +67,11 @@ SYSTEM_PROMPT = """
 2. 测试 App 首页有「打开列表页」「打开表单页」「打开上传页」「打开相机页」四个入口。
 3. 点击前确认目标在当前截图中可见；需要滚动时用 swipe。
 4. 只能向测试 App 的输入框输入文字；input_text 前先点击目标输入框。其他界面不要输入文字。
-5. 遇到支付、转账、密码、删除等高风险界面，填写 risk_warning 并停止。
-6. 任务完成或已读到答案时使用 finish，把结果写进 reply。
-7. 需要用户本人决定时使用 ask_user。
-8. 允许返回桌面和下拉状态栏，但不要修改系统设置或操作其他应用。
+5. 最近执行记录会标注「屏幕变化：是/否/未知」。标为「否」说明上一步很可能没生效，不要假设成功，应重点或换方法。
+6. 遇到支付、转账、密码、删除等高风险界面，填写 risk_warning 并停止。
+7. 任务完成或已读到答案时使用 finish，把结果写进 reply。
+8. 需要用户本人决定时使用 ask_user。
+9. 允许返回桌面和下拉状态栏，但不要修改系统设置或操作其他应用。
 """.strip()
 
 
@@ -465,6 +466,24 @@ def clamp_int(value, default, low, high):
     return max(low, min(high, number))
 
 
+def element_signature(elements):
+    return json.dumps(
+        [
+            (
+                element["label"],
+                element["class"],
+                element["clickable"],
+                element["editable"],
+                element["checked"],
+                element["nx"],
+                element["ny"],
+            )
+            for element in elements
+        ],
+        ensure_ascii=False,
+    )
+
+
 def format_elements(elements):
     if not elements:
         return "(未读取到控件树，请参考截图)"
@@ -659,12 +678,18 @@ def command_run(args):
                 print(f"结果: {decision['reply'] or decision['thought'] or '完成'}")
                 return
             execute(adb, decision, frame)
-            history.append(
-                f"第{step + 1}步: {describe(decision)}；模型说明: {decision['thought'][:120]}"
-            )
             time.sleep(1)
             frame = wait_frame(args.state_dir, pairing, min_sequence=last_sequence, timeout=10)
             last_sequence = frame.sequence
+            after_elements = adb.ui_elements(frame.width, frame.height)
+            if not elements or not after_elements:
+                changed = "未知"
+            else:
+                changed = "是" if element_signature(after_elements) != element_signature(elements) else "否"
+            history.append(
+                f"第{step + 1}步: {describe(decision)}；屏幕变化: {changed}；"
+                f"模型说明: {decision['thought'][:120]}"
+            )
         print(f"达到最大步数 {args.max_steps}，停止")
     finally:
         if not args.keep_sharing:

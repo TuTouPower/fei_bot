@@ -24,6 +24,9 @@
             </intent-filter>
         </receiver>
         <activity
+            android:name=".TestInputProbeActivity"
+            android:exported="false" />
+        <activity
             android:name=".TestCameraActivity"
             android:exported="false" />
         <activity

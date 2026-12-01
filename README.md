@@ -36,7 +36,7 @@ Android 11+ 取屏客户端。用户开启共享后，App 通过无障碍服务�
 
 ## ADB 端到端测试（模拟 ESP32）
 
-仓库内包含独立的测试 App [`testapp`](testapp)，提供列表滚动、表单输入、文件上传、相机预览与拍照等页面。端到端脚本用 ADB 代替 ESP32 执行点击、滑动和输入，并把最新画面交给 WorkBuddy 决策，循环执行“观察 → 决策 → 操作 → 回读”。
+仓库内包含独立的测试 App [`testapp`](testapp)，提供列表滚动、表单输入、文件上传、相机预览与拍照、输入源检测等页面。端到端脚本用 ADB 代替 ESP32 执行点击、滑动和输入，并把最新画面交给 WorkBuddy 决策，循环执行“观察 → 决策 → 操作 → 回读”。
 
 1. 构建并安装取屏 App 和测试 App：
 
@@ -64,7 +64,28 @@ Android 11+ 取屏客户端。用户开启共享后，App 通过无障碍服务�
 
 常用参数：`--max-steps` 限制步数，`--keep-current` 保留当前界面，`--allow-risky` 放行模型标记的高风险动作，`--serial` 指定 ADB 设备。
 
+每次动作后会重新读取测试 App 控件树，把「屏幕变化：是/否/未知」写进下一轮模型上下文，减少模型在动作无效时继续假装成功。测试 App 还包含「输入检测」页，记录 `MotionEvent` 的 source、toolType、buttonState、压力、尺寸等，用于对比 ADB 输入和真实 HID 鼠标的可检测性。
+
 测试脚本只允许操作 `com.aifei.testapp` 和系统界面，遇到微信、抖音等第三方应用会立即停止。测试 App 的文本通过专用广播写入当前输入框，避免中文输入法把 ADB 按键重排；实体 ESP32 仍需自行处理输入法。系统文件选择器没有测试 App 的控件树，上传回归当前使用「使用内置示例文件」；真实文件选择器还需要更强的系统 UI 识别。截图和日志只写入 `.gradle/e2e` 和 `.gradle/screen_receiver`，不会提交到仓库。
+
+## ESP32 HID 固件（实现）
+
+
+```bash
+cp firmware/hid_bridge/secrets.example.h firmware/hid_bridge/secrets.h
+# 填写 Wi-Fi、HID_TOKEN、端口
+./firmware/build.sh
+```
+
+Mac 端在 `local.properties` 配置 `hid.host`、`hid.port`、`hid.token`，然后：
+
+```bash
+python3 scripts/hid_client.py ping
+python3 scripts/hid_client.py tap 500 500
+python3 scripts/hid_client.py swipe 500 800 500 300
+```
+
+当前固件**尚未在 N16R8 实机上编译或烧录**，需要先安装 `arduino-cli` 和 ESP32 core 3.3.x。默认使用绝对 HID 坐标，Android 是否支持必须实测；不支持时用 `USE_ABS_MOUSE=0` 构建相对鼠标版本。详细协议和安全行为见 [`firmware/hid_bridge/README.md`](firmware/hid_bridge/README.md)。
 
 ## 接收接口
 

@@ -12,3 +12,6 @@ captures/
 
 __pycache__/
 *.pyc
+
+firmware/hid_bridge/secrets.h
+firmware/hid_bridge/build/
