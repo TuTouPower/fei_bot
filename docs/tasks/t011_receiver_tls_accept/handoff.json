@@ -1,0 +1,15 @@
+{
+  "tid": "t011",
+  "attempt": 1,
+  "execution_id": "0a1f10e5a3b248a8a49e97c9026b8abc",
+  "status": "done",
+  "branch": "t011_receiver_tls_accept",
+  "base_sha": "763e7764428e884f67e1144c5c9298494254c3a2",
+  "spec_source_sha": "763e7764428e884f67e1144c5c9298494254c3a2",
+  "tests": "Python 语法、106 项 Python 单测（新增 9 个 TLS 用例，含真实握手与日志接线）、Android Debug 构建与 lint 通过，模板契约 389 通过 / 1 跳过。",
+  "blackbox": "接收端在本机用自签证书建立真实 TLS 连接完成接入与帧契约验证；真机 `tests/e2e/test_testapp.py` 与本次改动无关，ADB 设备未连接亦未执行。",
+  "review": "第 3 轮代码轴与测试轴均 PASS（`7392c803aab994fb`），零新增 finding；前两轮 8 条 finding 全部已修并复验。",
+  "review_scope": "7392c803aab994fb",
+  "pending": [],
+  "findings": []
+}

@@ -3,6 +3,7 @@ import argparse
 import hmac
 import ipaddress
 import json
+import logging
 import os
 import secrets
 import ssl
@@ -11,14 +12,20 @@ import sys
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 from time import monotonic
 from urllib.parse import urlsplit
 from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
 
+logger = logging.getLogger(__name__)
+
 MAX_FRAME_BYTES = 2 * 1024 * 1024
 FRAME_TTL = 5
+HANDSHAKE_TIMEOUT = 5.0
+CONNECTION_TIMEOUT = 5.0
+MAX_HANDSHAKES = 8
+HANDSHAKE_LOG_INTERVAL = 1.0
 PRIVATE_NETWORKS = tuple(
     ipaddress.ip_network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8")
 )
@@ -43,8 +50,27 @@ class FetchedFrame:
 
 
 class Receiver(ThreadingHTTPServer):
-    def __init__(self, address, tls, token):
+    def __init__(
+        self,
+        address,
+        tls,
+        token,
+        *,
+        handshake_timeout=HANDSHAKE_TIMEOUT,
+        max_handshakes=MAX_HANDSHAKES,
+    ):
+        if handshake_timeout <= 0:
+            raise ValueError("握手超时必须大于 0")
+        if max_handshakes <= 0:
+            raise ValueError("并发握手上限必须大于 0")
         self.tls = tls
+        self.handshake_timeout = handshake_timeout
+        self.handshake_slots = BoundedSemaphore(max_handshakes)
+        self.handshake_lock = Lock()
+        self._active_handshakes = 0
+        self._log_lock = Lock()
+        self._last_log_at = None
+        self._suppressed_logs = 0
         self.authorization = f"Bearer {token}".encode("ascii")
         self.lock = Lock()
         self.latest = None
@@ -53,12 +79,47 @@ class Receiver(ThreadingHTTPServer):
 
     def get_request(self):
         connection, address = super().get_request()
-        connection.settimeout(5)
+        connection.settimeout(CONNECTION_TIMEOUT)
+        return connection, address
+
+    def _log_connection_event(self, message, address):
+        now = monotonic()
+        with self._log_lock:
+            if self._last_log_at is not None and now - self._last_log_at < HANDSHAKE_LOG_INTERVAL:
+                self._suppressed_logs += 1
+                return
+            suppressed, self._suppressed_logs = self._suppressed_logs, 0
+            self._last_log_at = now
+        suffix = f"，已省略 {suppressed} 条" if suppressed else ""
+        logger.info("%s %s%s", message, address, suffix)
+
+    @property
+    def active_handshakes(self):
+        """当前占用握手槽位的连接数。"""
+        with self.handshake_lock:
+            return self._active_handshakes
+
+    def process_request_thread(self, request, client_address):
+        if not self.handshake_slots.acquire(blocking=False):
+            self._log_connection_event("并发握手已满，拒绝", client_address)
+            self.shutdown_request(request)
+            return
+        with self.handshake_lock:
+            self._active_handshakes += 1
         try:
-            return self.tls.wrap_socket(connection, server_side=True), address
-        except OSError:
-            connection.close()
-            raise
+            request.settimeout(self.handshake_timeout)
+            try:
+                tls_socket = self.tls.wrap_socket(request, server_side=True)
+            except OSError as error:
+                self._log_connection_event(f"TLS 握手失败({error})", client_address)
+                self.shutdown_request(request)
+                return
+        finally:
+            with self.handshake_lock:
+                self._active_handshakes -= 1
+            self.handshake_slots.release()
+        tls_socket.settimeout(CONNECTION_TIMEOUT)
+        super().process_request_thread(tls_socket, client_address)
 
     def store_frame(self, jpeg, width, height):
         with self.lock:
@@ -221,6 +282,7 @@ def main():
             return
         pairing = json.loads((directory / "aifei_pairing.json").read_text(encoding="utf-8"))
         if args.command == "serve":
+            logging.basicConfig(level=logging.INFO, format="%(message)s")
             serve(directory, pairing)
         else:
             fetch(directory, pairing)

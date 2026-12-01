@@ -137,4 +137,4 @@ python3 scripts/hid_client.py swipe 500 800 500 300
 
 ## 接收接口
 
-局域网接收端使用 HTTPS 和配对文件里的 Bearer Token。`POST /frame` 接收 `image/jpeg`，同时要求 `X-Screen-Width` 和 `X-Screen-Height`，其值为手机原始画面的像素尺寸。成功返回 `204`。`GET /frame` 返回最近一帧，响应头包含帧序号、帧龄和原始尺寸。无可用新帧时返回 `404`。接收服务仅在内存中保存最近一帧。
+局域网接收端使用 HTTPS 和配对文件里的 Bearer Token。新连接的 TLS 握手在独立连接线程执行，不阻塞主循环接纳下一个连接；握手受超时和并发上限约束，超时或失败会关闭该连接。`POST /frame` 接收 `image/jpeg`，同时要求 `X-Screen-Width` 和 `X-Screen-Height`，其值为手机原始画面的像素尺寸。成功返回 `204`。`GET /frame` 返回最近一帧，响应头包含帧序号、帧龄和原始尺寸。无可用新帧时返回 `404`。接收服务仅在内存中保存最近一帧。
