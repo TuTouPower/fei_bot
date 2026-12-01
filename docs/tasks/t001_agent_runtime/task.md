@@ -25,11 +25,11 @@
 
 <!-- /规范 -->
 
-- [ ] AC-001：运行时模块独立存在于 `scripts/`，无需导入 `tests/` 即可运行单步与多步编排循环；连续无变化达到阈值时触发重试/恢复并在超限后安全终止。
-- [ ] AC-002：动作或界面命中高风险关键词（支付、转账、密码、删除）或非白名单应用时立即阻断执行并停止循环。
-- [ ] AC-003：纯 ASCII 文本保持原 `type` 路径；含中文或常见中文标点时不再直接拒绝，能按中文输入策略完成拆分与下发。
-- [ ] AC-004：`tests/e2e/` 提供多步长任务与纯视觉模式回归入口并输出结构化汇总；`pytest tests/unit -q` 与 `python3 -m py_compile` 全部通过。
-- [ ] AC-005：`[deploy]` 在魅族 20 解锁状态下配合模拟 HID 桥，跑通中文输入及至少 1 条跨页面长任务/纯视觉回归。
+- [x] AC-001：运行时模块独立存在于 `scripts/`，无需导入 `tests/` 即可运行单步与多步编排循环；连续无变化达到阈值时触发重试/恢复并在超限后安全终止。
+- [x] AC-002：动作或界面命中高风险关键词（支付、转账、密码、删除）或非白名单应用时立即阻断执行并停止循环。
+- [x] AC-003：纯 ASCII 文本保持原 `type` 路径；含中文或常见中文标点时不再直接拒绝，能按中文输入策略完成拆分与下发。
+- [x] AC-004：`tests/e2e/` 提供多步长任务与纯视觉模式回归入口并输出结构化汇总；`pytest tests/unit -q` 与 `python3 -m py_compile` 全部通过。
+- [x] AC-005：`[deploy]` 在魅族 20 解锁状态下配合模拟 HID 桥，跑通中文输入及至少 1 条跨页面长任务/纯视觉回归。
 
 ### 可测试性声明
 
@@ -63,7 +63,7 @@
 
 <!-- /规范 -->
 
-- 魅族 Flyme 默认输入法在模拟 HID / 真实按键下的候选词上屏行为：`UNVERIFIED-SPIKE`，实施时需在真机确认。
+- 魅族 Flyme 默认输入法在模拟 HID / 真实按键下的候选词上屏行为：已于魅族 20（`MEIZU_20`，默认输入法 `com.tencent.wetype/.plugin.hld.WxHldService`）解锁状态下在 `TestFormActivity` 实测：`adb shell input text` 绕过软键盘拼音组词且点击输入框可能触发 Flyme 密码库弹窗；`com.aifei.testapp/.TestTextReceiver` 广播（`testapp_broadcast` 路由）可稳定上屏中文 `"你好，测试！"`（`DUMP_UI` 读回 `"你好，测试！"`）。模拟 HID 桥下采用 `ChineseInputRouter` `auto` 策略（纯 ASCII 走 `HidBridge.type_text`，`testapp` 中文走 `testapp_broadcast`，其他场景按 `ime_pinyin`/`segmented_ime` 拆分下发）；真实 ESP32 实体键盘在第三方软键盘下的候选词上屏待硬件联调时再复核。
 
 ### 风险与回退
 
