@@ -70,5 +70,47 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
             android:text="打开输入检测" />
+
+        <Button
+            android:id="@+id/btnTabs"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="打开标签页" />
+
+        <Button
+            android:id="@+id/btnControls"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="打开控件与弹窗" />
+
+        <Button
+            android:id="@+id/btnAdvancedList"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="打开高级列表" />
+
+        <Button
+            android:id="@+id/btnWeb"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="打开网页页" />
+
+        <Button
+            android:id="@+id/btnMedia"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="打开媒体页" />
+
+        <Button
+            android:id="@+id/btnCanvas"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="打开画板与手势" />
     </LinearLayout>
 </ScrollView>

@@ -27,5 +27,42 @@ class TestHomeActivity : TestBaseActivity() {
         binding.btnInput.setOnClickListener {
             startActivity(Intent(this, TestInputProbeActivity::class.java))
         }
+        binding.btnTabs.setOnClickListener {
+            startActivity(Intent(this, TestTabsActivity::class.java))
+        }
+        binding.btnControls.setOnClickListener {
+            startActivity(Intent(this, TestControlsActivity::class.java))
+        }
+        binding.btnAdvancedList.setOnClickListener {
+            startActivity(Intent(this, TestAdvancedListActivity::class.java))
+        }
+        binding.btnWeb.setOnClickListener {
+            startActivity(Intent(this, TestWebActivity::class.java))
+        }
+        binding.btnMedia.setOnClickListener {
+            startActivity(Intent(this, TestMediaActivity::class.java))
+        }
+        binding.btnCanvas.setOnClickListener {
+            startActivity(Intent(this, TestCanvasActivity::class.java))
+        }
+        route(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        route(intent)
+    }
+
+    private fun route(intent: Intent?) {
+        when (intent?.data?.host) {
+            "tabs" -> startActivity(Intent(this, TestTabsActivity::class.java))
+            "controls" -> startActivity(Intent(this, TestControlsActivity::class.java))
+            "list" -> startActivity(Intent(this, TestAdvancedListActivity::class.java))
+            "web" -> startActivity(Intent(this, TestWebActivity::class.java))
+            "media" -> startActivity(Intent(this, TestMediaActivity::class.java))
+            "canvas" -> startActivity(Intent(this, TestCanvasActivity::class.java))
+            "input" -> startActivity(Intent(this, TestInputProbeActivity::class.java))
+        }
     }
 }

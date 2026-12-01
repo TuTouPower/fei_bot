@@ -1,0 +1,7 @@
+<resources>
+    <string-array name="control_options">
+        <item>选项一</item>
+        <item>选项二</item>
+        <item>选项三</item>
+    </string-array>
+</resources>

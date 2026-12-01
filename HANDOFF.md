@@ -1,6 +1,6 @@
 # AI 飞 (ai_fei) 项目交接文档 (Handoff)
 
-> 更新于 `2026-12-02T00:44:55+08:00`
+> 更新于 `2026-12-02T01:51:40+08:00`
 
 
 ## 当前目标
@@ -14,12 +14,13 @@ Android App 负责采集和传输画面。Mac 接收画面，供模型和任务�
 - **NFC 拉起**。`MainActivity` 注册 `NDEF_DISCOVERED`，匹配 `aifei://wake`，同时保留 `VIEW` 深链入口。用 ADB 模拟 NFC Intent 验证了 App 已打开时的触发。
 - **USB 拉起**。注册 `USB_DEVICE_ATTACHED`，按 Espressif 厂商 ID `0x303A` 过滤。用 ADB 模拟 USB 附着 Intent 验证了拉起和自动共享。固件若使用其他 VID，需要同步修改 [`usb_device_filter.xml`](app/src/main/res/xml/usb_device_filter.xml)。
 - **自动共享**。配件触发后，在已启用取屏权限且已导入配对文件时自动开始共享；服务未连接或未配对时显示提示，条件就绪后自动继续。锁屏或熄屏时共享保持开启但暂停取帧，解锁后继续。停止共享后，新的 NFC/USB 触发会重新开始共享。
-- **构建与验证**。取屏 App 与测试 App 的 `assembleDebug`、`lintDebug` 通过。手机解锁后已用模拟 HID 桥跑通列表和表单两条完整 E2E：tap/swipe/type/back 都经过 HID 协议，再由模拟桥转成 ADB 动作。输入检测页已采样 ADB 注入，记录为 `TOUCHSCREEN`/`FINGER`；真实 ESP32 的 `MOUSE` 事件待硬件。表单页曾因 Bitwarden 自动填充弹窗阻塞，已给测试 App 输入框禁用 autofill，复跑通过。ESP32 固件尚未编译或烧录：临时目录的 `arduino-cli` 已可用，但 ESP32 core 下载速度过慢（约 1.5 小时）已停止，未写入用户目录。
-- **测试 App**。新增独立模块 [`testapp`](testapp)，提供列表滚动、表单输入、分段上传、CameraX 预览与拍照页面。测试 App 通过专用广播导出当前界面控件树和写入输入框文本，不依赖 `uiautomator`，避免挂起取屏无障碍服务。
+- **构建与验证**。取屏 App 与测试 App 的 `assembleDebug`、`lintDebug` 通过。手机解锁后：模拟 HID 桥跑通列表和表单两条完整 E2E；`scripts/test_testapp.py` 的 11 类能力全部通过。输入检测页采样 ADB 注入为 `TOUCHSCREEN`/`FINGER`；真实 ESP32 的 `MOUSE` 事件待硬件。ESP32 固件尚未编译或烧录：临时目录的 `arduino-cli` 已可用，但 ESP32 core 下载速度过慢（约 1.5 小时）已停止，未写入用户目录。
+- **测试 App**。新增独立模块 [`testapp`](testapp)，集中常见 App 能力：列表滚动/搜索/多选/长按菜单/拖动排序/滑动删除/下拉刷新/加载更多、表单、上传、CameraX 相机、输入检测、标签页、控件与弹窗（Spinner/RadioGroup/SeekBar/Switch/对话框/BottomSheet/PopupMenu/日期时间/Snackbar/Toast/通知/剪贴板/系统分享）、WebView、视频音频与相册选图、画板与多指手势。支持 `aifei-test://<页面>` 深链。测试 App 通过专用广播导出界面控件树和写入输入框文本；E2E 仍用 `uiautomator`，但每次 dump 控制在数秒内，不会像以前那样长时间挂起取屏服务。
 - **ADB 端到端测试**。新增 [`scripts/e2e_agent.py`](scripts/e2e_agent.py)：自动启动 Mac 接收端、用 NFC Intent 开始共享、读取最新画面、调用 WorkBuddy 产出 JSON 动作、由 ADB 执行点击/滑动/输入，再回读新画面。只在测试 App 和系统界面内操作，遇到第三方应用立即停止。已真机跑通列表、表单、上传（内置示例文件）、相机和状态栏五条场景。每次动作后比较测试 App 控件树签名，把「屏幕变化：是/否/未知」带回模型。系统文件选择器目前缺少控件树，模型容易在 DocumentsUI 中迷路，暂未纳入稳定回归。
 - **ESP32 HID 固件实现**。新增 [`firmware/hid_bridge`](firmware/hid_bridge)：ESP32-S3 USB HID 鼠标/键盘/Consumer Control，Wi-Fi TCP 命令通道，支持绝对/相对鼠标、tap/swipe/flick/press_for/scroll/type/key/reset、回复缓存、1 秒状态心跳、看门狗和断链释放。实现了参考项目的绝对鼠标描述符与安全输入策略。Mac 端新增 [`scripts/hid_client.py`](scripts/hid_client.py) 和 `local.properties` 的 `hid.host/port/token` 配置。
 - **输入检测页**。测试 App 新增「输入检测」，记录 `MotionEvent` 的 source、toolType、buttonState、压力、尺寸、pointerCount、flags 和输入设备，写入 `files/input_probe.jsonl`，用于比较 ADB 注入与真实 HID 鼠标的可检测性。
 - **HID 执行器与模拟桥**。E2E 新增 `--executor hid`，手势走 HID 协议，取屏、UI 树、打开测试 App 和停止共享仍走 ADB。新增 [`scripts/mock_hid_bridge.py`](scripts/mock_hid_bridge.py)，把 HID 命令翻译成 ADB 动作，可在没有 ESP32 时跑通 HID 协议；已用 `hid_client` 验证握手、tap 坐标换算和 status。
+- **测试 App 全量回归**。新增 [`scripts/test_testapp.py`](scripts/test_testapp.py)，不依赖模型，直接读取控件树逐项验证 11 类页面能力。手机解锁后在魅族 20 上全部通过。期间修复了 Bitwarden 自动填充遮挡表单、输入框被输入法挡住、WebView JS 弹窗文案、画板可访问性标识、长按拖动与滑动删除冲突等问题。
 - **现场状态**。魅族 20（Android 16）已安装 0.3.0 取屏 App 和 0.1.0 测试 App，配对文件仍有效。测试后已停止共享，Mac 测试接收端已关闭。重装取屏 App 后 Flyme 可能保留无障碍开关但服务未绑定，E2E 脚本会自动重新绑定。其他应用的无障碍状态未改动。0.2.0 取屏版和 0.3.0 入口改动已提交，测试 App 与 E2E 脚本尚未推送。
 
 ## 未完成
