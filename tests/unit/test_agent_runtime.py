@@ -647,3 +647,118 @@ def test_runtime_blocks_when_observer_observation_fails():
     assert result.status == "blocked_stale"
     assert "无法复核界面状态" in result.blocked_reason
     assert actuator.calls == []
+
+
+def test_runtime_blocks_when_ui_observation_fails():
+    class FailingElementsObserver(FakeObserver):
+        def ui_elements(self, width, height):
+            raise AgentRuntimeError("uiautomator dump 失败")
+
+    actuator = FakeActuator()
+    decider = FakeDecider([{"action": "tap", "nx": 100, "ny": 200}])
+    runtime = _tap_runtime(
+        FailingElementsObserver(["com.aifei.testapp"], [[_el("首页")]]),
+        decider,
+        actuator,
+        FakeFrameSource([FakeFrame(1080, 2400, b"frame-1", 1)]),
+    )
+
+    result = runtime.run("控件观察失败")
+
+    assert result.status == "blocked_stale"
+    assert "控件" in result.blocked_reason
+    assert decider.seen_calls == []
+    assert actuator.calls == []
+
+
+@pytest.mark.parametrize("allow_risky", [False, True])
+def test_runtime_blocks_on_empty_ui_tree_even_with_risky_override(allow_risky):
+    actuator = FakeActuator()
+    decider = FakeDecider([{"action": "tap", "nx": 100, "ny": 200}])
+    runtime = _tap_runtime(
+        FakeObserver(["com.aifei.testapp"], [[]]),
+        decider,
+        actuator,
+        FakeFrameSource([FakeFrame(1080, 2400, b"frame-1", 1)]),
+        allow_risky=allow_risky,
+    )
+
+    result = runtime.run("空控件树")
+
+    assert result.status == "blocked_stale"
+    assert "控件树为空" in result.blocked_reason
+    assert decider.seen_calls == []
+    assert actuator.calls == []
+
+
+def test_runtime_checks_ui_risk_in_vision_only_mode():
+    actuator = FakeActuator()
+    decider = FakeDecider([{"action": "tap", "nx": 100, "ny": 200}])
+    runtime = _tap_runtime(
+        FakeObserver(["com.aifei.testapp"], [[_el("立即支付")]]),
+        decider,
+        actuator,
+        FakeFrameSource([FakeFrame(1080, 2400, b"frame-1", 1)]),
+        vision_only=True,
+    )
+
+    result = runtime.run("纯视觉风险")
+
+    assert result.status == "blocked_risk"
+    assert "支付" in result.blocked_reason
+    assert decider.seen_calls == []
+    assert actuator.calls == []
+
+
+def test_runtime_detects_popup_change_from_element_signature():
+    actuator = FakeActuator()
+    decider = FakeDecider(
+        [
+            {"action": "tap", "nx": 100, "ny": 200},
+            {"action": "finish", "reply": "完成"},
+        ]
+    )
+    frames = [
+        FakeFrame(1080, 2400, b"same-frame", 1),
+        FakeFrame(1080, 2400, b"same-frame", 2),
+    ]
+    observer = FakeObserver(
+        ["com.aifei.testapp"],
+        [[_el("打开列表页")], [_el("测试对话框"), _el("确定")]],
+    )
+    runtime = _tap_runtime(observer, decider, actuator, FakeFrameSource(frames))
+
+    result = runtime.run("弹窗变化")
+
+    assert result.status == "finished"
+    assert result.history[0].changed == "是"
+
+
+def test_runtime_blocks_when_readback_ui_observation_fails():
+    class ReadbackFailingObserver(FakeObserver):
+        def __init__(self):
+            super().__init__(["com.aifei.testapp"], [[_el("打开列表页")]])
+            self.ui_calls = 0
+
+        def ui_elements(self, width, height):
+            self.ui_calls += 1
+            if self.ui_calls > 1:
+                raise AgentRuntimeError("uiautomator dump 失败")
+            return super().ui_elements(width, height)
+
+    actuator = FakeActuator()
+    decider = FakeDecider([{"action": "tap", "nx": 100, "ny": 200, "thought": "点击列表"}])
+    runtime = _tap_runtime(
+        ReadbackFailingObserver(),
+        decider,
+        actuator,
+        FakeFrameSource([FakeFrame(1080, 2400, b"frame-1", 1)]),
+    )
+
+    result = runtime.run("回读控件树失败")
+
+    assert result.status == "blocked_stale"
+    assert "回读控件树失败" in result.blocked_reason
+    assert result.history[-1].changed == "未知"
+    assert result.history[-1].thought == "点击列表"
+    assert actuator.calls == [("tap", 100, 200)]

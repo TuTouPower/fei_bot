@@ -575,14 +575,14 @@ class AgentRuntime:
         decision: dict[str, Any],
         reason: str,
     ) -> StepRecord:
-        return StepRecord(
-            step=step_index + 1,
-            package=package,
+        return self._failure_record(
+            step_index,
+            package,
+            reason,
             action=decision["action"],
             description=describe(decision),
             thought=decision["thought"],
             changed="否",
-            blocked_reason=reason,
         )
 
     def _detect_change(
@@ -614,19 +614,53 @@ class AgentRuntime:
         try:
             observed = self._read_ui_state()
         except StaleObservationError as error:
-            reason = str(error)
-            record = StepRecord(
-                step=step_index + 1,
-                package="unknown",
-                action="blocked",
-                description="观察失败",
-                thought="",
-                changed="未知",
-                blocked_reason=reason,
+            return None, self._observation_block(
+                step_index, "unknown", str(error), frame, description="观察失败"
             )
-            return None, (record, frame, "blocked_stale", reason)
         self._last_observation = observed
         return observed, None
+
+    def _failure_record(
+        self,
+        step_index: int,
+        package: str,
+        reason: str,
+        *,
+        action: str = "blocked",
+        description: str = "控件观察失败",
+        thought: str = "",
+        changed: str = "未知",
+    ) -> StepRecord:
+        return StepRecord(
+            step=step_index + 1,
+            package=package,
+            action=action,
+            description=description,
+            thought=thought,
+            changed=changed,
+            blocked_reason=reason,
+        )
+
+    def _observation_block(
+        self,
+        step_index: int,
+        package: str,
+        reason: str,
+        frame: Any,
+        *,
+        action: str = "blocked",
+        description: str = "控件观察失败",
+        thought: str = "",
+    ) -> tuple[StepRecord, Any, str, str]:
+        record = self._failure_record(
+            step_index,
+            package,
+            reason,
+            action=action,
+            description=description,
+            thought=thought,
+        )
+        return record, frame, "blocked_stale", reason
 
     def _decision_gate(
         self, step_index: int, package: str, decision: dict[str, Any]
@@ -686,20 +720,30 @@ class AgentRuntime:
             )
         except AgentRuntimeError as error:
             reason = f"动作后未获得可证明新鲜的画面：{error}"
-            record = StepRecord(
-                step=step_index + 1,
-                package=package,
+            record = self._failure_record(
+                step_index,
+                package,
+                reason,
                 action=decision["action"],
                 description=describe(decision),
                 thought=decision["thought"],
-                changed="未知",
-                blocked_reason=reason,
             )
             return record, frame, "blocked_stale", reason
 
         after_elements: list[dict[str, Any]] = []
         if not self.config.vision_only:
-            after_elements = self.observer.ui_elements(next_frame.width, next_frame.height)
+            try:
+                after_elements = self.observer.ui_elements(next_frame.width, next_frame.height)
+            except AgentRuntimeError as error:
+                return self._observation_block(
+                    step_index,
+                    package,
+                    f"回读控件树失败：{error}",
+                    frame,
+                    action=decision["action"],
+                    description=describe(decision),
+                    thought=decision["thought"],
+                )
         record = StepRecord(
             step=step_index + 1,
             package=package,
@@ -727,34 +771,29 @@ class AgentRuntime:
         package = observed.package
         if not package_allowed(package):
             reason = f"当前前台应用 {package} 不在允许列表，已停止"
-            record = StepRecord(
-                step=step_index + 1,
-                package=package,
-                action="blocked",
-                description="包名拦截",
-                thought="",
-                changed="否",
-                blocked_reason=reason,
+            record = self._failure_record(
+                step_index, package, reason, description="包名拦截", changed="否"
             )
             return record, frame, "blocked_package", reason
 
-        elements: list[dict[str, Any]] = []
-        if not self.config.vision_only:
+        try:
             elements = self.observer.ui_elements(frame.width, frame.height)
-            if not self.config.allow_risky:
-                ui_risk = detect_high_risk(elements=elements)
-                if ui_risk:
-                    reason = f"界面命中高风险关键词「{ui_risk}」，已阻断"
-                    record = StepRecord(
-                        step=step_index + 1,
-                        package=package,
-                        action="blocked",
-                        description="高风险界面拦截",
-                        thought="",
-                        changed="否",
-                        blocked_reason=reason,
-                    )
-                    return record, frame, "blocked_risk", reason
+        except AgentRuntimeError as error:
+            return self._observation_block(
+                step_index, package, f"无法读取当前窗口控件树：{error}", frame
+            )
+        if not elements:
+            return self._observation_block(
+                step_index, package, "当前窗口控件树为空，无法判断界面风险", frame
+            )
+        if not self.config.allow_risky:
+            ui_risk = detect_high_risk(elements=elements)
+            if ui_risk:
+                reason = f"界面命中高风险关键词「{ui_risk}」，已阻断"
+                record = self._failure_record(
+                    step_index, package, reason, description="高风险界面拦截", changed="否"
+                )
+                return record, frame, "blocked_risk", reason
 
         decision = normalize_decision(
             self.decider.decide(
@@ -764,7 +803,7 @@ class AgentRuntime:
                 history_lines,
                 frame,
                 package,
-                elements,
+                [] if self.config.vision_only else elements,
                 vision_only=self.config.vision_only,
             )
         )
