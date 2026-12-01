@@ -1,8 +1,13 @@
+import time
 from dataclasses import dataclass
+
+import pytest
 
 from agent_runtime import (
     AgentRuntime,
+    AgentRuntimeError,
     RuntimeConfig,
+    UiObservation,
     detect_high_risk,
     package_allowed,
 )
@@ -22,7 +27,7 @@ class FakeFrameSource:
         self.frames = list(frames)
         self.index = 0
 
-    def capture(self, min_sequence=0, timeout=10):
+    def capture(self, min_sequence=0, timeout=10, not_before=None):
         frame = self.frames[min(self.index, len(self.frames) - 1)]
         self.index += 1
         return frame
@@ -68,6 +73,11 @@ class FakeObserver:
         val = self.packages[min(self.pkg_idx, len(self.packages) - 1)]
         self.pkg_idx += 1
         return val
+
+    def ui_state(self):
+        return UiObservation(
+            package=self.current_package(), unlocked=True, width=1080, height=2400
+        )
 
     def ui_elements(self, width, height):
         val = self.elements_seq[min(self.el_idx, len(self.elements_seq) - 1)]
@@ -354,3 +364,286 @@ def test_runtime_vision_only_does_not_inject_elements():
     assert result.vision_only is True
     assert decider.seen_calls[0]["vision_only"] is True
     assert decider.seen_calls[0]["elements"] == []
+
+
+def _state(package="com.aifei.testapp", unlocked=True, width=1080, height=2400):
+    return UiObservation(package=package, unlocked=unlocked, width=width, height=height)
+
+
+class StatefulObserver(FakeObserver):
+    def __init__(self, states, elements_seq):
+        super().__init__([state.package for state in states], elements_seq)
+        self.states = list(states)
+        self.state_idx = 0
+
+    def ui_state(self):
+        state = self.states[min(self.state_idx, len(self.states) - 1)]
+        self.state_idx += 1
+        return state
+
+
+class FailingReadbackFrameSource(FakeFrameSource):
+    def capture(self, min_sequence=0, timeout=10, not_before=None):
+        if not_before is not None:
+            raise AgentRuntimeError("没有收到动作后采集的新画面")
+        return super().capture(min_sequence=min_sequence, timeout=timeout)
+
+
+class RecoveryFrameSource(FakeFrameSource):
+    def __init__(self, frames):
+        super().__init__(frames)
+        self.fresh_reads = 0
+
+    def capture(self, min_sequence=0, timeout=10, not_before=None):
+        if not_before is not None:
+            self.fresh_reads += 1
+            if self.fresh_reads > 1:
+                raise AgentRuntimeError("恢复后没有收到新画面")
+        return super().capture(min_sequence=min_sequence, timeout=timeout)
+
+
+def _tap_runtime(observer, decider, actuator, frame_source, **config):
+    return AgentRuntime(
+        frame_source=frame_source,
+        observer=observer,
+        decider=decider,
+        actuator=actuator,
+        config=RuntimeConfig(post_action_delay=0, input_tap_delay=0, **config),
+    )
+
+
+@pytest.mark.parametrize(
+    ("changed", "reason"),
+    [
+        (_state(package="com.tencent.mm"), "com.tencent.mm"),
+        (_state(unlocked=False), "锁屏"),
+        (_state(width=2400, height=1080), "几何"),
+    ],
+)
+def test_runtime_discards_action_when_observation_changes_after_decision(changed, reason):
+    observer = StatefulObserver([_state(), changed], [[_el("首页")]])
+    decider = FakeDecider([{"action": "tap", "nx": 100, "ny": 200, "thought": "点击"}])
+    actuator = FakeActuator()
+    runtime = _tap_runtime(
+        observer,
+        decider,
+        actuator,
+        FakeFrameSource([FakeFrame(1080, 2400, b"frame-1", 1)]),
+    )
+
+    result = runtime.run("观察已过期")
+
+    assert result.status == "blocked_stale"
+    assert reason in result.blocked_reason
+    assert actuator.calls == []
+
+
+def test_runtime_rechecks_before_sending_segmented_input():
+    observer = StatefulObserver(
+        [_state(), _state(), _state(unlocked=False)],
+        [[_el("输入框")]],
+    )
+    decider = FakeDecider([{"action": "input_text", "nx": 100, "ny": 200, "text": "hello"}])
+    actuator = FakeActuator()
+    runtime = _tap_runtime(
+        observer,
+        decider,
+        actuator,
+        FakeFrameSource([FakeFrame(1080, 2400, b"frame-1", 1)]),
+    )
+
+    result = runtime.run("输入前锁屏")
+
+    assert result.status == "blocked_stale"
+    assert "锁屏" in result.blocked_reason
+    assert actuator.calls == [("tap", 100, 200)]
+
+
+def test_runtime_reports_failure_when_readback_frame_is_not_fresh():
+    observer = StatefulObserver([_state()], [[_el("首页")]])
+    decider = FakeDecider([{"action": "tap", "nx": 100, "ny": 200, "thought": "点击"}])
+    actuator = FakeActuator()
+    runtime = _tap_runtime(
+        observer,
+        decider,
+        actuator,
+        FailingReadbackFrameSource([FakeFrame(1080, 2400, b"frame-1", 1)]),
+    )
+
+    result = runtime.run("无法证明回读新鲜")
+
+    assert result.status == "blocked_stale"
+    assert "画面" in result.blocked_reason
+    assert len(decider.seen_calls) == 1
+
+
+def test_recovery_back_is_rejected_when_foreground_changes():
+    states = [_state(), _state(), _state(package="com.tencent.mm")]
+    observer = StatefulObserver(states, [[_el("首页")]])
+    decider = FakeDecider([{"action": "tap", "nx": 100, "ny": 200, "thought": "点击"}])
+    actuator = FakeActuator()
+    runtime = _tap_runtime(
+        observer,
+        decider,
+        actuator,
+        FakeFrameSource(
+            [
+                FakeFrame(1080, 2400, b"frame-1", 1),
+                FakeFrame(1080, 2400, b"frame-1", 2),
+            ]
+        ),
+        stuck_threshold=1,
+        max_recoveries=1,
+    )
+
+    result = runtime.run("恢复前前台变化")
+
+    assert result.status == "blocked_stale"
+    assert "com.tencent.mm" in result.blocked_reason
+    assert ("back",) not in actuator.calls
+    assert result.stuck_recoveries == 0
+    assert result.history[-1].recovery_triggered is False
+    assert len(decider.seen_calls) == 1
+
+
+def test_recovery_reports_failure_when_readback_frame_is_not_fresh():
+    observer = StatefulObserver([_state()], [[_el("首页")]])
+    decider = FakeDecider([{"action": "tap", "nx": 100, "ny": 200, "thought": "点击"}])
+    actuator = FakeActuator()
+    runtime = _tap_runtime(
+        observer,
+        decider,
+        actuator,
+        RecoveryFrameSource(
+            [
+                FakeFrame(1080, 2400, b"frame-1", 1),
+                FakeFrame(1080, 2400, b"frame-1", 2),
+            ]
+        ),
+        stuck_threshold=1,
+        max_recoveries=1,
+    )
+
+    result = runtime.run("恢复后无新画面")
+
+    assert result.status == "blocked_stale"
+    assert "画面" in result.blocked_reason
+    assert ("back",) in actuator.calls
+    assert len(decider.seen_calls) == 1
+
+
+class TimedActuator(FakeActuator):
+    def __init__(self):
+        super().__init__()
+        self.tap_at = None
+        self.back_at = None
+
+    def tap(self, nx, ny, width, height):
+        self.tap_at = time.monotonic()
+        super().tap(nx, ny, width, height)
+
+    def back(self):
+        self.back_at = time.monotonic()
+        super().back()
+
+
+class RecordingFrameSource(FakeFrameSource):
+    def __init__(self, frames):
+        super().__init__(frames)
+        self.not_before_values = []
+
+    def capture(self, min_sequence=0, timeout=10, not_before=None):
+        self.not_before_values.append(not_before)
+        return super().capture(min_sequence=min_sequence, timeout=timeout)
+
+
+def test_readback_watermark_starts_after_the_action_completed():
+    observer = StatefulObserver([_state()], [[_el("首页")]])
+    decider = FakeDecider(
+        [
+            {"action": "tap", "nx": 100, "ny": 200, "thought": "点击"},
+            {"action": "finish", "reply": "完成"},
+        ]
+    )
+    actuator = TimedActuator()
+    frames = [
+        FakeFrame(1080, 2400, b"frame-1", 1),
+        FakeFrame(1080, 2400, b"frame-2", 2),
+    ]
+    source = RecordingFrameSource(frames)
+    runtime = _tap_runtime(observer, decider, actuator, source)
+
+    result = runtime.run("回读水位")
+
+    assert result.status == "finished"
+    assert source.not_before_values[0] is None
+    assert isinstance(source.not_before_values[1], float)
+    assert source.not_before_values[1] >= actuator.tap_at
+
+
+def test_runtime_requires_observer_observation_capability():
+    class PackageOnlyObserver:
+        def current_package(self):
+            return "com.aifei.testapp"
+
+        def ui_elements(self, width, height):
+            return []
+
+    runtime = _tap_runtime(
+        PackageOnlyObserver(),
+        FakeDecider([{"action": "tap", "nx": 100, "ny": 200}]),
+        FakeActuator(),
+        FakeFrameSource([FakeFrame(1080, 2400, b"frame-1", 1)]),
+    )
+
+    result = runtime.run("缺少观察能力")
+
+    assert result.status == "blocked_stale"
+    assert "ui_state" in result.blocked_reason
+
+
+def test_recovery_readback_watermark_starts_after_back():
+    observer = StatefulObserver([_state()], [[_el("首页")]])
+    decider = FakeDecider([{"action": "tap", "nx": 100, "ny": 200, "thought": "点击"}])
+    actuator = TimedActuator()
+    frames = [
+        FakeFrame(1080, 2400, b"frame-1", 1),
+        FakeFrame(1080, 2400, b"frame-1", 2),
+        FakeFrame(1080, 2400, b"frame-1", 3),
+    ]
+    source = RecordingFrameSource(frames)
+    runtime = _tap_runtime(
+        observer,
+        decider,
+        actuator,
+        source,
+        max_steps=1,
+        stuck_threshold=1,
+        max_recoveries=1,
+    )
+
+    result = runtime.run("恢复回读水位")
+
+    assert result.status == "max_steps"
+    assert actuator.back_at is not None
+    assert source.not_before_values[2] >= actuator.back_at
+
+
+def test_runtime_blocks_when_observer_observation_fails():
+    class FailingUiStateObserver(FakeObserver):
+        def ui_state(self):
+            raise AgentRuntimeError("dumpsys 读取失败")
+
+    actuator = FakeActuator()
+    runtime = _tap_runtime(
+        FailingUiStateObserver(["com.aifei.testapp"], [[_el("首页")]]),
+        FakeDecider([{"action": "tap", "nx": 100, "ny": 200}]),
+        actuator,
+        FakeFrameSource([FakeFrame(1080, 2400, b"frame-1", 1)]),
+    )
+
+    result = runtime.run("观察失败")
+
+    assert result.status == "blocked_stale"
+    assert "无法复核界面状态" in result.blocked_reason
+    assert actuator.calls == []
