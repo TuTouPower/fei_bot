@@ -33,6 +33,15 @@ class Frame:
     received_at: float
 
 
+@dataclass(frozen=True)
+class FetchedFrame:
+    jpeg: bytes
+    width: int
+    height: int
+    sequence: int
+    age_ms: int
+
+
 class Receiver(ThreadingHTTPServer):
     def __init__(self, address, tls, token):
         self.tls = tls
@@ -176,12 +185,22 @@ def serve(directory, pairing):
         server.serve_forever()
 
 
-def fetch(directory, pairing):
+def fetch_frame(directory, pairing):
     tls = ssl.create_default_context(cafile=str(directory / "certificate.pem"))
     opener = build_opener(ProxyHandler({}), HTTPSHandler(context=tls))
     request = Request(pairing["url"], headers={"Authorization": f"Bearer {pairing['token']}"})
     with opener.open(request, timeout=5) as response:
-        sys.stdout.buffer.write(response.read())
+        return FetchedFrame(
+            jpeg=response.read(),
+            width=int(response.headers["X-Screen-Width"]),
+            height=int(response.headers["X-Screen-Height"]),
+            sequence=int(response.headers["X-Frame-Sequence"]),
+            age_ms=int(response.headers["X-Frame-Age-Ms"]),
+        )
+
+
+def fetch(directory, pairing):
+    sys.stdout.buffer.write(fetch_frame(directory, pairing).jpeg)
 
 
 def main():

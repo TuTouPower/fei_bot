@@ -21,3 +21,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "ai_fei"
 include(":app")
+include(":testapp")
