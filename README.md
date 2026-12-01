@@ -1,46 +1,32 @@
-# AI 飞 (ai_fei) — Android Accessibility + ESP32 混合手机助手
+# AI 飞取屏
+
+Android 11+ 取屏客户端。用户开启共享后，App 通过无障碍服务采集屏幕，以约每秒一帧的速度把 JPEG 发送给同一 Wi-Fi 下配对的 Mac。屏幕锁定或熄灭时暂停取屏，通知栏可停止共享。手机输入由独立的 ESP32 HID 外设负责。
 
 
-*(如公开发布演示、视频或文章，请注明基于上述项目构建。)*
+## 手机与 Mac 联调
 
-## 功能架构（Phase 1：安卓无障碍直连版）
+1. 用 JDK 17 和 Android SDK 35 构建 APK，再通过 ADB 安装到手机。
 
-- **系统要求**：Android 11+（已在魅族 20 / Android 16 目标机对齐适配），无需 Root。
-- **无障碍截图与操作 (`AiFeiAccessibilityService`)**：
-  - 使用 Android 11+ 原生 `takeScreenshot()`，**无系统录屏确认弹窗**。
-  - 同时读取当前屏幕 `AccessibilityNodeInfo` 控件树，结合截图发给多模态模型精准点击/输入/滑动。
-  - 支持 `WRITE_SECURE_SETTINGS` 无障碍保活自愈（通过 ADB 授权一次后，系统杀死或关闭无障碍时尝试自动恢复）。
-- **语音输入与播报**：
-  - 按住说话录入 `16kHz Mono PCM WAV`，调用 Groq `whisper-large-v3` 转写中文语音（对齐 `omni_media` 的调用协议，支持配置代理/VPN 直连）。
-  - 内置系统中文 `TTS` 实时播报执行进度与最终回复。
-- **视觉大模型循环 (`AgentCoordinator`)**：
-  - 默认对接本地 `workbuddy` OpenAI 兼容接口（模型 `hy4flash-free`，1M 上下文，支持图片输入）。
-  - 内置 `SafetyGuard`：遇到付款、转账、输入密码、删除等高风险画面自动暂停，语音+大字弹窗确认。
-- **硬件扩展预留**：
-  - 抽象 `InputDriver` 接口：默认走无障碍手势，已预留 `Esp32BleStub`（BLE HID 接管）及 `NTAG215` NFC 一碰唤醒（`aifei://wake`）、USB OTG 插入唤醒通道。
-
-## 本地联调快捷命令（魅族 20 USB 连接 Mac）
-
-0. 首次克隆仓库后，复制示例配置并填入自己的密钥与本地 SDK 路径：
    ```bash
-   cp local.properties.example local.properties
+   ./gradlew assembleDebug
+   bash scripts/dev_meizu.sh
    ```
-   > `local.properties` 已被 `.gitignore` 忽略，不会提交到 Git。
 
-1. 在电脑上确认手机已开启「开发者选项 -> USB 调试」并连接：
+2. 确认手机和 Mac 在同一 Wi-Fi。以下命令以 Mac 的 Wi-Fi 接口 `en0`、端口 `8443` 为例。首次用 `init` 生成 TLS 证书和配对文件，以后可直接运行 `serve`。若 Mac 地址变更，在新目录生成一套配对文件并重新导入。
+
    ```bash
-   adb devices
+   python3 scripts/screen_receiver.py init --host "$(ipconfig getifaddr en0)"
+   python3 scripts/screen_receiver.py serve
    ```
-2. 端口转发（让手机用 `127.0.0.1` 直接访问 Mac 上的 `workbuddy:7864` 与本地代理 `:7890`）：
+
+3. 把 `.gradle/screen_receiver/aifei_pairing.json` 复制到手机。在「AI 飞取屏」选择「导入配对文件」，然后从系统设置启用「AI 飞画面采集」。允许通知后点「开始共享画面」。导入成功后可删除手机存储里的临时配对文件，配对文件应只交给这台手机。
+
+4. 在 Mac 读取最新画面。手机停止发送后，接收端至多保留最近一帧约 5 秒。
+
    ```bash
-   adb reverse tcp:7864 tcp:7864
-   adb reverse tcp:7890 tcp:7890
+   python3 scripts/screen_receiver.py fetch > .gradle/latest_screen.jpg
    ```
-3. （可选，一次授权无障碍自愈与安全设置权限）：
-   ```bash
-   adb shell pm grant com.aifei.agent android.permission.WRITE_SECURE_SETTINGS
-   ```
-4. 编译并安装 Debug APK：
-   ```bash
-   ./gradlew installDebug
-   ```
+
+## 接收接口
+
+局域网接收端使用 HTTPS 和配对文件里的 Bearer Token。`POST /frame` 接收 `image/jpeg`，同时要求 `X-Screen-Width` 和 `X-Screen-Height`，其值为手机原始画面的像素尺寸。成功返回 `204`。`GET /frame` 返回最近一帧，响应头包含帧序号、帧龄和原始尺寸。无可用新帧时返回 `404`。接收服务仅在内存中保存最近一帧。

@@ -1,365 +1,204 @@
 package com.aifei.agent.service
 
 import android.accessibilityservice.AccessibilityService
-import android.accessibilityservice.GestureDescription
-import android.content.Intent
-import android.content.pm.PackageManager
+import android.app.KeyguardManager
 import android.graphics.Bitmap
-import android.graphics.ColorSpace
-import android.graphics.Path
-import android.graphics.Rect
-import android.os.Bundle
-import android.util.Base64
-import android.util.DisplayMetrics
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.os.Handler
+import android.os.PowerManager
+import android.util.Log
 import android.view.Display
-import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.AccessibilityNodeInfo
-import com.aifei.agent.hardware.InputDriver
-import com.aifei.agent.model.ScreenSnapshot
-import com.aifei.agent.model.UiNodeSummary
+import com.aifei.agent.net.ReceiverPairing
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.util.concurrent.Executors
 import kotlin.coroutines.resume
-import kotlin.math.hypot
 import kotlin.math.roundToInt
 
-class AiFeiAccessibilityService : AccessibilityService(), InputDriver {
+internal data class SharingState(
+    val connected: Boolean = false,
+    val sharing: Boolean = false,
+    val message: String = "未共享"
+)
 
-    override val name: String = "Android 无障碍驱动"
+class AiFeiAccessibilityService : AccessibilityService() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val screenshotExecutor = Executors.newSingleThreadExecutor()
+    private val controls by lazy { SharingNotification(this) }
+    private val keyguard by lazy { getSystemService(KeyguardManager::class.java) }
+    private val power by lazy { getSystemService(PowerManager::class.java) }
+    private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
+    private var sharingJob: Job? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        Log.i(TAG, "Screen capture service connected")
+        stopSharing()
         instance = this
+        status.value = SharingState(connected = true)
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Events drive real-time window freshness; active loop pulls fresh tree & screenshot.
-    }
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
 
-    override fun onInterrupt() {
-    }
+    override fun onInterrupt() = Unit
 
     override fun onDestroy() {
         if (instance === this) {
+            stopSharing()
             instance = null
+            status.value = SharingState()
         }
+        scope.cancel()
+        screenshotExecutor.shutdown()
         super.onDestroy()
     }
 
-    override suspend fun isReady(): Boolean = true
+    internal fun canShowControls(): Boolean = controls.isEnabled()
 
-    override suspend fun captureScreen(): ScreenSnapshot? {
-        val (width, height) = getScreenDimensions()
-        val jpegBase64 = captureScreenshotBase64() ?: return null
-        val nodes = mutableListOf<UiNodeSummary>()
-        val corpus = StringBuilder()
-        var pkg = "unknown"
+    internal fun startSharing(pairing: ReceiverPairing) {
+        if (sharingJob != null || !canShowControls()) return
+        controls.show()
+        status.value = SharingState(connected = true, sharing = true, message = "正在连接接收端…")
+        sharingJob = scope.launch(start = CoroutineStart.LAZY) {
+            val wifiNetworks = linkedSetOf<Network>()
+            val wifiCallback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    wifiNetworks.add(network)
+                }
 
-        val root = rootInActiveWindow
-        if (root != null) {
-            pkg = root.packageName?.toString().orEmpty().ifBlank { "unknown" }
-            collectNodes(root, width, height, nodes, corpus)
-            @Suppress("DEPRECATION")
-            root.recycle()
-        }
-
-        return ScreenSnapshot(
-            packageName = pkg,
-            screenWidth = width,
-            screenHeight = height,
-            jpegBase64 = jpegBase64,
-            uiNodes = nodes,
-            screenTextCorpus = corpus.toString()
-        )
-    }
-
-    override suspend fun tap(nx: Int, ny: Int): Boolean {
-        val (x, y) = toPixel(nx, ny)
-        return dispatchStroke(x, y, x, y, 70L)
-    }
-
-    override suspend fun longPress(nx: Int, ny: Int): Boolean {
-        val (x, y) = toPixel(nx, ny)
-        return dispatchStroke(x, y, x, y, 650L)
-    }
-
-    override suspend fun swipe(nx1: Int, ny1: Int, nx2: Int, ny2: Int, durationMs: Long): Boolean {
-        val (x1, y1) = toPixel(nx1, ny1)
-        val (x2, y2) = toPixel(nx2, ny2)
-        return dispatchStroke(x1, y1, x2, y2, durationMs.coerceIn(120L, 2000L))
-    }
-
-    override suspend fun inputText(nx: Int, ny: Int, text: String): Boolean {
-        val (px, py) = toPixel(nx, ny)
-        val root = rootInActiveWindow
-        if (root != null) {
+                override fun onLost(network: Network) {
+                    wifiNetworks.remove(network)
+                }
+            }
+            val request = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build()
+            connectivity.registerNetworkCallback(request, wifiCallback, Handler(mainLooper))
+            var sent = 0
             try {
-                val target = findEditableNear(root, px, py)
-                if (target != null) {
-                    target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                    val args = Bundle().apply {
-                        putCharSequence(
-                            AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
-                            text
-                        )
+                while (isActive) {
+                    if (!canShowControls()) {
+                        stopSharing("通知已关闭，共享停止")
+                        return@launch
                     }
-                    val ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-                    if (ok) return true
+                    val wifi = wifiNetworks.lastOrNull()
+                    if (!canCapture()) {
+                        report("屏幕已锁定或熄屏，暂停共享")
+                    } else if (wifi == null) {
+                        report("等待连接 Wi-Fi")
+                    } else {
+                        try {
+                            val frame = withTimeoutOrNull(4_000L) { captureFrame() }
+                            when {
+                                !canCapture() -> report("屏幕已锁定或熄屏，暂停共享")
+                                frame == null -> report("当前画面无法捕获，等待下一帧")
+                                else -> {
+                                    pairing.sendFrame(wifi, frame.jpeg, frame.screenWidth, frame.screenHeight)
+                                    sent++
+                                    report("正在共享 · 已发送 $sent 帧")
+                                }
+                            }
+                        } catch (e: IOException) {
+                            report("等待接收端：${e.message ?: "连接失败"}")
+                        }
+                    }
+                    delay(1_000L)
                 }
             } finally {
-                @Suppress("DEPRECATION")
-                root.recycle()
+                connectivity.unregisterNetworkCallback(wifiCallback)
+                if (sharingJob === coroutineContext.job) stopSharing()
             }
         }
-
-        // Fallback: tap target box, focus, then set text on newly focused node.
-        tap(nx, ny)
-        delay(350L)
-        val rootAfterTap = rootInActiveWindow ?: return false
-        return try {
-            val focused = rootAfterTap.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                ?: findEditableNear(rootAfterTap, px, py)
-                ?: return false
-            val args = Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-            }
-            focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        } finally {
-            @Suppress("DEPRECATION")
-            rootAfterTap.recycle()
-        }
+        sharingJob?.start()
     }
 
-    override suspend fun pressBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
-
-    override suspend fun pressHome(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
-
-    override suspend fun pressRecents(): Boolean = performGlobalAction(GLOBAL_ACTION_RECENTS)
-
-    override suspend fun openApp(appQuery: String): Boolean {
-        val query = appQuery.trim()
-        if (query.isBlank()) return false
-
-        KNOWN_PACKAGES[query]?.let { pkg ->
-            packageManager.getLaunchIntentForPackage(pkg)?.let { intent ->
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                startActivity(intent)
-                return true
-            }
-        }
-
-        val launcherIntent = Intent(Intent.ACTION_MAIN).apply {
-            addCategory(Intent.CATEGORY_LAUNCHER)
-        }
-        val infos = packageManager.queryIntentActivities(launcherIntent, PackageManager.MATCH_ALL)
-        val matched = infos.firstOrNull { info ->
-            val label = info.loadLabel(packageManager).toString()
-            val pkg = info.activityInfo?.packageName.orEmpty()
-            label.contains(query, ignoreCase = true) ||
-                query.contains(label, ignoreCase = true) && label.isNotBlank() ||
-                pkg.equals(query, ignoreCase = true)
-        } ?: return false
-
-        val launch = packageManager.getLaunchIntentForPackage(matched.activityInfo.packageName)
-            ?: return false
-        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        startActivity(launch)
-        return true
+    internal fun stopSharing(message: String = "未共享") {
+        val job = sharingJob
+        sharingJob = null
+        job?.cancel()
+        controls.hide()
+        status.value = SharingState(connected = instance === this, message = message)
     }
 
-    private fun toPixel(nx: Int, ny: Int): Pair<Float, Float> {
-        val (w, h) = getScreenDimensions()
-        val x = (nx.coerceIn(0, 1000) / 1000f) * w
-        val y = (ny.coerceIn(0, 1000) / 1000f) * h
-        return x.coerceIn(1f, (w - 1).toFloat()) to y.coerceIn(1f, (h - 1).toFloat())
+    private fun report(message: String) {
+        status.value = status.value.copy(message = message)
     }
 
-    private fun getScreenDimensions(): Pair<Int, Int> {
-        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
-        val bounds = wm.currentWindowMetrics.bounds
-        if (bounds.width() > 0 && bounds.height() > 0) {
-            return bounds.width() to bounds.height()
-        }
-        val dm = DisplayMetrics()
-        @Suppress("DEPRECATION")
-        wm.defaultDisplay.getRealMetrics(dm)
-        return dm.widthPixels.coerceAtLeast(1080) to dm.heightPixels.coerceAtLeast(1920)
-    }
+    private fun canCapture(): Boolean = power.isInteractive && !keyguard.isKeyguardLocked
 
-    private suspend fun dispatchStroke(
-        x1: Float,
-        y1: Float,
-        x2: Float,
-        y2: Float,
-        durationMs: Long
-    ): Boolean = suspendCancellableCoroutine { cont ->
-        val path = Path().apply {
-            moveTo(x1, y1)
-            if (x1 != x2 || y1 != y2) {
-                lineTo(x2, y2)
-            }
-        }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0L, durationMs))
-            .build()
-
-        val accepted = dispatchGesture(
-            gesture,
-            object : GestureResultCallback() {
-                override fun onCompleted(gestureDescription: GestureDescription?) {
-                    if (cont.isActive) cont.resume(true)
+    private suspend fun captureFrame(): JpegFrame? = suspendCancellableCoroutine { continuation ->
+        takeScreenshot(Display.DEFAULT_DISPLAY, screenshotExecutor, object : TakeScreenshotCallback {
+            override fun onSuccess(result: ScreenshotResult) {
+                val frame = result.hardwareBuffer.use { buffer ->
+                    if (!continuation.isActive) return
+                    runCatching {
+                        val hardware = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
+                            ?: return@runCatching null
+                        val bitmap = try {
+                            hardware.copy(Bitmap.Config.ARGB_8888, false)
+                        } finally {
+                            hardware.recycle()
+                        }
+                        bitmap?.let { encode(it) }
+                    }.getOrNull()
                 }
-
-                override fun onCancelled(gestureDescription: GestureDescription?) {
-                    if (cont.isActive) cont.resume(false)
-                }
-            },
-            null
-        )
-        if (!accepted && cont.isActive) {
-            cont.resume(false)
-        }
-    }
-
-    private suspend fun captureScreenshotBase64(): String? {
-        val bitmap: Bitmap = suspendCancellableCoroutine { cont ->
-            takeScreenshot(
-                Display.DEFAULT_DISPLAY,
-                mainExecutor,
-                object : TakeScreenshotCallback {
-                    override fun onSuccess(screenshot: ScreenshotResult) {
-                        val buffer = screenshot.hardwareBuffer
-                        val colorSpace: ColorSpace = screenshot.colorSpace
-                        val hwBitmap = Bitmap.wrapHardwareBuffer(buffer, colorSpace)
-                        val soft = hwBitmap?.copy(Bitmap.Config.ARGB_8888, false)
-                        hwBitmap?.recycle()
-                        buffer.close()
-                        if (cont.isActive) cont.resume(soft)
-                    }
-
-                    override fun onFailure(errorCode: Int) {
-                        if (cont.isActive) cont.resume(null)
-                    }
-                }
-            )
-        } ?: return null
-
-        return withContext(Dispatchers.Default) {
-            try {
-                val maxWidth = 720
-                val scaled = if (bitmap.width > maxWidth) {
-                    val ratio = maxWidth.toFloat() / bitmap.width.toFloat()
-                    val targetH = (bitmap.height * ratio).roundToInt().coerceAtLeast(1)
-                    Bitmap.createScaledBitmap(bitmap, maxWidth, targetH, true)
-                } else {
-                    bitmap
-                }
-                val out = ByteArrayOutputStream()
-                scaled.compress(Bitmap.CompressFormat.JPEG, 72, out)
-                if (scaled !== bitmap) scaled.recycle()
-                bitmap.recycle()
-                Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-            } catch (_: Throwable) {
-                bitmap.recycle()
-                null
+                continuation.resume(frame)
             }
-        }
+
+            override fun onFailure(errorCode: Int) {
+                continuation.resume(null)
+            }
+        })
     }
 
-    private fun collectNodes(
-        node: AccessibilityNodeInfo,
-        screenW: Int,
-        screenH: Int,
-        out: MutableList<UiNodeSummary>,
-        corpus: StringBuilder
-    ) {
-        val rect = Rect()
-        node.getBoundsInScreen(rect)
-        val rawText = node.text?.toString()?.trim().orEmpty()
-        val desc = node.contentDescription?.toString()?.trim().orEmpty()
-        val hint = node.hintText?.toString()?.trim().orEmpty()
-        val label = listOf(rawText, desc, hint).firstOrNull { it.isNotBlank() }.orEmpty()
-
-        if (label.isNotBlank()) {
-            corpus.append(label).append(' ')
-        }
-
-        val interesting = (node.isClickable || node.isEditable || label.isNotBlank()) &&
-            rect.width() > 6 && rect.height() > 6 &&
-            rect.centerX() in 0..screenW && rect.centerY() in 0..screenH
-
-        if (interesting && out.size < 65 && (label.isNotBlank() || node.isEditable)) {
-            val nx = ((rect.centerX().toFloat() / screenW) * 1000f).roundToInt().coerceIn(0, 1000)
-            val ny = ((rect.centerY().toFloat() / screenH) * 1000f).roundToInt().coerceIn(0, 1000)
-            out.add(
-                UiNodeSummary(
-                    label = label.ifBlank { "输入框" }.take(40),
-                    nx = nx,
-                    ny = ny,
-                    clickable = node.isClickable,
-                    editable = node.isEditable,
-                    className = node.className?.toString()?.substringAfterLast('.').orEmpty()
+    private fun encode(bitmap: Bitmap): JpegFrame? {
+        try {
+            val ratio = (1_600f / maxOf(bitmap.width, bitmap.height)).coerceAtMost(1f)
+            val scaled = if (ratio < 1f) {
+                Bitmap.createScaledBitmap(
+                    bitmap,
+                    (bitmap.width * ratio).roundToInt().coerceAtLeast(1),
+                    (bitmap.height * ratio).roundToInt().coerceAtLeast(1),
+                    true
                 )
-            )
-        }
-
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            collectNodes(child, screenW, screenH, out, corpus)
-            @Suppress("DEPRECATION")
-            child.recycle()
+            } else {
+                bitmap
+            }
+            try {
+                val jpeg = ByteArrayOutputStream()
+                if (!scaled.compress(Bitmap.CompressFormat.JPEG, 75, jpeg)) return null
+                return JpegFrame(jpeg.toByteArray(), bitmap.width, bitmap.height)
+            } finally {
+                if (scaled !== bitmap) scaled.recycle()
+            }
+        } finally {
+            bitmap.recycle()
         }
     }
 
-    private fun findEditableNear(
-        node: AccessibilityNodeInfo,
-        targetX: Float,
-        targetY: Float
-    ): AccessibilityNodeInfo? {
-        var best: AccessibilityNodeInfo? = null
-        var bestDist = Float.MAX_VALUE
-
-        fun walk(cur: AccessibilityNodeInfo) {
-            if (cur.isEditable) {
-                val rect = Rect()
-                cur.getBoundsInScreen(rect)
-                val d = hypot((rect.centerX() - targetX).toDouble(), (rect.centerY() - targetY).toDouble()).toFloat()
-                if (d < bestDist) {
-                    bestDist = d
-                    best = cur
-                }
-            }
-            for (i in 0 until cur.childCount) {
-                val child = cur.getChild(i) ?: continue
-                walk(child)
-            }
-        }
-
-        walk(node)
-        return best
-    }
+    private data class JpegFrame(val jpeg: ByteArray, val screenWidth: Int, val screenHeight: Int)
 
     companion object {
-        @Volatile
-        var instance: AiFeiAccessibilityService? = null
+        private const val TAG = "AiFeiScreen"
+        private val status = MutableStateFlow(SharingState())
+        internal val state = status.asStateFlow()
+        internal var instance: AiFeiAccessibilityService? = null
             private set
-
-        private val KNOWN_PACKAGES = mapOf(
-            "微信" to "com.tencent.mm",
-            "WeChat" to "com.tencent.mm",
-            "支付宝" to "com.eg.android.AlipayGphone",
-            "抖音" to "com.ss.android.ugc.aweme",
-            "淘宝" to "com.taobao.taobao",
-            "美团" to "com.sankuai.meituan",
-            "高德地图" to "com.autonavi.minimap",
-            "百度地图" to "com.baidu.BaiduMap",
-            "京东" to "com.jingdong.app.mall",
-            "拼多多" to "com.xunmeng.pinduoduo",
-            "设置" to "com.android.settings"
-        )
     }
 }

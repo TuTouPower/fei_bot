@@ -1,5 +1,9 @@
 <resources>
-    <string name="app_name">AI 飞助手</string>
-    <string name="accessibility_service_label">AI 飞无障碍助手</string>
-    <string name="accessibility_service_description">用于静默读取屏幕界面与截图、代您自动点击和输入文字，并支持支付与删除前的安全确认。</string>
+    <string name="app_name">AI 飞取屏</string>
+    <string name="accessibility_service_label">AI 飞画面采集</string>
+    <string name="accessibility_service_description">在开启共享后，截图并加密发送到配对的接收端。</string>
+    <string name="import_pairing">导入配对文件</string>
+    <string name="enable_capture">开启取屏权限</string>
+    <string name="start_sharing">开始共享画面</string>
+    <string name="not_sharing">未共享</string>
 </resources>

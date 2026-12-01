@@ -1,175 +1,124 @@
 package com.aifei.agent.ui
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.view.MotionEvent
+import android.provider.Settings
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
-import androidx.recyclerview.widget.LinearLayoutManager
-import com.aifei.agent.agent.AgentCoordinator
-import com.aifei.agent.config.AgentConfigStore
-import com.aifei.agent.config.PermissionHealHelper
+import androidx.lifecycle.repeatOnLifecycle
+import com.aifei.agent.R
 import com.aifei.agent.databinding.ActivityMainBinding
-import com.aifei.agent.model.MessageRole
+import com.aifei.agent.net.ReceiverPairing
 import com.aifei.agent.service.AiFeiAccessibilityService
-import com.aifei.agent.service.FloatingOverlayService
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okio.buffer
+import okio.source
 
 class MainActivity : AppCompatActivity() {
-
     private lateinit var binding: ActivityMainBinding
-    private val adapter = MessageAdapter()
+    private val prefs by lazy { getSharedPreferences("screen_receiver", MODE_PRIVATE) }
+    private var pairing: ReceiverPairing? = null
+    private var message: String? = null
 
-    private val permissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) {
-        refreshPermissionBanner()
+    private val importFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) importPairing(uri)
+    }
+    private val notificationPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) startSharing() else showMessage("请允许通知，以便在任何界面停止共享。")
     }
 
-    @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
+        binding.root.applyEdgeToEdgeInsets()
         setContentView(binding.root)
 
-        AgentCoordinator.ensureTts(this)
-        requestBasicPermissions()
-
-        binding.rvMessages.layoutManager = LinearLayoutManager(this).apply {
-            stackFromEnd = true
+        pairing = prefs.getString("pairing", null)?.let { saved ->
+            runCatching { ReceiverPairing.fromJson(saved) }.getOrNull()
         }
-        binding.rvMessages.adapter = adapter
-
-        binding.btnSettings.setOnClickListener {
-            startActivity(Intent(this, SettingsActivity::class.java))
+        binding.btnImport.setOnClickListener { importFile.launch(arrayOf("*/*")) }
+        binding.btnAccessibility.setOnClickListener {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
-
-        binding.btnFixAccessibility.setOnClickListener {
-            if (!PermissionHealHelper.trySelfHealAccessibility(this)) {
-                PermissionHealHelper.openAccessibilitySettings(this)
-            }
-            refreshPermissionBanner()
-        }
-
-        binding.btnFixOverlay.setOnClickListener {
-            PermissionHealHelper.openOverlaySettings(this)
-        }
-
-        binding.btnOverlayToggle.setOnClickListener {
-            if (!PermissionHealHelper.hasOverlayPermission(this)) {
-                PermissionHealHelper.openOverlaySettings(this)
-                return@setOnClickListener
-            }
-            if (FloatingOverlayService.isRunning) {
-                FloatingOverlayService.stop(this)
+        binding.btnShare.setOnClickListener {
+            if (AiFeiAccessibilityService.state.value.sharing) {
+                AiFeiAccessibilityService.instance?.stopSharing()
             } else {
-                FloatingOverlayService.start(this)
-            }
-            refreshPermissionBanner()
-        }
-
-        binding.btnTestLoop.setOnClickListener {
-            lifecycleScope.launch {
-                val svc = AiFeiAccessibilityService.instance
-                if (svc == null) {
-                    AgentCoordinator.appendMessage(
-                        MessageRole.SYSTEM,
-                        "测试失败：无障碍服务未连接，请先开启无障碍。"
-                    )
-                    return@launch
-                }
-                val shot = svc.captureScreen()
-                if (shot == null) {
-                    AgentCoordinator.appendMessage(MessageRole.SYSTEM, "截图返回空，请检查系统权限。")
-                } else {
-                    AgentCoordinator.appendMessage(
-                        MessageRole.SYSTEM,
-                        "截图成功！分辨率 ${shot.screenWidth}x${shot.screenHeight}，包名 ${shot.packageName}，识别控件 ${shot.uiNodes.size} 个，图片 base64 长度 ${shot.jpegBase64.length}"
-                    )
-                }
+                startSharing()
             }
         }
-
-        binding.btnSendText.setOnClickListener {
-            val cmd = binding.etCommand.text?.toString().orEmpty().trim()
-            if (cmd.isNotEmpty()) {
-                binding.etCommand.setText("")
-                AgentCoordinator.runGoal(this, cmd)
-            }
-        }
-
-        binding.btnHoldToSpeak.setOnTouchListener { _, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    if (!PermissionHealHelper.hasAudioPermission(this)) {
-                        requestBasicPermissions()
-                        return@setOnTouchListener true
-                    }
-                    binding.btnHoldToSpeak.text = "正在听您说话，松手立即执行..."
-                    AgentCoordinator.startVoiceCapture(this)
-                    true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    binding.btnHoldToSpeak.text = "按住说话（松开开始识别并执行）"
-                    AgentCoordinator.finishVoiceCaptureAndRun(this)
-                    true
-                }
-                else -> false
-            }
-        }
-
         lifecycleScope.launch {
-            AgentCoordinator.state.collectLatest { st ->
-                adapter.submitList(st.messages)
-                if (st.messages.isNotEmpty()) {
-                    binding.rvMessages.scrollToPosition(st.messages.size - 1)
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                AiFeiAccessibilityService.state.collect { render() }
+            }
+        }
+        render()
+    }
+
+    private fun importPairing(uri: Uri) {
+        lifecycleScope.launch {
+            try {
+                val (json, config) = withContext(Dispatchers.IO) {
+                    val content = contentResolver.openInputStream(uri)?.source()?.buffer()?.use {
+                        require(!it.request(8193))
+                        it.readUtf8()
+                    } ?: error("无法读取配对文件")
+                    content to ReceiverPairing.fromJson(content)
                 }
-                binding.tvSubtitle.text = st.overlayText
+                prefs.edit().putString("pairing", json).apply()
+                pairing = config
+                showMessage(null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showMessage("无法导入。请选择 Mac 接收端生成的有效配对文件。")
             }
         }
     }
 
-    override fun onResume() {
-        super.onResume()
-        val cfg = AgentConfigStore(this).load()
-        if (cfg.autoHealEnabled) {
-            PermissionHealHelper.trySelfHealAccessibility(this)
+    private fun startSharing() {
+        val service = AiFeiAccessibilityService.instance ?: return
+        val config = pairing ?: return
+        if (!service.canShowControls()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                showMessage("请在系统通知设置中启用 AI 飞的画面共享通知。")
+            }
+            return
         }
-        refreshPermissionBanner()
+        showMessage(null)
+        service.startSharing(config)
     }
 
-    private fun requestBasicPermissions() {
-        val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            perms.add(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            perms.add(Manifest.permission.BLUETOOTH_CONNECT)
-            perms.add(Manifest.permission.BLUETOOTH_SCAN)
-        }
-        permissionLauncher.launch(perms.toTypedArray())
+    private fun showMessage(text: String?) {
+        message = text
+        render()
     }
 
-    private fun refreshPermissionBanner() {
-        val a11yOk = PermissionHealHelper.isAccessibilityEnabled(this)
-        val overlayOk = PermissionHealHelper.hasOverlayPermission(this)
-        val audioOk = PermissionHealHelper.hasAudioPermission(this)
-        val healOk = PermissionHealHelper.hasWriteSecureSettings(this)
-
-        binding.tvPermissionSummary.text = buildString {
-            append("无障碍: ").append(if (a11yOk) "已开启" else "未开启")
-            append("  |  悬浮窗: ").append(if (overlayOk) "已开启" else "未开启")
-            append("  |  录音: ").append(if (audioOk) "已授权" else "未授权")
-            append("\n自愈权限(WRITE_SECURE_SETTINGS): ").append(if (healOk) "已激活" else "未授权(可用adb授权)")
-        }
-
-        binding.btnFixAccessibility.text = if (a11yOk) "无障碍正常" else "开启无障碍"
-        binding.btnFixOverlay.text = if (overlayOk) "悬浮窗正常" else "开启悬浮窗"
-        binding.btnOverlayToggle.text = if (FloatingOverlayService.isRunning) "关悬浮条" else "开悬浮条"
+    private fun render() {
+        val state = AiFeiAccessibilityService.state.value
+        val receiver = pairing?.url
+        binding.tvReceiver.text = if (receiver == null) "尚未配对 Mac" else
+            "接收端 ${receiver.host}:${receiver.port}"
+        binding.btnImport.isEnabled = !state.sharing
+        binding.btnAccessibility.isEnabled = !state.connected
+        binding.btnAccessibility.text = if (state.connected) "取屏权限已开启" else getString(R.string.enable_capture)
+        binding.btnShare.isEnabled = state.connected && pairing != null
+        binding.btnShare.text = if (state.sharing) "停止共享" else getString(R.string.start_sharing)
+        binding.tvStatus.text = message ?: state.message
     }
 }
