@@ -33,6 +33,7 @@ from agent_runtime import (
     AgentRuntime,
     AgentRuntimeError,
     RuntimeConfig,
+    UiObservation,
     WorkBuddyClient,
     clamp_int,
     describe,
@@ -109,17 +110,32 @@ class Adb:
             time.sleep(0.3)
         raise E2EError("测试 App 未能进入前台")
 
+    @staticmethod
+    def _parse_focus(window):
+        for line in window.splitlines():
+            if "mCurrentFocus=" in line or "mFocusedApp=" in line:
+                match = re.search(r"u0 ([A-Za-z0-9._]+)/", line)
+                if match:
+                    return match.group(1)
+        return "unknown"
+
+    @staticmethod
+    def _parse_unlocked(power, window):
+        wakefulness = re.search(r"mWakefulness=(\w+)", power)
+        keyguard = re.search(r"isKeyguardShowing=(true|false)", window)
+        if wakefulness is None or keyguard is None:
+            return None
+        return wakefulness.group(1) == "Awake" and keyguard.group(1) == "false"
+
+    @staticmethod
+    def _parse_screen_size(window):
+        size = re.search(r"\bcur=(\d+)x(\d+)", window)
+        return (int(size.group(1)), int(size.group(2))) if size else None
+
     def is_unlocked(self):
         power = self.shell_text("dumpsys power")
-        wakefulness = re.search(r"mWakefulness=(\w+)", power)
         window = self.shell_text("dumpsys window")
-        keyguard = re.search(r"isKeyguardShowing=(true|false)", window)
-        return (
-            wakefulness is not None
-            and wakefulness.group(1) == "Awake"
-            and keyguard is not None
-            and keyguard.group(1) == "false"
-        )
+        return bool(self._parse_unlocked(power, window))
 
     def accessibility_enabled(self):
         services = self.shell_text("settings get secure enabled_accessibility_services")
@@ -221,13 +237,21 @@ class Adb:
         raise E2EError(f"未安装应用「{name}」")
 
     def current_package(self):
-        output = self.shell_text("dumpsys window")
-        for line in output.splitlines():
-            if "mCurrentFocus=" in line or "mFocusedApp=" in line:
-                match = re.search(r"u0 ([A-Za-z0-9._]+)/", line)
-                if match:
-                    return match.group(1)
-        return "unknown"
+        return self._parse_focus(self.shell_text("dumpsys window"))
+
+    def ui_state(self):
+        power = self.shell_text("dumpsys power")
+        window = self.shell_text("dumpsys window")
+        size = self._parse_screen_size(window)
+        unlocked = self._parse_unlocked(power, window)
+        if unlocked is None or size is None:
+            raise E2EError("无法从 dumpsys 解析锁屏或屏幕几何，拒绝在无法复核时下发动作")
+        return UiObservation(
+            package=self._parse_focus(window),
+            unlocked=unlocked,
+            width=size[0],
+            height=size[1],
+        )
 
     def start_sharing(self):
         self.shell(f"am start -W -n {MAIN_ACTIVITY}")
@@ -359,22 +383,50 @@ class ScreenFrameSource:
         self.state_dir = state_dir
         self.pairing = pairing
 
-    def capture(self, min_sequence=0, timeout=10):
-        return wait_frame(self.state_dir, self.pairing, min_sequence=min_sequence, timeout=timeout)
+    def capture(self, min_sequence=0, timeout=10, not_before=None):
+        return wait_frame(
+            self.state_dir,
+            self.pairing,
+            min_sequence=min_sequence,
+            timeout=timeout,
+            not_before=not_before,
+        )
 
 
-def wait_frame(state_dir, pairing, min_sequence=0, timeout=10):
+FRAME_MAX_AGE_MS = 4500
+
+
+def frame_is_fresh(frame, min_sequence=0, not_before=None, now=None):
+    """判断帧是否晚于动作、序号足够且未过期。"""
+    if frame.sequence <= min_sequence:
+        return False
+    if frame.age_ms >= FRAME_MAX_AGE_MS:
+        return False
+    if not_before is not None:
+        if now is None:
+            now = time.monotonic()
+        if frame.age_ms >= int((now - not_before) * 1000):
+            return False
+    return True
+
+
+def wait_frame(state_dir, pairing, min_sequence=0, timeout=10, not_before=None):
     deadline = time.monotonic() + timeout
     last_error = None
     while time.monotonic() < deadline:
+        # 请求前取时刻，保证接受的帧在动作下发之后才到达接收端。
+        requested_at = time.monotonic()
         try:
             frame = screen_receiver.fetch_frame(state_dir, pairing)
-            if frame.sequence > min_sequence and frame.age_ms < 4500:
+            if frame_is_fresh(frame, min_sequence, not_before, requested_at):
                 return frame
         except (urllib.error.URLError, OSError, KeyError, ValueError) as error:
             last_error = error
         time.sleep(0.4)
-    raise E2EError(f"没有收到新画面: {last_error or '超时'}")
+    detail = last_error or "超时"
+    if not_before is not None:
+        raise E2EError(f"没有收到动作后采集的新画面: {detail}")
+    raise E2EError(f"没有收到新画面: {detail}")
 
 
 def receiver_running(pairing):
@@ -515,7 +567,7 @@ def execute_goal(args):
                 json.dumps(result.to_dict(), ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
-        if result.status in ("blocked_risk", "blocked_package", "stopped_stuck"):
+        if result.status in ("blocked_risk", "blocked_package", "blocked_stale", "stopped_stuck"):
             raise E2EError(result.blocked_reason)
         if result.status in ("finished", "ask_user"):
             print(f"结果: {result.reply or '完成'}")

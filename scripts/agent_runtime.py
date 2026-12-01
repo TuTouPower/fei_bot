@@ -11,7 +11,7 @@ import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +72,20 @@ SYSTEM_PROMPT = """
 
 class AgentRuntimeError(Exception):
     """运行时编排、配置或协议错误。"""
+
+
+class StaleObservationError(AgentRuntimeError):
+    """动作下发前的界面前台、锁屏或几何已与决策时不同。"""
+
+
+@dataclass(frozen=True)
+class UiObservation:
+    """一次可比较的界面观察快照。"""
+
+    package: str
+    unlocked: bool
+    width: int
+    height: int
 
 
 SYSTEM_UI_PACKAGES = frozenset(
@@ -292,6 +306,7 @@ def execute_action(
     decision: dict[str, Any],
     frame: Any,
     input_tap_delay: float = 0.3,
+    before_input: Optional[Callable[[], None]] = None,
 ) -> None:
     """通过执行器执行单步动作。"""
     action = decision["action"]
@@ -313,6 +328,8 @@ def execute_action(
         actuator.tap(decision["nx"], decision["ny"], frame.width, frame.height)
         if input_tap_delay > 0:
             time.sleep(input_tap_delay)
+        if before_input is not None:
+            before_input()
         actuator.input_text(decision["text"])
     elif action == "back":
         actuator.back()
@@ -476,7 +493,7 @@ class StepRecord:
 class RunResult:
     """多步编排运行的结构化结果。"""
 
-    status: str  # finished | ask_user | blocked_risk | blocked_package | stopped_stuck | max_steps
+    status: str  # finished | ask_user | blocked_risk | blocked_package | blocked_stale | stopped_stuck | max_steps
     goal: str
     vision_only: bool
     steps_executed: int
@@ -508,6 +525,39 @@ class AgentRuntime:
         self.actuator = actuator
         self.config = config or RuntimeConfig()
         self.on_step = on_step
+        self._last_observation: Optional[UiObservation] = None
+
+    def _read_ui_state(self) -> UiObservation:
+        reader = getattr(self.observer, "ui_state", None)
+        if not callable(reader):
+            raise StaleObservationError(
+                "观察器缺少 ui_state()，无法在动作前复核前台、锁屏和屏幕几何"
+            )
+        try:
+            state = reader()
+        except AgentRuntimeError as error:
+            raise StaleObservationError(f"无法复核界面状态：{error}") from error
+        if state is None:
+            raise StaleObservationError("观察器 ui_state() 未返回观察快照，无法复核界面状态")
+        return state
+
+    @staticmethod
+    def _observation_change(before: UiObservation, after: UiObservation) -> Optional[str]:
+        if after.package != before.package:
+            return f"当前前台从 {before.package} 变为 {after.package}，观察已过期"
+        if after.unlocked != before.unlocked:
+            return "锁屏状态在动作下发前发生变化，观察已过期"
+        if (after.width, after.height) != (before.width, before.height):
+            return (
+                f"屏幕几何从 {before.width}x{before.height} 变为 {after.width}x{after.height}，"
+                "观察已过期"
+            )
+        return None
+
+    def _revalidate(self, before: UiObservation) -> None:
+        change = self._observation_change(before, self._read_ui_state())
+        if change:
+            raise StaleObservationError(change)
 
     def _validate_open_app(self, app_name: str) -> Optional[str]:
         candidates = resolve_app_candidates(app_name)
@@ -548,11 +598,117 @@ class AgentRuntime:
             return "是" if frame_digest(after_frame.jpeg) != frame_digest(before_frame.jpeg) else "否"
         return "未知"
 
-    def _trigger_recovery(self, recovery_index: int) -> None:
+    def _trigger_recovery(
+        self, recovery_index: int, before: Optional[UiObservation]
+    ) -> None:
         if recovery_index % 2 == 1:
+            if before is not None:
+                self._revalidate(before)
             self.actuator.back()
         else:
             time.sleep(0.5 if self.config.post_action_delay > 0 else 0)
+
+    def _observe(
+        self, step_index: int, frame: Any
+    ) -> tuple[Optional[UiObservation], Optional[tuple[StepRecord, Any, str, str]]]:
+        try:
+            observed = self._read_ui_state()
+        except StaleObservationError as error:
+            reason = str(error)
+            record = StepRecord(
+                step=step_index + 1,
+                package="unknown",
+                action="blocked",
+                description="观察失败",
+                thought="",
+                changed="未知",
+                blocked_reason=reason,
+            )
+            return None, (record, frame, "blocked_stale", reason)
+        self._last_observation = observed
+        return observed, None
+
+    def _decision_gate(
+        self, step_index: int, package: str, decision: dict[str, Any]
+    ) -> Optional[tuple[StepRecord, str, str]]:
+        if not self.config.allow_risky:
+            decision_risk = detect_high_risk(decision=decision)
+            if decision_risk:
+                reason = f"高风险操作已拦截: {decision_risk}"
+                record = self._blocked_record(step_index, package, decision, reason)
+                return record, "blocked_risk", reason
+        if decision["action"] == "open_app":
+            app_error = self._validate_open_app(decision["app"])
+            if app_error:
+                record = self._blocked_record(step_index, package, decision, app_error)
+                return record, "blocked_package", app_error
+        if decision["action"] == "input_text" and not input_text_allowed(package):
+            reason = f"当前前台 {package} 不允许输入文字，仅测试 App 可输入"
+            record = self._blocked_record(step_index, package, decision, reason)
+            return record, "blocked_package", reason
+        return None
+
+    def _execute_and_readback(
+        self,
+        step_index: int,
+        package: str,
+        decision: dict[str, Any],
+        frame: Any,
+        observed: UiObservation,
+        elements: list[dict[str, Any]],
+    ) -> tuple[StepRecord, Any, Optional[str], str]:
+        try:
+            self._revalidate(observed)
+            before_input = None
+            if decision["action"] == "input_text":
+                before_input = lambda: self._revalidate(observed)
+            execute_action(
+                self.actuator,
+                decision,
+                frame,
+                input_tap_delay=self.config.input_tap_delay,
+                before_input=before_input,
+            )
+        except StaleObservationError as error:
+            reason = str(error)
+            record = self._blocked_record(step_index, package, decision, reason)
+            return record, frame, "blocked_stale", reason
+
+        action_finished_at = time.monotonic()
+        if self.config.post_action_delay > 0:
+            time.sleep(self.config.post_action_delay)
+
+        try:
+            next_frame = self.frame_source.capture(
+                min_sequence=getattr(frame, "sequence", 0),
+                timeout=self.config.frame_timeout,
+                not_before=action_finished_at,
+            )
+        except AgentRuntimeError as error:
+            reason = f"动作后未获得可证明新鲜的画面：{error}"
+            record = StepRecord(
+                step=step_index + 1,
+                package=package,
+                action=decision["action"],
+                description=describe(decision),
+                thought=decision["thought"],
+                changed="未知",
+                blocked_reason=reason,
+            )
+            return record, frame, "blocked_stale", reason
+
+        after_elements: list[dict[str, Any]] = []
+        if not self.config.vision_only:
+            after_elements = self.observer.ui_elements(next_frame.width, next_frame.height)
+        record = StepRecord(
+            step=step_index + 1,
+            package=package,
+            action=decision["action"],
+            description=describe(decision),
+            thought=decision["thought"],
+            changed=self._detect_change(frame, next_frame, elements, after_elements),
+        )
+        return record, next_frame, None, ""
 
     def step(
         self,
@@ -565,7 +721,10 @@ class AgentRuntime:
 
         返回 `(StepRecord, next_frame, terminal_status, terminal_detail)`。
         """
-        package = self.observer.current_package()
+        observed, blocked = self._observe(step_index, frame)
+        if blocked is not None:
+            return blocked
+        package = observed.package
         if not package_allowed(package):
             reason = f"当前前台应用 {package} 不在允许列表，已停止"
             record = StepRecord(
@@ -610,23 +769,10 @@ class AgentRuntime:
             )
         )
 
-        if not self.config.allow_risky:
-            decision_risk = detect_high_risk(decision=decision)
-            if decision_risk:
-                reason = f"高风险操作已拦截: {decision_risk}"
-                record = self._blocked_record(step_index, package, decision, reason)
-                return record, frame, "blocked_risk", reason
-
-        if decision["action"] == "open_app":
-            app_error = self._validate_open_app(decision["app"])
-            if app_error:
-                record = self._blocked_record(step_index, package, decision, app_error)
-                return record, frame, "blocked_package", app_error
-
-        if decision["action"] == "input_text" and not input_text_allowed(package):
-            reason = f"当前前台 {package} 不允许输入文字，仅测试 App 可输入"
-            record = self._blocked_record(step_index, package, decision, reason)
-            return record, frame, "blocked_package", reason
+        gated = self._decision_gate(step_index, package, decision)
+        if gated is not None:
+            record, status, reason = gated
+            return record, frame, status, reason
 
         if decision["action"] in ("finish", "ask_user"):
             detail = decision["reply"] or decision["thought"] or "完成"
@@ -640,32 +786,7 @@ class AgentRuntime:
             )
             return record, frame, decision["action"], detail
 
-        execute_action(
-            self.actuator,
-            decision,
-            frame,
-            input_tap_delay=self.config.input_tap_delay,
-        )
-        if self.config.post_action_delay > 0:
-            time.sleep(self.config.post_action_delay)
-
-        next_frame = self.frame_source.capture(
-            min_sequence=getattr(frame, "sequence", 0),
-            timeout=self.config.frame_timeout,
-        )
-        after_elements: list[dict[str, Any]] = []
-        if not self.config.vision_only:
-            after_elements = self.observer.ui_elements(next_frame.width, next_frame.height)
-        changed = self._detect_change(frame, next_frame, elements, after_elements)
-        record = StepRecord(
-            step=step_index + 1,
-            package=package,
-            action=decision["action"],
-            description=describe(decision),
-            thought=decision["thought"],
-            changed=changed,
-        )
-        return record, next_frame, None, ""
+        return self._execute_and_readback(step_index, package, decision, frame, observed, elements)
 
     def run(self, goal: str, initial_frame: Any = None) -> RunResult:
         """运行完整的多步编排循环，含卡死检测、恢复与安全终止。"""
@@ -696,7 +817,7 @@ class AgentRuntime:
                     history=records,
                 )
 
-            if terminal_status in ("blocked_risk", "blocked_package"):
+            if terminal_status in ("blocked_risk", "blocked_package", "blocked_stale"):
                 return RunResult(
                     status=terminal_status,
                     goal=goal,
@@ -733,14 +854,43 @@ class AgentRuntime:
                         blocked_reason=reason,
                         history=records,
                     )
-                stuck_recoveries += 1
+                next_recoveries = stuck_recoveries + 1
+                try:
+                    self._trigger_recovery(next_recoveries, self._last_observation)
+                except StaleObservationError as error:
+                    logger.warning("第 %d 次恢复被观察复核拦截", next_recoveries)
+                    return RunResult(
+                        status="blocked_stale",
+                        goal=goal,
+                        vision_only=self.config.vision_only,
+                        steps_executed=len(records),
+                        max_steps=self.config.max_steps,
+                        stuck_recoveries=stuck_recoveries,
+                        blocked_reason=str(error),
+                        history=records,
+                    )
+                stuck_recoveries = next_recoveries
                 record.recovery_triggered = True
-                logger.warning("连续 %d 步无变化，触发第 %d 次恢复", consecutive_unchanged, stuck_recoveries)
-                self._trigger_recovery(stuck_recoveries)
-                frame = self.frame_source.capture(
-                    min_sequence=getattr(frame, "sequence", 0),
-                    timeout=self.config.frame_timeout,
-                )
+                logger.warning("连续 %d 步无变化，已触发第 %d 次恢复", consecutive_unchanged, stuck_recoveries)
+                recovery_finished_at = time.monotonic()
+                try:
+                    frame = self.frame_source.capture(
+                        min_sequence=getattr(frame, "sequence", 0),
+                        timeout=self.config.frame_timeout,
+                        not_before=recovery_finished_at,
+                    )
+                except AgentRuntimeError as error:
+                    reason = f"恢复后未获得可证明新鲜的画面：{error}"
+                    return RunResult(
+                        status="blocked_stale",
+                        goal=goal,
+                        vision_only=self.config.vision_only,
+                        steps_executed=len(records),
+                        max_steps=self.config.max_steps,
+                        stuck_recoveries=stuck_recoveries,
+                        blocked_reason=reason,
+                        history=records,
+                    )
                 consecutive_unchanged = 0
                 history_line += f"；已触发第{stuck_recoveries}次卡死恢复"
 

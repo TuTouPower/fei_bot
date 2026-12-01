@@ -1,0 +1,18 @@
+{
+  "tid": "t009",
+  "attempt": 1,
+  "execution_id": "8c98225e484d4fde8cee7753c0247825",
+  "status": "done",
+  "branch": "t009_agent_observation_freshness",
+  "base_sha": "22dab4fdffbd3fa7b5eec42bdcf7e3b423c02957",
+  "spec_source_sha": "22dab4fdffbd3fa7b5eec42bdcf7e3b423c02957",
+  "tests": "Python 语法、78 项 Python 单测（新增 23 项观察时序与帧新鲜度用例）、Android Debug 构建与 lint 通过，模板契约 389 通过 / 1 跳过。",
+  "blackbox": "魅族 20 已连接但处于 Dozing 锁屏，无法执行 `tests/e2e/test_testapp.py`；按 `testing.md` 用可控观察器、帧源与执行器的离线时序测试替代验收。",
+  "review": "第 5 轮代码与测试 review 均 PASS，`reviewed_scope=0505bb13cb13e6b3`；f005 转 p027 跟踪。",
+  "review_scope": "0505bb13cb13e6b3",
+  "pending": [
+    "p027",
+    "p028"
+  ],
+  "findings": []
+}
