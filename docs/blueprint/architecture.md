@@ -6,7 +6,7 @@ fei_bot 是 Android 取屏 + Mac 决策 + ESP32 HID 执行的混合手机助手�
 
 |层|位置|职责|
 |---|---|---|
-|取屏 App|`src/app`|无障碍服务截图，HTTPS 把 JPEG 发给配对的 Mac；NFC/USB 拉起后自动共享|
+|取屏 App|`src/app`|无障碍服务截图，HTTPS 把 JPEG 发给配对的 Mac；NFC/USB 拉起，用户确认后共享|
 |测试 App|`src/testapp`|常见手机能力的回归靶场：列表、表单、上传、相机、标签页、弹窗、WebView、媒体、画板、输入检测|
 |ESP32 固件|`src/firmware/hid_bridge`|USB HID 鼠标/键盘/Consumer Control，Wi-Fi TCP 命令通道，状态心跳与安全释放|
 |Mac 编排|`scripts/`|画面接收端（`screen_receiver.py`）、HID 客户端（`hid_client.py`）、决策编排运行时（`agent_runtime.py`）与中文输入路由（`chinese_input.py`）|
@@ -26,6 +26,7 @@ fei_bot 是 Android 取屏 + Mac 决策 + ESP32 HID 执行的混合手机助手�
 ## 边界
 
 - 取屏 App 不执行点击、输入或启动应用；这些能力已从 App 内移除。
+- 新共享会话由取屏 App 的「开始共享画面」按钮授权。配件、唤醒链接、权限连接及配对就绪均只负责打开界面或更新状态。
 - 锁屏或熄屏时暂停取帧，共享保持开启。
 - 回归只操作 `com.aifei.testapp` 与系统界面，不触碰第三方应用。
 - ESP32 固件的绝对 HID 坐标是否被 Android 接受，需真机验证；不可用时改用相对鼠标模式。

@@ -1,0 +1,15 @@
+{
+  "tid": "t007",
+  "attempt": 1,
+  "execution_id": "1d163fe16d254d39b1539cc5901788db",
+  "status": "done",
+  "branch": "t007_screen_share_launch_consent",
+  "base_sha": "7b592a4c001754b3d009a7cfa264b6dca245abd9",
+  "spec_source_sha": "7b592a4c001754b3d009a7cfa264b6dca245abd9",
+  "tests": "Python 语法、47 项 Python 单测（含 9 项 `start_sharing` 用例）、14 项 Android JVM 测试（含 4 项 `SharingLaunchTest`）、Android Debug 构建与 lint 通过，模板契约 389 通过 / 1 跳过。",
+  "blackbox": "魅族 20 已连接但处于 Dozing 锁屏，无法执行 `tests/e2e/test_testapp.py`；按 `testing.md` 用离线的 JVM 生命周期测试、Python 单测与构建/lint 替代验收，ADB 授权点击路径由单测覆盖控件状态与前台校验。",
+  "review": "第 2 轮代码与测试 review 均 PASS，零 finding，reviewed_scope=`29c12f954b929e5c`。",
+  "review_scope": "29c12f954b929e5c",
+  "pending": [],
+  "findings": []
+}
