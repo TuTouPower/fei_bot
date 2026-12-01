@@ -2,35 +2,50 @@
 
 Android 11+ 取屏客户端。用户开启共享后，App 通过无障碍服务采集屏幕，以约每秒一帧的速度把 JPEG 发送给同一 Wi-Fi 下配对的 Mac。屏幕锁定或熄灭时暂停取屏，通知栏可停止共享。手机输入由独立的 ESP32 HID 外设负责。
 
+## 目录结构
+
+源码按模板约定收在 `src/`，仓库根只放文档、配置与模板资产。
+
+|路径|内容|
+|---|---|
+|`src/app`|取屏 App|
+|`src/testapp`|能力回归测试 App|
+|`src/firmware/hid_bridge`|ESP32-S3 HID 固件|
+|`scripts/`|Mac 接收端、WorkBuddy 编排、HID 客户端、回归脚本|
+|`docs/blueprint`|架构、领域、约定、测试门禁|
+|`docs/handoff.md`|当前交接快照|
+|`.repo_template/`|模板工具链|
+
+Gradle 工程在 `src/`，根目录用 `./src/gradlew -p src <task>` 调用；本地配置在 `src/local.properties`。
 
 ## 手机与 Mac 联调
 
 1. 用 JDK 17 和 Android SDK 35 构建 APK，再通过 ADB 安装到手机。
 
-   ```bash
-   ./gradlew assembleDebug
-   bash scripts/dev_meizu.sh
-   ```
+    ```bash
+    ./src/gradlew -p src assembleDebug
+    bash scripts/dev_meizu.sh
+    ```
 
 2. 确认手机和 Mac 在同一 Wi-Fi。以下命令以 Mac 的 Wi-Fi 接口 `en0`、端口 `8443` 为例。首次用 `init` 生成 TLS 证书和配对文件，以后可直接运行 `serve`。若 Mac 地址变更，在新目录生成一套配对文件并重新导入。
 
-   ```bash
-   python3 scripts/screen_receiver.py init --host "$(ipconfig getifaddr en0)"
-   python3 scripts/screen_receiver.py serve
-   ```
+    ```bash
+    python3 scripts/screen_receiver.py init --host "$(ipconfig getifaddr en0)"
+    python3 scripts/screen_receiver.py serve
+    ```
 
 3. 把 `.gradle/screen_receiver/aifei_pairing.json` 复制到手机。在「AI 飞取屏」选择「导入配对文件」，然后从系统设置启用「AI 飞画面采集」。允许通知后点「开始共享画面」。导入成功后可删除手机存储里的临时配对文件，配对文件应只交给这台手机。
 
 4. 在 Mac 读取最新画面。手机停止发送后，接收端至多保留最近一帧约 5 秒。
 
-   ```bash
-   python3 scripts/screen_receiver.py fetch > .gradle/latest_screen.jpg
-   ```
+    ```bash
+    python3 scripts/screen_receiver.py fetch > .gradle/latest_screen.jpg
+    ```
 
 ## 配件拉起与自动共享
 
 - **NFC**：用 NFC Tools 往 NTAG215 写入 URI `aifei://wake`，碰一碰即可拉起 App。
-- **USB**：插入 ESP32-S3 后由系统按 USB 设备过滤拉起 App。当前过滤 Espressif 厂商 ID `0x303A`；固件改用其他 VID 时同步修改 [`usb_device_filter.xml`](app/src/main/res/xml/usb_device_filter.xml)。首次连接可能需要在系统弹窗中确认。
+- **USB**：插入 ESP32-S3 后由系统按 USB 设备过滤拉起 App。当前过滤 Espressif 厂商 ID `0x303A`；固件改用其他 VID 时同步修改 [`usb_device_filter.xml`](src/app/src/main/res/xml/usb_device_filter.xml)。首次连接可能需要在系统弹窗中确认。
 - 触发拉起时，若已启用取屏权限并导入配对文件，App 会自动开始共享。锁屏或熄屏时先暂停，解锁后继续取帧。
 - 纯 HID 设备能否触发 USB 拉起取决于固件枚举和系统策略，需实物验证。
 
@@ -38,53 +53,53 @@ Android 11+ 取屏客户端。用户开启共享后，App 通过无障碍服务�
 
 仓库内包含独立的测试 App [`testapp`](testapp)。它不是只覆盖少数场景，而是把常见手机 App 的能力集中在一起，便于回归：
 
-| 页面 | 覆盖的能力 |
-| --- | --- |
-| 首页 | 所有页面入口、信息展示 |
-| 列表页 / 高级列表 | 滚动、搜索过滤、多选、全选、长按菜单、拖动排序、滑动删除、下拉刷新、滚动加载更多 |
-| 表单页 | 输入框、开关、提交与结果反馈 |
-| 上传页 | 系统文件选择器、内置文件、分段进度 |
-| 相机页 | 权限、预览、拍照、图片回显 |
-| 输入检测 | `MotionEvent` source/toolType/压力/设备信息 |
-| 标签页 | Tab 切换、ViewPager 左右滑动 |
-| 控件与弹窗 | Spinner、RadioGroup、SeekBar、Switch、对话框、BottomSheet、PopupMenu、日期/时间选择器、Snackbar、Toast、通知、剪贴板、系统分享 |
-| 网页页 | WebView 加载、网页输入框/按钮、JS 弹窗、文件输入 |
-| 媒体页 | 视频播放/暂停/重播、音频播放/暂停/停止、相册选图、横向画廊 |
-| 画板与手势 | 画线、单击/双击/长按、缩放、撤销、清空 |
+|页面|覆盖的能力|
+|---|---|
+|首页|所有页面入口、信息展示|
+|列表页 / 高级列表|滚动、搜索过滤、多选、全选、长按菜单、拖动排序、滑动删除、下拉刷新、滚动加载更多|
+|表单页|输入框、开关、提交与结果反馈|
+|上传页|系统文件选择器、内置文件、分段进度|
+|相机页|权限、预览、拍照、图片回显|
+|输入检测|`MotionEvent` source/toolType/压力/设备信息|
+|标签页|Tab 切换、ViewPager 左右滑动|
+|控件与弹窗|Spinner、RadioGroup、SeekBar、Switch、对话框、BottomSheet、PopupMenu、日期/时间选择器、Snackbar、Toast、通知、剪贴板、系统分享|
+|网页页|WebView 加载、网页输入框/按钮、JS 弹窗、文件输入|
+|媒体页|视频播放/暂停/重播、音频播放/暂停/停止、相册选图、横向画廊|
+|画板与手势|画线、单击/双击/长按、缩放、撤销、清空|
 
 端到端脚本用 ADB 代替 ESP32 执行点击、滑动和输入，并把最新画面交给 WorkBuddy 决策，循环执行“观察 → 决策 → 操作 → 回读”。
 
 1. 构建并安装取屏 App 和测试 App：
 
-   ```bash
-   ./gradlew :app:assembleDebug :testapp:assembleDebug
-   bash scripts/dev_meizu.sh
-   adb install -r testapp/build/outputs/apk/debug/testapp-debug.apk
-   ```
+    ```bash
+    ./src/gradlew -p src :app:assembleDebug :testapp:assembleDebug
+    bash scripts/dev_meizu.sh
+    adb install -r src/testapp/build/outputs/apk/debug/testapp-debug.apk
+    ```
 
-2. 确认手机已解锁、`local.properties` 中 WorkBuddy 配置有效，并检查环境：
+2. 确认手机已解锁、`src/local.properties` 中 WorkBuddy 配置有效，并检查环境：
 
-   ```bash
-   python3 scripts/e2e_agent.py doctor
-   ```
+    ```bash
+    python3 tests/e2e/e2e_agent.py doctor
+    ```
 
 3. 运行测试。脚本会自动启动 Mac 接收端、通过 NFC Intent 拉起取屏 App、从测试 App 首页开始，结束后停止共享。
 
-   ```bash
-   python3 scripts/e2e_agent.py run --goal "打开列表页，向下滚动直到看见列表底部文字，然后点返回首页回到测试 App 首页"
-   python3 scripts/e2e_agent.py run --goal "打开表单页，姓名输入 Alice，备注输入 hello，打开同意测试条款开关，点击提交表单，确认页面显示提交成功"
-   python3 scripts/e2e_agent.py run --goal "打开上传页，使用内置示例文件，点击开始上传，等待上传完成"
-   python3 scripts/e2e_agent.py run --goal "打开相机页，点击拍照，确认页面显示拍照完成"
-   python3 scripts/e2e_agent.py run --goal "回到桌面，然后下拉打开通知状态栏，再向上滑动收起"
-   ```
+    ```bash
+    python3 tests/e2e/e2e_agent.py run --goal "打开列表页，向下滚动直到看见列表底部文字，然后点返回首页回到测试 App 首页"
+    python3 tests/e2e/e2e_agent.py run --goal "打开表单页，姓名输入 Alice，备注输入 hello，打开同意测试条款开关，点击提交表单，确认页面显示提交成功"
+    python3 tests/e2e/e2e_agent.py run --goal "打开上传页，使用内置示例文件，点击开始上传，等待上传完成"
+    python3 tests/e2e/e2e_agent.py run --goal "打开相机页，点击拍照，确认页面显示拍照完成"
+    python3 tests/e2e/e2e_agent.py run --goal "回到桌面，然后下拉打开通知状态栏，再向上滑动收起"
+    ```
 
 常用参数：`--max-steps` 限制步数，`--keep-current` 保留当前界面，`--allow-risky` 放行模型标记的高风险动作，`--serial` 指定 ADB 设备。
 
 不依赖模型的确定性回归：
 
 ```bash
-python3 scripts/test_testapp.py
-python3 scripts/test_testapp.py --only 标签页
+python3 tests/e2e/test_testapp.py
+python3 tests/e2e/test_testapp.py --only 标签页
 ```
 
 该脚本直接读取控件树并执行动作，逐项验证上面 11 类页面能力，已在魅族 20 上全部通过。支持 `aifei-test://<页面>` 深链直达页面（如 `aifei-test://canvas`）。
@@ -94,8 +109,8 @@ python3 scripts/test_testapp.py --only 标签页
 HID 执行器可以用模拟桥先跑通协议，不需要真实硬件：
 
 ```bash
-python3 scripts/mock_hid_bridge.py --port 7203 --token test-token &
-python3 scripts/e2e_agent.py run --executor hid --hid-host 127.0.0.1 --hid-port 7203 --hid-token test-token --goal "打开表单页，姓名输入 Alice，点击提交表单"
+python3 tests/e2e/mock_hid_bridge.py --port 7203 --token test-token &
+python3 tests/e2e/e2e_agent.py run --executor hid --hid-host 127.0.0.1 --hid-port 7203 --hid-token test-token --goal "打开表单页，姓名输入 Alice，点击提交表单"
 ```
 
 模拟桥把 `tap`/`swipe`/`type`/`homescreen` 等 HID 命令翻译成 ADB 动作；`open_app` 和最近任务仍走 ADB 以保证测试稳定。接上真实 ESP32 后，去掉模拟桥，把 `--hid-host` 和 `--hid-token` 指向固件配置即可。
@@ -104,14 +119,13 @@ python3 scripts/e2e_agent.py run --executor hid --hid-host 127.0.0.1 --hid-port 
 
 ## ESP32 HID 固件（实现）
 
-
 ```bash
-cp firmware/hid_bridge/secrets.example.h firmware/hid_bridge/secrets.h
+cp src/firmware/hid_bridge/secrets.example.h src/firmware/hid_bridge/secrets.h
 # 填写 Wi-Fi、HID_TOKEN、端口
-./firmware/build.sh
+./src/firmware/build.sh
 ```
 
-Mac 端在 `local.properties` 配置 `hid.host`、`hid.port`、`hid.token`，然后：
+Mac 端在 `src/local.properties` 配置 `hid.host`、`hid.port`、`hid.token`，然后：
 
 ```bash
 python3 scripts/hid_client.py ping
@@ -119,7 +133,7 @@ python3 scripts/hid_client.py tap 500 500
 python3 scripts/hid_client.py swipe 500 800 500 300
 ```
 
-当前固件**尚未在 N16R8 实机上编译或烧录**，需要先安装 `arduino-cli` 和 ESP32 core 3.3.x。默认使用绝对 HID 坐标，Android 是否支持必须实测；不支持时用 `USE_ABS_MOUSE=0` 构建相对鼠标版本。详细协议和安全行为见 [`firmware/hid_bridge/README.md`](firmware/hid_bridge/README.md)。
+当前固件**尚未在 N16R8 实机上编译或烧录**，需要先安装 `arduino-cli` 和 ESP32 core 3.3.x。默认使用绝对 HID 坐标，Android 是否支持必须实测；不支持时用 `USE_ABS_MOUSE=0` 构建相对鼠标版本。详细协议和安全行为见 [`src/firmware/hid_bridge/README.md`](src/firmware/hid_bridge/README.md)。
 
 ## 接收接口
 

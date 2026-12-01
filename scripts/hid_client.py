@@ -15,7 +15,7 @@ class BridgeError(Exception):
 
 def load_properties():
     values = {}
-    path = ROOT / "local.properties"
+    path = ROOT / "src" / "local.properties"
     if path.exists():
         for line in path.read_text(encoding="utf-8").splitlines():
             line = line.strip()
@@ -31,7 +31,7 @@ def bridge_config(host=None, port=None, token=None):
     port = port or os.environ.get("HID_PORT") or props.get("hid.port", "7203")
     token = token or os.environ.get("HID_TOKEN") or props.get("hid.token", "")
     if not host or not token:
-        raise BridgeError("缺少 hid.host / hid.token，请在 local.properties 或环境变量中配置")
+        raise BridgeError("缺少 hid.host / hid.token，请在 src/local.properties 或环境变量中配置")
     return host, int(port), token
 
 

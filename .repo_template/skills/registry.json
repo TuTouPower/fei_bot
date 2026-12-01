@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "skills": {
+    "bug-to-pending": {
+      "role": "public"
+    },
+    "pending-fix": {
+      "role": "public"
+    },
+    "pending-record": {
+      "role": "public"
+    },
+    "repo-cleanup": {
+      "role": "public"
+    },
+    "repo-template-sync": {
+      "role": "public"
+    },
+    "repo-template-sync-core": {
+      "role": "internal"
+    },
+    "task-create": {
+      "role": "public"
+    },
+    "pending-to-task": {
+      "role": "public"
+    },
+    "task-integrate": {
+      "role": "public"
+    },
+    "task-combine": {
+      "role": "public"
+    },
+    "task-preflight": {
+      "role": "public"
+    },
+    "task-run": {
+      "role": "public"
+    },
+    "task-schedule": {
+      "role": "public"
+    },
+    "task-work": {
+      "role": "internal"
+    },
+    "template-issue-report": {
+      "role": "public"
+    }
+  },
+  "calls": [
+    {
+      "parent": "task-run",
+      "child": "task-work"
+    },
+    {
+      "parent": "task-run",
+      "child": "task-integrate"
+    },
+    {
+      "parent": "pending-to-task",
+      "child": "bug-to-pending"
+    },
+    {
+      "parent": "pending-to-task",
+      "child": "task-create"
+    },
+    {
+      "parent": "pending-record",
+      "child": "bug-to-pending"
+    },
+    {
+      "parent": "bug-to-pending",
+      "child": "task-create"
+    },
+    {
+      "parent": "repo-template-sync",
+      "child": "repo-template-sync-core"
+    }
+  ]
+}

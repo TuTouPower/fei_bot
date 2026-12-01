@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-APK_PATH="$ROOT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+APK_PATH="$ROOT_DIR/src/app/build/outputs/apk/debug/app-debug.apk"
 
 if ! adb get-state >/dev/null 2>&1; then
   echo "请通过 USB 或无线 ADB 连接一台已授权的安卓设备。"
@@ -10,7 +10,7 @@ if ! adb get-state >/dev/null 2>&1; then
 fi
 
 if [ ! -f "$APK_PATH" ]; then
-  echo "请先运行 ./gradlew assembleDebug 构建 Debug APK。"
+  echo "请先运行 cd src && ./gradlew assembleDebug 构建 Debug APK。"
   exit 1
 fi
 

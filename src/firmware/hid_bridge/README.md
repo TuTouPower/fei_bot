@@ -1,0 +1,91 @@
+# AI Fei HID bridge
+
+ESP32-S3 firmware that acts as the Android phone's USB mouse and keyboard. The Mac sends commands over Wi-Fi TCP; the board only executes HID input and reports status.
+
+## Hardware
+
+- ESP32-S3 board with native USB and PSRAM. The test target is `ESP32-S3-DevKitC-1 N16R8`.
+- Use the board's native USB port for the phone; the UART port can stay for serial logs.
+- The phone powers the board over USB. Wi-Fi must be a 2.4 GHz network both the Mac and the board can reach.
+
+## Configure and build
+
+```bash
+cp src/firmware/hid_bridge/secrets.example.h src/firmware/hid_bridge/secrets.h
+# edit WIFI_SSID, WIFI_PASS, HID_TOKEN, HID_PORT
+./src/firmware/build.sh
+```
+
+`FQBN` can be overridden, for example:
+
+```bash
+FQBN="esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=cdc,FlashSize=16M,PSRAM=opi,PartitionScheme=default_16MB" ./src/firmware/build.sh
+```
+
+The exact partition option depends on the installed ESP32 core. If the board is 8 MB flash, use that core's 8 MB option instead. The firmware has not been flashed on this repository's N16R8 yet; verify the FQBN and read the serial output on first boot.
+
+Absolute mouse is the default (`USE_ABS_MOUSE=1`). Android support for absolute HID coordinates must be tested. If the pointer does not behave, build with `USE_ABS_MOUSE=0` and use the relative commands (`home`, `move`, `press`, `release`, `click`).
+
+## Protocol
+
+TCP port from `HID_PORT` (default `7203`). One client at a time. The first line is:
+
+```
+hello <HID_TOKEN>
+```
+
+then numbered commands. The channel is plain TCP with a token handshake, not TLS; use it only on a trusted LAN. A production setup should add TLS or an encrypted link.
+
+```
+<id> <command>
+```
+
+Replies are `<id> ok` / `<id> err <reason>`. A `status {...}` JSON line is sent roughly once per second.
+
+Commands:
+
+|Command|Meaning|
+|---|---|
+|`ping`|health check|
+|`reset`|release all mouse/keyboard/consumer keys|
+|`status`|status JSON|
+|`result ID`|repeat one of the last 8 replies|
+|`home`|move pointer to the top-left corner|
+|`abs X Y`|absolute position, 0–32767 (absolute build)|
+|`tap X Y`|move, wait 60 ms, left click (absolute build)|
+|`swipe X1 Y1 X2 Y2 [duration]`|press, glide, release (absolute build)|
+|`hold X Y [ms]`|press and hold at a point, auto-release (absolute build)|
+|`move DX DY [step]`|relative move|
+|`flick DX DY [step]`|press, relative move, release|
+|`press` / `release` / `click`|mouse buttons|
+|`press_for MS`|hold left button, auto-release after 1–60000 ms|
+|`scroll V H`|wheel|
+|`type TEXT`|type ASCII one byte at a time, 4 s budget|
+|`key COMBO`|e.g. `enter`, `esc`, `ctrl+a`|
+|`homescreen` / `back`|Android Home / Back via Consumer Control|
+
+Safety behavior: `reset` releases everything; a lost TCP client releases everything; `press_for` cannot leave the button held; `type` keeps feeding the 8-second watchdog; only idempotent commands should be retried after a lost reply.
+
+## Mac client
+
+Add the bridge to `local.properties` (ignored by git):
+
+```properties
+hid.host=192.168.1.50
+hid.port=7203
+hid.token=THE_SAME_TOKEN
+```
+
+Then:
+
+```bash
+python3 scripts/hid_client.py ping
+python3 scripts/hid_client.py tap 500 500
+python3 scripts/hid_client.py swipe 500 800 500 300
+python3 scripts/hid_client.py type hello
+python3 scripts/hid_client.py homescreen
+```
+
+Coordinates are normalized 0–1000. The client converts them to 0–32767. Use `--raw "..."` for untouched board commands.
+
+`type` is ASCII-only here. Chinese text still needs an Android input method; the test app uses its own text injection for E2E.
