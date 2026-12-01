@@ -109,6 +109,9 @@ class HidBridge:
     def swipe(self, x1, y1, x2, y2, duration=350):
         return self.send(f"swipe {axis(x1)} {axis(y1)} {axis(x2)} {axis(y2)} {int(duration)}")
 
+    def hold(self, x, y, ms=650):
+        return self.send(f"hold {axis(x)} {axis(y)} {int(ms)}")
+
     def type_text(self, text):
         if any(ord(char) > 127 for char in text):
             raise BridgeError("HID 固件当前只支持 ASCII；中文需要 Android 输入法")
@@ -137,6 +140,11 @@ def build_parser():
     swipe.add_argument("x2", type=float)
     swipe.add_argument("y2", type=float)
     swipe.add_argument("--duration", type=int, default=350)
+
+    hold = sub.add_parser("hold")
+    hold.add_argument("x", type=float)
+    hold.add_argument("y", type=float)
+    hold.add_argument("--ms", type=int, default=650)
 
     move = sub.add_parser("move")
     move.add_argument("dx", type=int)
@@ -187,6 +195,8 @@ def main():
                 print(bridge.tap(args.x, args.y))
             elif args.command == "swipe":
                 print(bridge.swipe(args.x1, args.y1, args.x2, args.y2, args.duration))
+            elif args.command == "hold":
+                print(bridge.hold(args.x, args.y, args.ms))
             elif args.command == "move":
                 print(bridge.send(f"move {args.dx} {args.dy}"))
             elif args.command == "press-for":

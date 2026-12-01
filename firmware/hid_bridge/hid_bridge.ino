@@ -212,6 +212,18 @@ String runCommand(const String &line) {
     mouse.release(MOUSE_LEFT);
     return "ok";
   }
+  if (command == "hold") {
+    long ms = 650;
+    if (sscanf(arg.c_str(), "%ld %ld %ld", &a, &b, &ms) < 2) return "err usage: hold X Y [ms]";
+    if (a < 0 || a > AbsMouse::FULL || b < 0 || b > AbsMouse::FULL) return "err usage: hold X Y [ms]";
+    ms = constrain(ms, 100, 5000);
+    mouse.moveTo(a, b);
+    delay(60);
+    mouse.press(MOUSE_LEFT);
+    delay(ms);
+    mouse.release(MOUSE_LEFT);
+    return "ok";
+  }
   if (command == "swipe") {
     if (a < 0 || a > AbsMouse::FULL || b < 0 || b > AbsMouse::FULL) return "err usage: swipe X1 Y1 X2 Y2 [duration]";
     long x2 = 0, y2 = 0, duration = 350;

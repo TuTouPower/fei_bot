@@ -66,6 +66,15 @@ Android 11+ 取屏客户端。用户开启共享后，App 通过无障碍服务�
 
 每次动作后会重新读取测试 App 控件树，把「屏幕变化：是/否/未知」写进下一轮模型上下文，减少模型在动作无效时继续假装成功。测试 App 还包含「输入检测」页，记录 `MotionEvent` 的 source、toolType、buttonState、压力、尺寸等，用于对比 ADB 输入和真实 HID 鼠标的可检测性。
 
+HID 执行器可以用模拟桥先跑通协议，不需要真实硬件：
+
+```bash
+python3 scripts/mock_hid_bridge.py --port 7203 --token test-token &
+python3 scripts/e2e_agent.py run --executor hid --hid-host 127.0.0.1 --hid-port 7203 --hid-token test-token --goal "打开表单页，姓名输入 Alice，点击提交表单"
+```
+
+模拟桥把 `tap`/`swipe`/`type`/`homescreen` 等 HID 命令翻译成 ADB 动作；`open_app` 和最近任务仍走 ADB 以保证测试稳定。接上真实 ESP32 后，去掉模拟桥，把 `--hid-host` 和 `--hid-token` 指向固件配置即可。
+
 测试脚本只允许操作 `com.aifei.testapp` 和系统界面，遇到微信、抖音等第三方应用会立即停止。测试 App 的文本通过专用广播写入当前输入框，避免中文输入法把 ADB 按键重排；实体 ESP32 仍需自行处理输入法。系统文件选择器没有测试 App 的控件树，上传回归当前使用「使用内置示例文件」；真实文件选择器还需要更强的系统 UI 识别。截图和日志只写入 `.gradle/e2e` 和 `.gradle/screen_receiver`，不会提交到仓库。
 
 ## ESP32 HID 固件（实现）

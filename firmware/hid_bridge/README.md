@@ -55,6 +55,7 @@ Commands:
 | `abs X Y` | absolute position, 0–32767 (absolute build) |
 | `tap X Y` | move, wait 60 ms, left click (absolute build) |
 | `swipe X1 Y1 X2 Y2 [duration]` | press, glide, release (absolute build) |
+| `hold X Y [ms]` | press and hold at a point, auto-release (absolute build) |
 | `move DX DY [step]` | relative move |
 | `flick DX DY [step]` | press, relative move, release |
 | `press` / `release` / `click` | mouse buttons |

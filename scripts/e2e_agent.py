@@ -19,6 +19,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(SCRIPT_DIR))
 import screen_receiver
+from hid_client import HidBridge
 
 APP = "com.aifei.agent"
 MAIN_ACTIVITY = f"{APP}/.ui.MainActivity"
@@ -325,6 +326,39 @@ class Adb:
         self.rebind_accessibility()
 
 
+class HidGestures:
+    def __init__(self, adb, bridge):
+        self.adb = adb
+        self.bridge = bridge
+
+    def tap(self, nx, ny, width, height):
+        self.bridge.tap(nx, ny)
+
+    def long_press(self, nx, ny, width, height):
+        self.bridge.hold(nx, ny, 650)
+
+    def swipe(self, nx, ny, nx2, ny2, duration, width, height):
+        self.bridge.swipe(nx, ny, nx2, ny2, duration)
+
+    def input_text(self, text):
+        if any(ord(char) > 127 for char in text) and self.adb.current_package() == TEST_APP:
+            self.adb.input_text(text)
+            return
+        self.bridge.type_text(text)
+
+    def back(self):
+        self.bridge.send("back")
+
+    def home(self):
+        self.bridge.send("homescreen")
+
+    def recents(self):
+        self.adb.recents()
+
+    def open_app(self, name):
+        self.adb.open_app(name)
+
+
 class WorkBuddy:
     def __init__(self, base_url, api_key, model):
         self.base_url = base_url
@@ -520,14 +554,14 @@ def describe(decision):
     return {"back": "返回", "home": "回桌面", "recents": "最近任务"}.get(action, action)
 
 
-def execute(adb, decision, frame):
+def execute(actuator, decision, frame):
     action = decision["action"]
     if action == "tap":
-        adb.tap(decision["nx"], decision["ny"], frame.width, frame.height)
+        actuator.tap(decision["nx"], decision["ny"], frame.width, frame.height)
     elif action == "long_press":
-        adb.long_press(decision["nx"], decision["ny"], frame.width, frame.height)
+        actuator.long_press(decision["nx"], decision["ny"], frame.width, frame.height)
     elif action == "swipe":
-        adb.swipe(
+        actuator.swipe(
             decision["nx"],
             decision["ny"],
             decision["nx2"],
@@ -537,17 +571,17 @@ def execute(adb, decision, frame):
             frame.height,
         )
     elif action == "input_text":
-        adb.tap(decision["nx"], decision["ny"], frame.width, frame.height)
+        actuator.tap(decision["nx"], decision["ny"], frame.width, frame.height)
         time.sleep(0.3)
-        adb.input_text(decision["text"])
+        actuator.input_text(decision["text"])
     elif action == "back":
-        adb.back()
+        actuator.back()
     elif action == "home":
-        adb.home()
+        actuator.home()
     elif action == "recents":
-        adb.recents()
+        actuator.recents()
     elif action == "open_app":
-        adb.open_app(decision["app"])
+        actuator.open_app(decision["app"])
     elif action == "wait":
         time.sleep(decision["ms"] / 1000)
     else:
@@ -630,6 +664,16 @@ def command_doctor(args):
         raise E2EError("手机未解锁，端到端测试需要解锁并保持亮屏")
 
 
+def hid_config(args):
+    props = load_properties()
+    host = args.hid_host or os.environ.get("HID_HOST") or props.get("hid.host", "")
+    port = args.hid_port or os.environ.get("HID_PORT") or props.get("hid.port", "7203")
+    token = args.hid_token or os.environ.get("HID_TOKEN") or props.get("hid.token", "")
+    if not host or not token:
+        raise E2EError("缺少 hid.host / hid.token，用于 --executor hid")
+    return host, int(port), token
+
+
 def command_run(args):
     adb = Adb(args.serial)
     base, key, model = workbuddy_config()
@@ -641,6 +685,17 @@ def command_run(args):
     pairing = pairing_config(args.state_dir)
     buddy = WorkBuddy(base, key, model)
     buddy.check()
+
+    bridge = None
+    if args.executor == "hid":
+        host, port, token = hid_config(args)
+        bridge = HidBridge(host, port, token)
+        bridge.connect()
+        gestures = HidGestures(adb, bridge)
+        print(f"执行器: HID {host}:{port}")
+    else:
+        gestures = adb
+        print("执行器: ADB")
 
     receiver = None
     if not receiver_running(pairing):
@@ -677,7 +732,7 @@ def command_run(args):
             if decision["action"] in ("finish", "ask_user"):
                 print(f"结果: {decision['reply'] or decision['thought'] or '完成'}")
                 return
-            execute(adb, decision, frame)
+            execute(gestures, decision, frame)
             time.sleep(1)
             frame = wait_frame(args.state_dir, pairing, min_sequence=last_sequence, timeout=10)
             last_sequence = frame.sequence
@@ -698,6 +753,8 @@ def command_run(args):
                 print("已停止共享")
             except E2EError as error:
                 print(f"停止共享失败: {error}", file=sys.stderr)
+        if bridge is not None:
+            bridge.close()
         if receiver is not None:
             receiver.terminate()
             receiver.wait(timeout=5)
@@ -720,6 +777,10 @@ def build_parser():
     run.add_argument("--keep-current", action="store_true", help="保留当前界面，不回到测试 App 首页")
     run.add_argument("--keep-sharing", action="store_true", help="结束后不停止共享")
     run.add_argument("--allow-risky", action="store_true", help="允许模型标记的高风险操作")
+    run.add_argument("--executor", choices=["adb", "hid"], default="adb", help="手势执行器")
+    run.add_argument("--hid-host")
+    run.add_argument("--hid-port")
+    run.add_argument("--hid-token")
     run.set_defaults(func=command_run)
     return parser
 
