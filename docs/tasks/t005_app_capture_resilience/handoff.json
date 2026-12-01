@@ -1,0 +1,17 @@
+{
+  "tid": "t005",
+  "attempt": 1,
+  "execution_id": "4309dcf2689840168253555f52db8cd2",
+  "status": "done",
+  "branch": "t005_app_capture_resilience",
+  "base_sha": "57f3c36fbc16da360346497e6709ea0a3611be73",
+  "spec_source_sha": "57f3c36fbc16da360346497e6709ea0a3611be73",
+  "tests": "`./src/gradlew -p src :app:testDebugUnitTest :app:assembleDebug :app:lintDebug` 通过（3 个测试类 10 个 JVM 单测全绿）；`docs/blueprint/testing.md` `test_cmd` 全量通过（`py_compile` 通过、`pytest tests/unit -q` 16 passed、`assembleDebug lintDebug` 通过、`pytest .repo_template/tests -q -m contract` 389 passed, 1 skipped）",
+  "blackbox": "未执行（无解锁魅族 20 真机；按 `docs/blueprint/testing.md` 规定以 `test_cmd` 静态、单测与构建检查作为替代验收）",
+  "review": "Round 1 & Round 2 `review_code.md` PASS（0 finding，AC-001/002/003 全部 TICK-VALID）；`review_test.md` PASS（Round 1 2 minor finding 已登记 `p001` 遗留，Round 2 0 新 finding；AC-001/002 TICK-VALID re_verified，AC-003 TICK-VALID trust_prior）",
+  "review_scope": "ab5ef3d3037d78d7",
+  "pending": [
+    "p001"
+  ],
+  "findings": []
+}
