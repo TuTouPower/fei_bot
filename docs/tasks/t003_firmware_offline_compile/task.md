@@ -25,9 +25,9 @@
 
 <!-- /规范 -->
 
-- [ ] AC-001：`[deploy]` 本机 `arduino-cli` 与 `esp32:esp32` core 就绪，使用临时或示例 `secrets.h` 执行 `USE_ABS_MOUSE=1 ./src/firmware/build.sh` 与 `USE_ABS_MOUSE=0 ./src/firmware/build.sh` 均以退出码 0 编译通过并生成 `.bin`。
-- [ ] AC-002：若编译过程中发现固件语法或库 API 兼容问题，已在源码中修复并重新通过双分支编译。
-- [ ] AC-003：`tests/unit/` 新增协议一致性与边界单测，且 `pytest tests/unit -q` 全部通过。
+- [x] AC-001：`[deploy]` 本机 `arduino-cli` 与 `esp32:esp32` core 就绪，使用临时或示例 `secrets.h` 执行 `USE_ABS_MOUSE=1 ./src/firmware/build.sh` 与 `USE_ABS_MOUSE=0 ./src/firmware/build.sh` 均以退出码 0 编译通过并生成 `.bin`。
+- [x] AC-002：若编译过程中发现固件语法或库 API 兼容问题，已在源码中修复并重新通过双分支编译。
+- [x] AC-003：`tests/unit/` 新增协议一致性与边界单测，且 `pytest tests/unit -q` 全部通过。
 
 ### 可测试性声明
 
@@ -60,7 +60,7 @@
 
 <!-- /规范 -->
 
-- 本机网络下 `esp32:esp32` core 的下载速度与镜像可用性：`UNVERIFIED-SPIKE`，实施时先确认下载通道或代理可用性。
+- 本机网络下 `esp32:esp32` core 的下载速度与镜像可用性：已验证可用，通过本地代理 `http://127.0.0.1:7890`（`arduino-cli` 1.6.0）可在约 3 分钟内完成 `esp32:esp32@4.0.0` 安装。
 
 ### 风险与回退
 

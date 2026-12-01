@@ -19,7 +19,7 @@ cp src/firmware/hid_bridge/secrets.example.h src/firmware/hid_bridge/secrets.h
 `FQBN` can be overridden, for example:
 
 ```bash
-FQBN="esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=cdc,FlashSize=16M,PSRAM=opi,PartitionScheme=default_16MB" ./src/firmware/build.sh
+FQBN="esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=cdc,FlashSize=16M,PSRAM=opi,PartitionScheme=app3M_fat9M_16MB" ./src/firmware/build.sh
 ```
 
 The exact partition option depends on the installed ESP32 core. If the board is 8 MB flash, use that core's 8 MB option instead. The firmware has not been flashed on this repository's N16R8 yet; verify the FQBN and read the serial output on first boot.

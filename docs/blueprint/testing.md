@@ -53,4 +53,5 @@ python3 tests/e2e/test_testapp.py
 |单元测试|`pytest tests/unit -q` 覆盖坐标换算、鉴权与动作解析；`pytest .repo_template/tests -q -m contract` 覆盖模板契约|
 |静态检查|`./src/gradlew -p src lintDebug` 与 `python3 -m py_compile`|
 |构建|`./src/gradlew -p src assembleDebug`|
+|固件构建（可选）|需本机 `arduino-cli`、`esp32:esp32` core 与临时 `secrets.h`：`USE_ABS_MOUSE=1 ./src/firmware/build.sh`、`USE_ABS_MOUSE=0 ./src/firmware/build.sh`|
 |真机回归|`python3 tests/e2e/test_testapp.py`（需解锁设备）|

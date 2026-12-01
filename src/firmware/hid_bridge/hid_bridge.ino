@@ -9,6 +9,7 @@
 #include <esp_task_wdt.h>
 #include <USB.h>
 #include <USBHIDKeyboard.h>
+#include <USBHIDMouse.h>
 #include <USBHIDConsumerControl.h>
 #include <tusb.h>
 #include "abs_mouse.h"
@@ -26,7 +27,6 @@
 #if USE_ABS_MOUSE
 AbsMouse mouse;
 #else
-#include <USBHIDMouse.h>
 USBHIDMouse mouse;
 #endif
 
