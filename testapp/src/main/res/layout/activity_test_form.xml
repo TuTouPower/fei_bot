@@ -24,6 +24,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="20dp"
             android:hint="姓名（英文/数字）"
+            android:importantForAutofill="no"
             android:inputType="textVisiblePassword|textNoSuggestions"
             android:textSize="16sp" />
 
@@ -33,6 +34,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
             android:hint="备注（英文/数字）"
+            android:importantForAutofill="no"
             android:inputType="textVisiblePassword|textNoSuggestions"
             android:textSize="16sp" />
 

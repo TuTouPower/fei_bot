@@ -1,6 +1,6 @@
 # AI 飞 (ai_fei) 项目交接文档 (Handoff)
 
-> 更新于 `2026-12-02T00:36:12+08:00`
+> 更新于 `2026-12-02T00:44:55+08:00`
 
 
 ## 当前目标
@@ -14,7 +14,7 @@ Android App 负责采集和传输画面。Mac 接收画面，供模型和任务�
 - **NFC 拉起**。`MainActivity` 注册 `NDEF_DISCOVERED`，匹配 `aifei://wake`，同时保留 `VIEW` 深链入口。用 ADB 模拟 NFC Intent 验证了 App 已打开时的触发。
 - **USB 拉起**。注册 `USB_DEVICE_ATTACHED`，按 Espressif 厂商 ID `0x303A` 过滤。用 ADB 模拟 USB 附着 Intent 验证了拉起和自动共享。固件若使用其他 VID，需要同步修改 [`usb_device_filter.xml`](app/src/main/res/xml/usb_device_filter.xml)。
 - **自动共享**。配件触发后，在已启用取屏权限且已导入配对文件时自动开始共享；服务未连接或未配对时显示提示，条件就绪后自动继续。锁屏或熄屏时共享保持开启但暂停取帧，解锁后继续。停止共享后，新的 NFC/USB 触发会重新开始共享。
-- **构建与验证**。取屏 App 与测试 App 的 `assembleDebug`、`lintDebug` 通过；ADB E2E 五条场景在本轮前半段通过。随后加入屏幕变化反馈、输入检测页和 HID 执行器，因测试时手机已锁屏，尚未复跑和采样。ESP32 固件尚未编译或烧录：临时目录的 `arduino-cli` 已可用，但 ESP32 core 下载速度过慢（约 1.5 小时）已停止，未写入用户目录。
+- **构建与验证**。取屏 App 与测试 App 的 `assembleDebug`、`lintDebug` 通过。手机解锁后已用模拟 HID 桥跑通列表和表单两条完整 E2E：tap/swipe/type/back 都经过 HID 协议，再由模拟桥转成 ADB 动作。输入检测页已采样 ADB 注入，记录为 `TOUCHSCREEN`/`FINGER`；真实 ESP32 的 `MOUSE` 事件待硬件。表单页曾因 Bitwarden 自动填充弹窗阻塞，已给测试 App 输入框禁用 autofill，复跑通过。ESP32 固件尚未编译或烧录：临时目录的 `arduino-cli` 已可用，但 ESP32 core 下载速度过慢（约 1.5 小时）已停止，未写入用户目录。
 - **测试 App**。新增独立模块 [`testapp`](testapp)，提供列表滚动、表单输入、分段上传、CameraX 预览与拍照页面。测试 App 通过专用广播导出当前界面控件树和写入输入框文本，不依赖 `uiautomator`，避免挂起取屏无障碍服务。
 - **ADB 端到端测试**。新增 [`scripts/e2e_agent.py`](scripts/e2e_agent.py)：自动启动 Mac 接收端、用 NFC Intent 开始共享、读取最新画面、调用 WorkBuddy 产出 JSON 动作、由 ADB 执行点击/滑动/输入，再回读新画面。只在测试 App 和系统界面内操作，遇到第三方应用立即停止。已真机跑通列表、表单、上传（内置示例文件）、相机和状态栏五条场景。每次动作后比较测试 App 控件树签名，把「屏幕变化：是/否/未知」带回模型。系统文件选择器目前缺少控件树，模型容易在 DocumentsUI 中迷路，暂未纳入稳定回归。
 - **ESP32 HID 固件实现**。新增 [`firmware/hid_bridge`](firmware/hid_bridge)：ESP32-S3 USB HID 鼠标/键盘/Consumer Control，Wi-Fi TCP 命令通道，支持绝对/相对鼠标、tap/swipe/flick/press_for/scroll/type/key/reset、回复缓存、1 秒状态心跳、看门狗和断链释放。实现了参考项目的绝对鼠标描述符与安全输入策略。Mac 端新增 [`scripts/hid_client.py`](scripts/hid_client.py) 和 `local.properties` 的 `hid.host/port/token` 配置。
@@ -33,8 +33,8 @@ Android App 负责采集和传输画面。Mac 接收画面，供模型和任务�
 | 自动共享 | 已实现。待解锁手机验证真实取帧，以及锁屏触发后解锁继续传输。 |
 | 文本输入 | ADB E2E 通过测试 App 广播写入文本，绕过了中文输入法。ESP32 固件当前只支持 ASCII，真实中文输入仍需验证拼音输入、候选选择和中文上屏。 |
 | ESP32 HID 固件 | 代码已实现，未编译/烧录。临时 `arduino-cli` 已下载，但 ESP32 core 3.3.12 下载过慢中止；待完整安装后在 N16R8 上验证 USB 枚举、绝对 HID、断链释放和看门狗。 |
-| HID E2E | `--executor hid` 和模拟桥已实现；待手机解锁后跑一遍完整场景，再接真实 ESP32。 |
-| Android 输入检测 | 测试 App 已有输入源检测页。待解锁后分别采集 ADB tap 和 ESP32 HID 鼠标事件，评估 `SOURCE_MOUSE`、`toolType`、`buttonState` 等检测信号。 |
+| HID E2E | `--executor hid` + 模拟桥已跑通列表和表单场景；待接真实 ESP32 验证 USB HID。 |
+| Android 输入检测 | 已采样 ADB 注入：`TOUCHSCREEN`/`FINGER`。待接 ESP32 后采样真实 HID 鼠标事件，对比 `SOURCE_MOUSE`、`toolType`、`buttonState`。 |
 
 ### 待联调的系统闭环
 
