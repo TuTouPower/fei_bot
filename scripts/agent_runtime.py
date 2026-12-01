@@ -74,11 +74,33 @@ class AgentRuntimeError(Exception):
     """运行时编排、配置或协议错误。"""
 
 
+SYSTEM_UI_PACKAGES = frozenset(
+    {
+        "android",
+        "com.android.systemui",
+        "com.android.documentsui",
+        "com.google.android.documentsui",
+        "com.android.permissioncontroller",
+        "com.google.android.permissioncontroller",
+        "com.android.packageinstaller",
+        "com.google.android.packageinstaller",
+        "com.android.settings",
+        "com.android.launcher3",
+        "com.meizu.flyme.launcher",
+    }
+)
+
+ALLOWED_PACKAGES = frozenset({TEST_APP}) | SYSTEM_UI_PACKAGES
+
+
 def package_allowed(package: str) -> bool:
-    """判断包名是否属于允许操作的测试 App 或系统界面白名单。"""
-    if package == TEST_APP or package == "android":
-        return True
-    return package.startswith(("com.android.", "com.google.android.", "com.meizu."))
+    """判断包名是否为测试 App 或明确支持的系统界面。"""
+    return package in ALLOWED_PACKAGES
+
+
+def input_text_allowed(package: str) -> bool:
+    """只有测试 App 的输入框允许接收文字输入。"""
+    return package == TEST_APP
 
 
 def resolve_app_candidates(name: str) -> list[str]:
@@ -496,6 +518,23 @@ class AgentRuntime:
                 return f"拒绝打开未授权应用: {pkg}"
         return None
 
+    def _blocked_record(
+        self,
+        step_index: int,
+        package: str,
+        decision: dict[str, Any],
+        reason: str,
+    ) -> StepRecord:
+        return StepRecord(
+            step=step_index + 1,
+            package=package,
+            action=decision["action"],
+            description=describe(decision),
+            thought=decision["thought"],
+            changed="否",
+            blocked_reason=reason,
+        )
+
     def _detect_change(
         self,
         before_frame: Any,
@@ -575,30 +614,19 @@ class AgentRuntime:
             decision_risk = detect_high_risk(decision=decision)
             if decision_risk:
                 reason = f"高风险操作已拦截: {decision_risk}"
-                record = StepRecord(
-                    step=step_index + 1,
-                    package=package,
-                    action=decision["action"],
-                    description=describe(decision),
-                    thought=decision["thought"],
-                    changed="否",
-                    blocked_reason=reason,
-                )
+                record = self._blocked_record(step_index, package, decision, reason)
                 return record, frame, "blocked_risk", reason
 
         if decision["action"] == "open_app":
             app_error = self._validate_open_app(decision["app"])
             if app_error:
-                record = StepRecord(
-                    step=step_index + 1,
-                    package=package,
-                    action=decision["action"],
-                    description=describe(decision),
-                    thought=decision["thought"],
-                    changed="否",
-                    blocked_reason=app_error,
-                )
+                record = self._blocked_record(step_index, package, decision, app_error)
                 return record, frame, "blocked_package", app_error
+
+        if decision["action"] == "input_text" and not input_text_allowed(package):
+            reason = f"当前前台 {package} 不允许输入文字，仅测试 App 可输入"
+            record = self._blocked_record(step_index, package, decision, reason)
+            return record, frame, "blocked_package", reason
 
         if decision["action"] in ("finish", "ask_user"):
             detail = decision["reply"] or decision["thought"] or "完成"

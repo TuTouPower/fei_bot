@@ -230,6 +230,106 @@ def test_runtime_blocks_non_whitelist_package_and_open_app():
     assert actuator2.calls == []
 
 
+def test_package_allowed_uses_explicit_system_interface_allowlist():
+    for package in (
+        "com.aifei.testapp",
+        "android",
+        "com.android.systemui",
+        "com.android.documentsui",
+        "com.google.android.documentsui",
+        "com.android.permissioncontroller",
+        "com.google.android.permissioncontroller",
+        "com.android.packageinstaller",
+        "com.google.android.packageinstaller",
+        "com.android.settings",
+        "com.android.launcher3",
+        "com.meizu.flyme.launcher",
+    ):
+        assert package_allowed(package), package
+    for package in (
+        "com.tencent.mm",
+        "com.google.android.gms",
+        "com.android.systemui.overlay.common",
+        "com.android.settings.intelligence",
+        "com.android.launcher3.quickstep",
+        "com.meizu.flyme.launcher.evil",
+        "com.aifei.testapp.evil",
+        "com.aifei.testappx",
+    ):
+        assert not package_allowed(package), package
+
+
+def test_runtime_rejects_input_text_on_system_ui_before_tap():
+    frames = [FakeFrame(1080, 2400, b"frame-sys", 1)]
+    observer = FakeObserver(packages=["com.android.systemui"], elements_seq=[[_el("状态栏")]])
+    decider = FakeDecider([{"action": "input_text", "nx": 100, "ny": 200, "text": "hello"}])
+    actuator = FakeActuator()
+    runtime = AgentRuntime(
+        frame_source=FakeFrameSource(frames),
+        observer=observer,
+        decider=decider,
+        actuator=actuator,
+        config=RuntimeConfig(max_steps=5, post_action_delay=0),
+    )
+
+    result = runtime.run("尝试向状态栏输入")
+
+    assert result.status == "blocked_package"
+    assert "测试 App" in result.blocked_reason
+    assert actuator.calls == []
+
+
+def test_runtime_allows_input_text_on_test_app():
+    frames = [
+        FakeFrame(1080, 2400, b"frame-1", 1),
+        FakeFrame(1080, 2400, b"frame-2", 2),
+    ]
+    observer = FakeObserver(
+        packages=["com.aifei.testapp"],
+        elements_seq=[[_el("输入框")], [_el("输入框")]],
+    )
+    decider = FakeDecider(
+        [
+            {"action": "input_text", "nx": 100, "ny": 200, "text": "hello"},
+            {"action": "finish", "reply": "输入完成"},
+        ]
+    )
+    actuator = FakeActuator()
+    runtime = AgentRuntime(
+        frame_source=FakeFrameSource(frames),
+        observer=observer,
+        decider=decider,
+        actuator=actuator,
+        config=RuntimeConfig(max_steps=5, post_action_delay=0),
+    )
+
+    result = runtime.run("向测试 App 输入")
+
+    assert result.status == "finished"
+    assert actuator.calls == [("tap", 100, 200), ("input_text", "hello")]
+
+
+def test_runtime_open_app_rejects_prefix_similar_system_package():
+    frames = [FakeFrame(1080, 2400, b"frame-open", 1)]
+    observer = FakeObserver(packages=["com.aifei.testapp"], elements_seq=[[_el("首页")]])
+    decider = FakeDecider(
+        [{"action": "open_app", "app": "com.android.systemui.overlay.common", "thought": "打开"}]
+    )
+    actuator = FakeActuator()
+    runtime = AgentRuntime(
+        frame_source=FakeFrameSource(frames),
+        observer=observer,
+        decider=decider,
+        actuator=actuator,
+        config=RuntimeConfig(max_steps=5, post_action_delay=0),
+    )
+
+    result = runtime.run("打开前缀相似包")
+
+    assert result.status == "blocked_package"
+    assert actuator.calls == []
+
+
 def test_runtime_vision_only_does_not_inject_elements():
     frames = [
         FakeFrame(1080, 2400, b"frame-a", 1),
