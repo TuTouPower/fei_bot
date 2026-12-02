@@ -6,7 +6,7 @@ fei_bot 是 Android 取屏 + Mac 决策 + ESP32 HID 执行的混合手机助手�
 
 |层|位置|职责|
 |---|---|---|
-|取屏 App|`src/app`|无障碍服务截图，HTTPS 把 JPEG 发给配对的 Mac；NFC/USB 物理拉起后自检并自愈无障碍绑定，权限就绪时自动进入前台保活待命并交还屏幕|
+|取屏 App|`src/app`|无障碍服务截图，HTTPS 把 JPEG 发给配对的 Mac；NFC/USB 物理拉起后自检并自愈无障碍绑定，权限就绪时自动进入前台保活待命并交还屏幕；语音链路把 BLE 音频流重组解码为 WAV，交外部 ASR 转写并用系统离线 TTS 播报|
 |测试 App|`src/testapp`|常见手机能力的回归靶场：列表、表单、上传、相机、标签页、弹窗、WebView、媒体、画板、输入检测|
 |ESP32 固件|`src/firmware/hid_bridge`|USB 或 BLE HID 鼠标/键盘/Consumer Control，Wi-Fi TCP 命令通道，状态心跳与安全释放|
 |Mac 编排|`scripts/`|画面接收端（`screen_receiver.py`）、HID 客户端（`hid_client.py`）、决策编排运行时（`agent_runtime.py`，观察复核、动作与回读、模型客户端分列 `agent_runtime_*.py`）与中文输入路由（`chinese_input.py`）|
@@ -31,6 +31,7 @@ fei_bot 是 Android 取屏 + Mac 决策 + ESP32 HID 执行的混合手机助手�
 - 新共享会话由取屏 App 的「开始共享画面」按钮授权；NFC（`aifei://wake`）与 USB 接入广播同样可拉起 App，并在前置权限（无障碍已绑定、已配对、通知已启用）齐备时免点击自动进入待命。权限缺失时停在引导界面，不自动退回后台，也不循环重试。
 - 无障碍自愈：`WakeIntentRouter` 只识别物理唤醒 Intent；`AccessibilitySelfHeal` 读取 `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES` 判定服务是否已登记，服务未绑定且持有 `WRITE_SECURE_SETTINGS` 时刷新启用列表并重绑；无该权限或通知未启用时展示缺失项引导。重试由 `SelfHealRetryPolicy` 限次（3 次）与冷却（60 秒）约束，成功待命后计数清零。
 - 自动待命以 `startForeground` 保活，通知保留「暂停/停止待命」入口；`canPerformGestures` 始终不声明，App 不执行手势。锁屏或熄屏时 `CaptureGate` 暂停取帧但保持待命会话，解锁后同一会话自动恢复取帧。
+- 语音链路：`VoiceStreamAssembler` 校验 BLE 音频帧序号并解码 IMA ADPCM 为 16kHz 单声道 PCM，`WavEncoder` 封装标准 WAV；`AsrClient` 以 OpenAI 兼容 multipart 提交，`SpeechCoordinator` 在播报前后经 `MuteControl` 下发 ESP32 静音/恢复，异常路径必定释放。`MuteControl` / `TtsEngine` 是集成接缝，BLE GATT 音频与连接管理的具体绑定待 t034/t036 合入后在集成阶段核对。
 - 回归只操作 `com.aifei.testapp` 与系统界面，不触碰第三方应用。
 - Mac 编排按精确包名放行前台与 `open_app`：测试 App、桌面、状态栏、文件选择器、权限弹窗与系统设置；前缀相似的包一律拒绝。
 - 文字输入只对测试 App 执行。系统界面上的 `input_text` 在点击目标控件前即被拒绝，ADB 与 HID 执行器各自复核目标包名。
