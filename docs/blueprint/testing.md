@@ -10,6 +10,8 @@ project_configured
 
 固件协议改动另需本地 `secrets.h` 并用 `./src/firmware/build.sh` 编译两种鼠标模式（需 `arduino-cli`），该步不进日常 `test_cmd`。验证范围包括 Android 模块（`:app` 与 `:testapp`）的 Debug 构建、lint 与 JVM 单测、Python 语法和离线单测、HID 固件协议头的 host 端 native 测试（`g++`）以及模板 contract 测试。真机黑盒需要设备解锁和 ADB 授权。设备不可用时执行 `test_cmd`，其中离线设备回归测试用控件树替身检查网页弹窗、媒体播放完成和画廊换页断言。测试 App 的调试广播（`SET_TEXT`、`DUMP_UI`）只在 debug 变体声明并校验进程可调试。`tests/unit/test_testapp_broadcast_access.py` 断言 `main` 与 `release` 源集清单不含任何 receiver、`debug` 源集声明这两个入口；`:testapp:processReleaseMainManifest` 生成合并清单供核对。debug APK 是测试专用产物，同机应用也可向其发广播，不随发布分发。
 
+BLE HID 固件改动另用 `USE_BLE_HID=1 ./src/firmware/build.sh` 编译。真机验收由板子独立供电，手机配对 `AI Fei Bluetooth HID`，用 `scripts/hid_client.py` 验证光标移动、按键、滚动、打字及断开重连。黑盒测试只操作测试 App 和系统界面。
+
 ## doctor_cmd
 
 环境前置检查：JDK 17、Android SDK、Python 3.14.7、pytest 与 C++20 编译器（`g++`/`c++`）可用。

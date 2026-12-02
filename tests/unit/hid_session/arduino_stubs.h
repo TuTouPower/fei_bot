@@ -18,6 +18,7 @@ public:
     template <typename T, std::enable_if_t<std::is_integral_v<T>, int> = 0>
     explicit String(T value) : value_(std::to_string(value)) {}
     size_t length() const { return value_.size(); }
+    bool isEmpty() const { return value_.empty(); }
     const char* c_str() const { return value_.c_str(); }
     char operator[](size_t index) const { return value_[index]; }
     int indexOf(char ch) const {
@@ -145,9 +146,27 @@ inline void esp_task_wdt_reset() {}
 
 inline constexpr uint8_t MOUSE_LEFT = 1;
 inline constexpr uint8_t HID_USAGE_CONSUMER_EJECT = 1;
-inline constexpr uint8_t KEY_RETURN = 1, KEY_ESC = 2, KEY_TAB = 3, KEY_BACKSPACE = 4;
+inline constexpr uint8_t KEY_RETURN = 0xb0, KEY_ESC = 2, KEY_TAB = 3, KEY_BACKSPACE = 4;
 inline constexpr uint8_t KEY_UP_ARROW = 5, KEY_DOWN_ARROW = 6, KEY_LEFT_ARROW = 7, KEY_RIGHT_ARROW = 8;
 inline constexpr uint8_t KEY_LEFT_CTRL = 9, KEY_LEFT_ALT = 10, KEY_LEFT_SHIFT = 11, KEY_LEFT_GUI = 12;
+
+#if USE_BLE_HID
+#define HID_REPORT_ID(id) id
+#define TUD_HID_REPORT_DESC_KEYBOARD(id) id
+#define TUD_HID_REPORT_DESC_MOUSE(id) id
+#define TUD_HID_REPORT_DESC_CONSUMER(id) id
+struct hid_mouse_report_t { uint8_t buttons; int8_t x, y, wheel, pan; };
+struct hid_keyboard_report_t { uint8_t modifier, reserved, keycode[6]; };
+inline constexpr uint8_t SHIFT = 0x80, KEYBOARD_MODIFIER_LEFTSHIFT = 2;
+inline constexpr uint8_t KeyboardLayout_en_US[128] = {};
+inline void log_e(const char*) {}
+struct Preferences {
+    bool begin(const char*, bool) { return true; }
+    String getString(const char*) const { return phone; }
+    size_t putString(const char*, const String& value) { phone = value; return phone.length(); }
+    static inline String phone;
+};
+#endif
 
 struct USBHIDDevice {
     virtual uint16_t _onGetDescriptor(uint8_t*) = 0;

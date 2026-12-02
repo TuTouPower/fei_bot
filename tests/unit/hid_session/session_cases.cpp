@@ -31,9 +31,25 @@ void checkReleased() {
     CHECK(!consumer_pressed);
 }
 
+#if USE_BLE_HID
+const char* phone = "12:34:56:78:9a:bc";
+
+void pairPhone(uint16_t handle) {
+    ble_sdk::connect(handle, phone);
+    CHECK(ble_sdk::securityRequest(ble_sdk::peer));
+    ble_sdk::approve();
+    for (uint8_t id = BleHid::Keyboard; id <= BleHid::Consumer; ++id) ble_sdk::subscribe(id, true);
+    clock_ms += 20;
+}
+#endif
+
 int main(int argc, char** argv) {
     CHECK(argc == 2);
     const std::string scenario = argv[1];
+#if USE_BLE_HID
+    setup();
+    pairPhone(1);
+#endif
     auto previous = openAuthenticatedSession();
 
     if (scenario == "tcp_close") {
@@ -109,6 +125,74 @@ int main(int argc, char** argv) {
         CHECK(holdUntil == 0);
         loop();
         CHECK(next->replied("2 ok"));
+#if USE_BLE_HID
+    } else if (scenario == "ble_reconnect") {
+        previous->input += "1 press_for 60000\n";
+        loop();
+        CHECK(holdUntil != 0);
+        CHECK(BLEServer{}.disconnect(1));
+        previous->input += "2 press\n";
+        loop();
+        CHECK(previous->replied("2 err phone ble unavailable"));
+        CHECK(holdUntil == 0);
+        pairPhone(2);
+        previous->input += "3 move 10 0\n";
+        loop();
+        CHECK(previous->replied("3 ok"));
+        checkReleased();
+    } else if (scenario == "ble_unavailable_at_auth") {
+        CHECK(BLEServer{}.disconnect(1));
+        auto next = connect(std::string("hello ") + HID_TOKEN + "\n1 ping\n2 click\n");
+        CHECK(next->replied("ok hello"));
+        CHECK(next->replied("1 ok"));
+        CHECK(next->replied("2 err phone ble unavailable"));
+        CHECK(!previous->connected);
+        pairPhone(2);
+        loop();
+        checkReleased();
+    } else if (scenario == "ble_partial_subscription") {
+        ble_sdk::subscribe(BleHid::Consumer, false);
+        previous->connected = false;
+        loop();
+        CHECK(mouse_buttons == 0);
+        CHECK(!keyboard_pressed);
+        CHECK(consumer_pressed);
+        CHECK(releasePending);
+        ble_sdk::subscribe(BleHid::Consumer, true);
+        clock_ms += 20;
+        loop();
+        checkReleased();
+    } else if (scenario == "ble_notify_failure") {
+        ble_sdk::failReport = BleHid::Mouse;
+        previous->input += "1 reset\n";
+        loop();
+        CHECK(previous->replied("1 err phone ble release pending"));
+        CHECK(mouse_buttons != 0);
+        CHECK(!keyboard_pressed);
+        CHECK(!consumer_pressed);
+        ble_sdk::failReport = 0;
+        clock_ms += 20;
+        loop();
+        checkReleased();
+    } else if (scenario == "ble_owner_and_timeout") {
+        CHECK(Preferences::phone == phone);
+        CHECK(BLEServer{}.disconnect(1));
+        ble_sdk::connect(2, "12:34:56:00:00:02");
+        CHECK(!ble_sdk::securityRequest(ble_sdk::peer));
+        const auto sent = ble_sdk::sent;
+        ble_sdk::approve();
+        CHECK(ble_sdk::peer.handle == 0xffff);
+        CHECK(ble_sdk::sent == sent);
+        CHECK(Preferences::phone == phone);
+        ble_sdk::connect(3, "12:34:56:00:00:03");
+        clock_ms += 10000;
+        loop();
+        CHECK(ble_sdk::peer.handle == 0xffff);
+        pairPhone(4);
+        loop();
+        CHECK(hidReady());
+        checkReleased();
+#endif
     } else {
         CHECK(false);
     }
