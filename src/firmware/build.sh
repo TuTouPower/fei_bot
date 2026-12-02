@@ -13,7 +13,12 @@ if [[ ! -f secrets.h ]]; then
 fi
 
 FQBN="${FQBN:-esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=cdc,FlashSize=16M,PSRAM=opi,PartitionScheme=app3M_fat9M_16MB}"
-DEFS="-DUSE_ABS_MOUSE=${USE_ABS_MOUSE:-1}"
+USE_BLE_HID="${USE_BLE_HID:-0}"
+DEFAULT_ABS_MOUSE=1
+if [[ "$USE_BLE_HID" == 1 ]]; then
+  DEFAULT_ABS_MOUSE=0
+fi
+DEFS="-DUSE_BLE_HID=$USE_BLE_HID -DUSE_ABS_MOUSE=${USE_ABS_MOUSE:-$DEFAULT_ABS_MOUSE}"
 arduino-cli compile \
   -b "$FQBN" \
   --build-property "compiler.cpp.extra_flags=$DEFS" \

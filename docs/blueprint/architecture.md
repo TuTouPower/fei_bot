@@ -8,7 +8,7 @@ fei_bot 是 Android 取屏 + Mac 决策 + ESP32 HID 执行的混合手机助手�
 |---|---|---|
 |取屏 App|`src/app`|无障碍服务截图，HTTPS 把 JPEG 发给配对的 Mac；NFC/USB 拉起，用户确认后共享|
 |测试 App|`src/testapp`|常见手机能力的回归靶场：列表、表单、上传、相机、标签页、弹窗、WebView、媒体、画板、输入检测|
-|ESP32 固件|`src/firmware/hid_bridge`|USB HID 鼠标/键盘/Consumer Control，Wi-Fi TCP 命令通道，状态心跳与安全释放|
+|ESP32 固件|`src/firmware/hid_bridge`|USB 或 BLE HID 鼠标/键盘/Consumer Control，Wi-Fi TCP 命令通道，状态心跳与安全释放|
 |Mac 编排|`scripts/`|画面接收端（`screen_receiver.py`）、HID 客户端（`hid_client.py`）、决策编排运行时（`agent_runtime.py`，观察复核、动作与回读、模型客户端分列 `agent_runtime_*.py`）与中文输入路由（`chinese_input.py`）|
 |测试|`tests/`|`unit/` 离线单测；`e2e/` 设备回归（`test_testapp.py`、`run_regression.py`）、兼容入口（`e2e_agent.py`）、模拟桥（`mock_hid_bridge.py`）|
 |模板工具链|`.repo_template/`|task 状态机、模板同步、hooks、契约测试|
@@ -34,6 +34,7 @@ fei_bot 是 Android 取屏 + Mac 决策 + ESP32 HID 执行的混合手机助手�
 - Mac 编排按精确包名放行前台与 `open_app`：测试 App、桌面、状态栏、文件选择器、权限弹窗与系统设置；前缀相似的包一律拒绝。
 - 文字输入只对测试 App 执行。系统界面上的 `input_text` 在点击目标控件前即被拒绝，ADB 与 HID 执行器各自复核目标包名。
 - ESP32 仅在候选 TCP 会话完成认证后交接控制权。交接、活动 TCP 断开与 Wi-Fi 掉线均释放 HID 输入。USB 暂不可用时，恢复后先释放，再接受新控制端。
+- BLE 构建模拟普通相对鼠标和键盘，手机独立配对，板子独立供电。BLE 断开或报告不可用时拒绝输入，恢复后先发中性报告。Mac 可在 BLE 未就绪时查询状态。
 - ESP32 固件的绝对 HID 坐标是否被 Android 接受，需真机验证；不可用时改用相对鼠标模式。
 - 取屏 Bitmap 通过 `CaptureSink` 交接：截图超时或共享停止时，回调已创建但未交付的 Bitmap 由 `onCancellation` 释放；同一实例重复交付不再释放，所有权只移交一次；不同实例各自释放一次。成功交付后所有权经 `withCapturedScreenshot` 的 `consume` 块交给编码逻辑，块结束（含异常）即回收。
 - HID 编排手势（`tap`/长按/`swipe`）依赖绝对坐标构建。执行器启动时读取 `status.mode`：`rel` 在发出任何手势前失败并提示改用绝对构建；未知模式直接报错拒绝启动，避免把相对移动当成绝对定位。

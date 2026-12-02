@@ -10,7 +10,7 @@ FIRMWARE = Path(__file__).resolve().parents[2] / "src/firmware/hid_bridge"
 HARNESS = Path(__file__).with_name("hid_session")
 
 
-@pytest.fixture(scope="module", params=[0, 1], ids=["relative", "absolute"])
+@pytest.fixture(scope="module")
 def session_probe(tmp_path_factory, request):
     compiler = shutil.which("c++")
     assert compiler is not None, "firmware host tests require a C++20 compiler"
@@ -18,6 +18,12 @@ def session_probe(tmp_path_factory, request):
     directory = tmp_path_factory.mktemp("hid_session")
     for filename in ("hid_bridge.ino", "abs_mouse.h", "protocol.h"):
         shutil.copyfile(FIRMWARE / filename, directory / filename)
+    flags = ["-DUSE_BLE_HID=1"] if request.param == "ble" else [f"-DUSE_ABS_MOUSE={request.param}"]
+    if request.param == "ble":
+        shutil.copyfile(FIRMWARE / "ble_hid.h", directory / "ble_hid.h")
+        (directory / "keyboardLayout").mkdir()
+        for header in ("Preferences.h", "keyboardLayout/KeyboardLayout.h"):
+            (directory / header).write_text('#include "arduino_stubs.h"\n')
     for header in (
         "Arduino.h", "WiFi.h", "ESPmDNS.h", "esp_task_wdt.h", "USB.h", "USBHID.h",
         "USBHIDKeyboard.h", "USBHIDMouse.h", "USBHIDConsumerControl.h", "tusb.h",
@@ -31,7 +37,7 @@ def session_probe(tmp_path_factory, request):
     executable = directory / "session_cases"
     result = subprocess.run(
         [
-            compiler, "-std=c++20", f"-DUSE_ABS_MOUSE={request.param}",
+            compiler, "-std=c++20", *flags,
             "-I", str(directory), "-I", str(HARNESS),
             str(HARNESS / "session_cases.cpp"), "-o", str(executable),
         ],
@@ -43,13 +49,22 @@ def session_probe(tmp_path_factory, request):
     return executable
 
 
+SESSION_CASES = (
+    "tcp_close", "wifi_drop", "wifi_and_tcp_drop", "pending_auth", "rejected_auth",
+    "auth_timeout", "verified_handover",
+)
+USB_CASES = ("usb_suspended", "reset_while_suspended")
+BLE_CASES = (
+    "ble_reconnect", "ble_unavailable_at_auth", "ble_partial_subscription", "ble_notify_failure",
+    "ble_owner_and_timeout",
+)
+
+
 @pytest.mark.parametrize(
-    "scenario",
-    [
-        "tcp_close", "wifi_drop", "wifi_and_tcp_drop", "usb_suspended",
-        "reset_while_suspended", "pending_auth", "rejected_auth", "auth_timeout",
-        "verified_handover",
-    ],
+    ("session_probe", "scenario"),
+    [(mode, case) for mode in (0, 1) for case in SESSION_CASES + USB_CASES]
+    + [("ble", case) for case in SESSION_CASES + BLE_CASES],
+    indirect=["session_probe"],
 )
 def test_firmware_input_session(session_probe, scenario):
     result = subprocess.run([session_probe, scenario], capture_output=True, text=True, timeout=5)

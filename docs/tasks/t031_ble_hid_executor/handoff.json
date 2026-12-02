@@ -1,0 +1,15 @@
+{
+  "tid": "t031",
+  "attempt": 3,
+  "execution_id": "48cddc682fbb49f7ac28fc2a311577ce",
+  "status": "done",
+  "branch": "t031_ble_hid_executor",
+  "base_sha": "d75cf2bd384e185714da44d2aa0f81e930c8bcc8",
+  "spec_source_sha": "d75cf2bd384e185714da44d2aa0f81e930c8bcc8",
+  "tests": "Python 语法、352 项单测（含 USB 双模式与生产 `ble_hid.h` BLE 会话探针共 30 项）、Android JVM 单测与 Debug 构建/lint、模板契约 393 通过 / 1 跳过。ESP32 core 4.0.0 三种固件均编译通过（USB 绝对、USB 相对、BLE 相对）。",
+  "blackbox": "魅族 20 确定性黑盒回归 `test_testapp.py` 11/11 通过；最新 BLE 固件烧录后在魅族 20 实测 NVS 绑定重启自动回连、蓝牙开关恢复、光标拖动、列表滚轮、`Ctrl+A` 与连续输入、Home / Back、会话接管释放及绝对点击拒绝均通过。",
+  "review": "code（2026-12-02T21:26:45+08:00）与 test（2026-12-02T21:22:47+08:00）双路 Round 2 均 PASS，Round 1 的 4 条 finding 已全部验证修复，Round 2 零新 finding，5 条 AC 均为 TICK-VALID。",
+  "review_scope": "ff92004b58617ffb",
+  "pending": [],
+  "findings": []
+}

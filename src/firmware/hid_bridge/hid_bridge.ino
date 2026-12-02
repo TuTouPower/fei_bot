@@ -1,4 +1,4 @@
-// AI Fei HID bridge: ESP32-S3 USB HID mouse/keyboard for Android, with a Wi-Fi TCP command channel for the Mac.
+// AI Fei HID bridge: ESP32-S3 HID mouse/keyboard with a Wi-Fi TCP command channel.
 //
 // The board is the hands; the Mac is the brain. It executes numbered commands, reports status once per
 // second, and releases all inputs when the link drops. Build with ESP32 Arduino core 4.0.0.
@@ -15,6 +15,14 @@
 #include "abs_mouse.h"
 #include "protocol.h"
 
+#ifndef USE_BLE_HID
+#define USE_BLE_HID 0
+#endif
+
+#if USE_BLE_HID
+#include "ble_hid.h"
+#endif
+
 #if __has_include("secrets.h")
 #include "secrets.h"
 #else
@@ -22,17 +30,25 @@
 #endif
 
 #ifndef USE_ABS_MOUSE
-#define USE_ABS_MOUSE 1
+#define USE_ABS_MOUSE (!USE_BLE_HID)
 #endif
 
+static_assert(!USE_BLE_HID || !USE_ABS_MOUSE, "BLE HID supports a relative mouse");
+
+#if USE_BLE_HID
+static BleHid bleHid;
+static BleMouse mouse(bleHid);
+static BleKeyboard keyboard(bleHid);
+static BleConsumer consumer(bleHid);
+#else
 #if USE_ABS_MOUSE
 AbsMouse mouse;
 #else
 USBHIDMouse mouse;
 #endif
-
 USBHIDKeyboard keyboard;
 USBHIDConsumerControl consumer;
+#endif
 
 static const int STEP = 10;
 static const int STEP_MS = 8;
@@ -56,6 +72,9 @@ uint32_t lastStatus = 0;
 uint32_t lastWifiTry = 0;
 bool authenticated = false;
 bool releasePending = false;
+#if USE_BLE_HID
+uint32_t lastBleRelease = 0;
+#endif
 
 struct RecentReply {
   String id;
@@ -78,12 +97,16 @@ String recentReply(const String &id) {
   return "err unknown id";
 }
 
-bool usbReady() {
+bool hidReady() {
+#if USE_BLE_HID
+  return !releasePending && bleHid.ready();
+#else
   if (tud_suspended()) {
     tud_remote_wakeup();
     for (int i = 0; i < 50 && tud_suspended(); i++) delay(10);
   }
   return tud_mounted() && !tud_suspended();
+#endif
 }
 
 enum MoveResult { MOVE_OK, MOVE_ABORTED, MOVE_OVER_BUDGET };
@@ -102,6 +125,9 @@ MoveResult movePaced(long dx, long dy, int step = STEP) {
   const uint32_t started = millis();
   while (dx || dy) {
     if (!client.connected()) return MOVE_ABORTED;
+#if USE_BLE_HID
+    if (!hidReady()) return MOVE_ABORTED;
+#endif
     if (millis() - started > REL_MOVE_BUDGET_MS) return MOVE_OVER_BUDGET;
     int sx = constrain(dx, -step, step);
     int sy = constrain(dy, -step, step);
@@ -114,9 +140,16 @@ MoveResult movePaced(long dx, long dy, int step = STEP) {
 }
 
 void releaseAll() {
+#if USE_BLE_HID
+  mouse.clear();
+  keyboard.clear();
+  lastBleRelease = millis();
+  releasePending = !bleHid.release();
+#else
   mouse.release(0xff);
   keyboard.releaseAll();
   consumer.release();
+#endif
   holdUntil = 0;
 }
 
@@ -151,7 +184,14 @@ bool pressCombo(String combo) {
       keyboard.releaseAll();
       return false;
     }
+#if USE_BLE_HID
+    if (!keyboard.press(c)) {
+      keyboard.releaseAll();
+      return false;
+    }
+#else
     keyboard.press(c);
+#endif
   }
   delay(30);
   keyboard.releaseAll();
@@ -167,10 +207,21 @@ String typeText(const String &text) {
     if (millis() - started > TYPE_BUDGET_MS) {
       return "err typed " + String(typed) + " of " + String(total) + ": budget";
     }
-    if ((i % 16) == 0 && !usbReady()) {
+#if USE_BLE_HID
+    if (!hidReady() || !client.connected() || WiFi.status() != WL_CONNECTED) {
+      releaseAll();
+      return "err typed " + String(typed) + " of " + String(total) + ": disconnected";
+    }
+    if (!keyboard.write((uint8_t)text[i])) {
+      return "err typed " + String(typed) + " of " + String(total) +
+             (bleHid.ready() ? ": unsupported byte" : ": phone ble unavailable");
+    }
+#else
+    if ((i % 16) == 0 && !hidReady()) {
       return "err typed " + String(typed) + " of " + String(total) + ": asleep";
     }
     keyboard.write((uint8_t)text[i]);
+#endif
     typed++;
     esp_task_wdt_reset();
   }
@@ -184,22 +235,17 @@ String statusJson() {
   json += ",\"rssi\":" + String(WiFi.RSSI());
   json += ",\"heap\":" + String(ESP.getFreeHeap());
   json += ",\"mode\":\"" + String(USE_ABS_MOUSE ? "abs" : "rel") + "\"";
-  json += ",\"usb\":\"" + String(usbReady() ? "ok" : "asleep") + "\"";
+#if USE_BLE_HID
+  json += ",\"ble\":\"" + String(hidReady() ? "ok" : "unavailable") + "\"";
+#else
+  json += ",\"usb\":\"" + String(hidReady() ? "ok" : "asleep") + "\"";
+#endif
   json += "}";
   return json;
 }
 
-String runCommand(const aifei::Command &command) {
+String runInputCommand(const aifei::Command &command) {
   using aifei::Kind;
-  if (command.kind == Kind::kPing) return "ok";
-  if (command.kind == Kind::kResult) return recentReply(String(command.text.c_str()));
-  if (command.kind == Kind::kStatus) return "ok " + statusJson();
-  if (command.kind == Kind::kReset) {
-    releaseAll();
-    return "ok";
-  }
-  if (!usbReady()) return "err phone usb asleep";
-
   const long a = command.values[0];
   const long b = command.values[1];
   const long c = command.values[2];
@@ -347,8 +393,37 @@ String runCommand(const aifei::Command &command) {
   }
 }
 
+String runCommand(const aifei::Command &command) {
+  using aifei::Kind;
+  if (command.kind == Kind::kPing) return "ok";
+  if (command.kind == Kind::kResult) return recentReply(String(command.text.c_str()));
+  if (command.kind == Kind::kStatus) return "ok " + statusJson();
+  if (command.kind == Kind::kReset) {
+    releaseAll();
+#if USE_BLE_HID
+    if (releasePending) return "err phone ble release pending";
+#endif
+    return "ok";
+  }
+#if USE_BLE_HID
+  if (!hidReady()) return "err phone ble unavailable";
+  String reply = runInputCommand(command);
+  if (!bleHid.ready()) {
+    releaseAll();
+    if (command.kind != Kind::kType || reply == "ok") return "err phone ble unavailable";
+  }
+  return reply;
+#else
+  if (!hidReady()) return "err phone usb asleep";
+  return runInputCommand(command);
+#endif
+}
+
 void flushSessionRelease() {
   if (!releasePending) return;
+#if USE_BLE_HID
+  if (millis() - lastBleRelease >= 20) releaseAll();
+#else
   if (!tud_hid_n_ready(0)) {
     // USB 挂起时无法发出释报；请求主机唤醒，待总线恢复后由下一轮完成释放。
     if (tud_suspended()) tud_remote_wakeup();
@@ -360,6 +435,7 @@ void flushSessionRelease() {
   mouse.move(0, 0);
 #endif
   releasePending = !tud_hid_n_ready(0);
+#endif
 }
 
 void disconnectClient() {
@@ -367,7 +443,11 @@ void disconnectClient() {
   authenticated = false;
   inputBuffer.reset();
   releasePending = true;
+#if USE_BLE_HID
+  releaseAll();
+#else
   flushSessionRelease();
+#endif
 }
 
 void discardCandidate() {
@@ -409,11 +489,13 @@ void serviceCandidate() {
 
     // Only an authenticated peer may replace the current owner.
     if (authenticated) disconnectClient();
+#if !USE_BLE_HID
     if (releasePending) {
       candidate.println("err usb release pending");
       discardCandidate();
       return;
     }
+#endif
     client = candidate;
     candidate = WiFiClient();
     inputBuffer.reset();
@@ -460,11 +542,15 @@ static_assert(aifei::kRelativeMax == AbsMouse::MAX_MOVE,
 
 void setup() {
   Serial.begin(115200);
+#if USE_BLE_HID
+  if (!bleHid.begin()) log_e("BLE HID initialization failed");
+#else
   mouse.begin();
   keyboard.begin();
   consumer.begin();
   USB.productName("AI Fei HID");
   USB.begin();
+#endif
 
   esp_task_wdt_config_t wdt = {.timeout_ms = WATCHDOG_MS, .idle_core_mask = 0, .trigger_panic = true};
   esp_task_wdt_reconfigure(&wdt);
@@ -492,6 +578,10 @@ void setup() {
 
 void loop() {
   esp_task_wdt_reset();
+#if USE_BLE_HID
+  bleHid.service();
+  if (!bleHid.ready() && !releasePending) releaseAll();
+#endif
   flushSessionRelease();
 
   if (holdUntil && (int32_t)(millis() - holdUntil) >= 0) {
