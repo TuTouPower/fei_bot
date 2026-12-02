@@ -1,0 +1,17 @@
+{
+  "tid": "t039",
+  "attempt": 3,
+  "execution_id": "ff350ad70bf24b41bc7a0d03262a3f04",
+  "status": "done",
+  "branch": "t039_esp32_unified_firmware_wakewords",
+  "base_sha": "6944adbb74b9ea480157279a7359168b467512a1",
+  "spec_source_sha": "6944adbb74b9ea480157279a7359168b467512a1",
+  "tests": "断网且无 Wi-Fi 凭据构建通过（应用 1,184,124 字节，静态 RAM 80,060 字节，13 套无品牌名 WakeNet9 模型 3,783,697 字节，自定义 6 MiB `model` 分区）。Python 语法与 414 项单测通过；Android JVM、Debug 构建、lint、release 清单合并通过；模板契约 393 通过、1 跳过。",
+  "blackbox": "魅族 20 测试 App 回归 11/11 通过。N16R8 实板烧录 13 模型与修复后的合一固件、无 Wi-Fi 启动、魅族 20 真实 BLE GATT 直连（`ping`/`status`/`wake_list`/拒绝已移除词 `hilexin` 与 `xiaoaitongxue`/在线切换耗时 38–44 ms、内部堆约 83 KB、PSRAM 约 7.74 MB）、硬件重启保留与同连接 BLE HID 控制（`move`/`reset`）均通过；并定位修复 ESP-SR 2.6.2 `model_clean()` 越界崩溃（`d001`）。INMP441 尚未到货，接麦后的声学唤醒与按键录音挂 `p034`。",
+  "review": "code 与 test 双路 Round 2 均 PASS（Round 1 共 7 条 finding 全部实证修复，Round 2 零新 finding，`reviewed_scope=0396350381871531`，4/4 AC 均为 `TICK-VALID`，AC-001~003 `re_verified`，`[deploy]` AC-004 按已批准挂账 `p034` 以 `trust_prior` 披露）。",
+  "review_scope": "0396350381871531",
+  "pending": [],
+  "findings": [
+    "d001"
+  ]
+}

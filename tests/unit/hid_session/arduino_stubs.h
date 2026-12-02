@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <string>
 #include <type_traits>
@@ -47,8 +48,12 @@ private:
 };
 
 inline uint32_t clock_ms;
+inline std::function<void()> on_delay;
 inline uint32_t millis() { return clock_ms; }
-inline void delay(int ms) { clock_ms += ms; }
+inline void delay(int ms) {
+    clock_ms += ms;
+    if (on_delay) on_delay();
+}
 template <typename T, typename U>
 auto max(T a, U b) { return a < b ? b : a; }
 template <typename T, typename U>

@@ -15,6 +15,12 @@ class VoiceCodecTest {
     }
 
     @Test
+    fun `ima adpcm decodes signed predictor and negative nibbles`() {
+        assertArrayEquals(shortArrayOf(11, -19), AdpcmDecoder.decode(byteArrayOf(0, 0, 0, 0, 0x7f)))
+        assertArrayEquals(shortArrayOf(-2, -2), AdpcmDecoder.decode(byteArrayOf(-2, -1, 0, 0, 0)))
+    }
+
+    @Test
     fun `wav header carries 16k mono 16bit pcm geometry`() {
         val wav = WavEncoder.encode(VoiceCapture(byteArrayOf(1, 2, 3, 4)))
         assertEquals("RIFF", ascii(wav, 0, 4))

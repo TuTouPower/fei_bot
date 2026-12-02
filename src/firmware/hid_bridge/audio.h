@@ -68,7 +68,7 @@ inline uint8_t encodeNibble(int16_t sample, AdpcmState &state) {
     diff -= step / 2;
   }
   if (diff >= step / 4) nibble |= 1;
-  long delta = (nibble & 4) ? step : 0;
+  long delta = (step >> 3) + ((nibble & 4) ? step : 0);
   if (nibble & 2) delta += step / 2;
   if (nibble & 1) delta += step / 4;
   state.predictor = clampSample(state.predictor + ((nibble & 8) ? -delta : delta));
@@ -79,7 +79,7 @@ inline uint8_t encodeNibble(int16_t sample, AdpcmState &state) {
 
 inline int16_t decodeNibble(uint8_t nibble, AdpcmState &state) {
   const int step = kStepTable[state.stepIndex];
-  long delta = (nibble & 4) ? step : 0;
+  long delta = (step >> 3) + ((nibble & 4) ? step : 0);
   if (nibble & 2) delta += step / 2;
   if (nibble & 1) delta += step / 4;
   state.predictor = clampSample(state.predictor + ((nibble & 8) ? -delta : delta));
@@ -91,7 +91,7 @@ inline int16_t decodeNibble(uint8_t nibble, AdpcmState &state) {
 class AdpcmEncoder {
  public:
   // Block layout: [predictor lo, predictor hi, stepIndex, flags] then packed
-  // nibbles (low nibble first). Returns bytes written, 0 when cap < 4.
+  // nibbles (high nibble first). Returns bytes written, 0 when cap < 4.
   size_t encode(const int16_t *pcm, size_t samples, uint8_t *out, size_t cap) {
     if (!pcm || !out || cap < 4) return 0;
     samples = std::min(samples, kAdpcmBlockSamples);
@@ -106,7 +106,7 @@ class AdpcmEncoder {
     std::memset(out + 4, 0, (samples + 1) / 2);
     for (size_t i = 0; i < samples; i++) {
       const uint8_t nibble = encodeNibble(pcm[i], state);
-      out[4 + i / 2] = static_cast<uint8_t>(out[4 + i / 2] | (nibble << (4 * (i % 2))));
+      out[4 + i / 2] = static_cast<uint8_t>(out[4 + i / 2] | (nibble << (4 * (1 - i % 2))));
     }
     return 4 + (samples + 1) / 2;
   }
@@ -122,7 +122,7 @@ class AdpcmDecoder {
     const size_t available = (bytes - 4) * 2;
     const size_t count = std::min(cap, available);
     for (size_t i = 0; i < count; i++) {
-      const uint8_t nibble = static_cast<uint8_t>((data[4 + i / 2] >> (4 * (i % 2))) & 0x0f);
+      const uint8_t nibble = static_cast<uint8_t>((data[4 + i / 2] >> (4 * (1 - i % 2))) & 0x0f);
       out[i] = decodeNibble(nibble, state);
     }
     return count;
@@ -258,49 +258,6 @@ class Vad {
   uint32_t muteAt_ = 0;
   uint32_t startedAt_ = 0;
   uint32_t silenceAt_ = 0;
-};
-
-// ---- Fixed offline wake trigger: envelope template matching ----
-
-class WakeWord {
- public:
-  static constexpr size_t kMaxTemplateFrames = 32;
-
-  void setTemplate(const uint8_t *envelope, size_t count) {
-    count_ = std::min(count, kMaxTemplateFrames);
-    for (size_t i = 0; i < count_; i++) template_[i] = envelope[i];
-    windowCount_ = 0;
-  }
-
-  // Feed one 10 ms frame as an RMS envelope byte (0..255).
-  bool feed(uint8_t envelope) {
-    for (size_t i = 0; i + 1 < kMaxTemplateFrames; i++) window_[i] = window_[i + 1];
-    window_[kMaxTemplateFrames - 1] = envelope;
-    if (windowCount_ < kMaxTemplateFrames) windowCount_++;
-    return count_ > 0 && windowCount_ >= count_ && match(window_ + kMaxTemplateFrames - count_);
-  }
-
-  bool match(const uint8_t *envelope) const {
-    if (!envelope || count_ == 0) return false;
-    long sum = 0;
-    long squareTemplate = 0;
-    long squareWindow = 0;
-    for (size_t i = 0; i < count_; i++) {
-      sum += static_cast<long>(envelope[i]) * template_[i];
-      squareTemplate += static_cast<long>(template_[i]) * template_[i];
-      squareWindow += static_cast<long>(envelope[i]) * envelope[i];
-    }
-    if (squareTemplate == 0 || squareWindow == 0) return false;
-    const long scaled = sum * 100 / static_cast<long>(std::sqrt(static_cast<double>(squareTemplate) *
-                                                                static_cast<double>(squareWindow)));
-    return scaled >= 85;
-  }
-
- private:
-  uint8_t template_[kMaxTemplateFrames] = {};
-  uint8_t window_[kMaxTemplateFrames] = {};
-  size_t count_ = 0;
-  size_t windowCount_ = 0;
 };
 
 // ---- BLE GATT audio frames: magic/version/flags/seq/length + payload ----

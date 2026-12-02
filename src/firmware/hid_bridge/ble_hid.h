@@ -29,6 +29,7 @@ public:
         return;
       }
       handshakeStarted_.store(millis());
+      ++linkEpoch_;
       peer_.store(peer.getHandle());
       ++epoch_;
     });
@@ -48,6 +49,7 @@ public:
       uint32_t leaving = peer.getHandle();
       if (peer_.compare_exchange_strong(leaving, NO_PEER)) {
         authorized_.store(NO_PEER);
+        ++linkEpoch_;
         ++epoch_;
         BLE.startAdvertising();
       }
@@ -96,6 +98,26 @@ public:
     return armedEpoch_ == epoch_.load() && linkReady(handle);
   }
 
+  uint32_t ownerLink(const BLEConnInfo &peer) const {
+    const uint32_t link = linkEpoch_.load();
+    return authorized_.load() == peer.getHandle() && peer.isEncrypted() &&
+                   link == linkEpoch_.load()
+               ? link
+               : 0;
+  }
+
+  uint32_t ownerLink(uint16_t *connection = nullptr) const {
+    const uint32_t handle = authorized_.load();
+    if (handle == NO_PEER) return 0;
+    const uint32_t link = ownerLink(server_.getConnInfo(handle));
+    if (link && connection) *connection = handle;
+    return link;
+  }
+
+  bool isCurrentPeer(const BLEConnInfo &peer) const {
+    return peer_.load() == peer.getHandle();
+  }
+
   bool canRelease() const { return linkReady(peer_.load()); }
 
   bool release() {
@@ -134,6 +156,7 @@ private:
   std::atomic<uint32_t> authorized_{NO_PEER};
   std::atomic<uint32_t> handshakeStarted_{0};
   std::atomic<uint32_t> epoch_{1};
+  std::atomic<uint32_t> linkEpoch_{1};
   uint32_t armedEpoch_ = 0;
 
   void initReport(Report report, size_t size) {

@@ -22,14 +22,6 @@ std::string toHex(const uint8_t *data, size_t count) {
   return out;
 }
 
-std::vector<uint16_t> parseWords(const std::string &text) {
-  std::vector<uint16_t> values;
-  std::istringstream stream(text);
-  std::string token;
-  while (stream >> token) values.push_back(static_cast<uint16_t>(std::stoul(token)));
-  return values;
-}
-
 std::vector<int16_t> makeSpeech() {
   std::vector<int16_t> pcm(aifei::audio::kAdpcmBlockSamples);
   for (size_t i = 0; i < pcm.size(); i++) {
@@ -126,24 +118,6 @@ int vadScenario() {
   return 0;
 }
 
-int wakeScenario() {
-  std::string templateLine;
-  std::getline(std::cin, templateLine);
-  const std::vector<uint16_t> words = parseWords(templateLine);
-  std::vector<uint8_t> envelope;
-  for (uint16_t word : words) envelope.push_back(static_cast<uint8_t>(word));
-  aifei::audio::WakeWord wake;
-  wake.setTemplate(envelope.data(), envelope.size());
-  std::string frameLine;
-  while (std::getline(std::cin, frameLine)) {
-    const std::vector<uint16_t> frames = parseWords(frameLine);
-    bool detected = false;
-    for (uint16_t frame : frames) detected = wake.feed(static_cast<uint8_t>(frame)) || detected;
-    std::printf("%s\n", detected ? "DETECT" : "NONE");
-  }
-  return 0;
-}
-
 int framerScenario() {
   aifei::audio::AudioFramer framer;
   std::vector<uint8_t> out(32);
@@ -202,7 +176,6 @@ int main(int argc, char **argv) {
   if (mode == "adpcm_truncate") return adpcmTruncate();
   if (mode == "ring") return ringScenario();
   if (mode == "vad") return vadScenario();
-  if (mode == "wake") return wakeScenario();
   if (mode == "framer") return framerScenario();
   if (mode == "abort") return abortScenario();
   if (mode == "framer_null") return framerNullScenario();

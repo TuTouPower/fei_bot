@@ -8,11 +8,11 @@ project_configured
 
 ## verification_notes
 
-固件协议改动另需本地 `secrets.h` 并用 `./src/firmware/build.sh` 编译两种鼠标模式（需 `arduino-cli`），该步不进日常 `test_cmd`。验证范围包括 Android 模块（`:app` 与 `:testapp`）的 Debug 构建、lint 与 JVM 单测、Python 语法和离线单测、HID 固件协议头的 host 端 native 测试（`g++`）以及模板 contract 测试。真机黑盒需要设备解锁和 ADB 授权。设备不可用时执行 `test_cmd`，其中离线设备回归测试用控件树替身检查网页弹窗、媒体播放完成和画廊换页断言。测试 App 的调试广播（`SET_TEXT`、`DUMP_UI`）只在 debug 变体声明并校验进程可调试。`tests/unit/test_testapp_broadcast_access.py` 断言 `main` 与 `release` 源集清单不含任何 receiver、`debug` 源集声明这两个入口；`:testapp:processReleaseMainManifest` 生成合并清单供核对。debug APK 是测试专用产物，同机应用也可向其发广播，不随发布分发。
+固件协议改动还需用 `./src/firmware/build.sh` 构建 ESP32-S3 合一镜像（需 `arduino-cli`），该步在日常 `test_cmd` 外执行。验证范围包括 Android 模块（`:app` 与 `:testapp`）的 Debug 构建、lint 与 JVM 单测、Python 语法和离线单测、HID 固件协议头的 host 端 native 测试（`g++`）以及模板 contract 测试。真机黑盒需要设备解锁和 ADB 授权。设备不可用时执行 `test_cmd`，其中离线设备回归测试用控件树替身检查网页弹窗、媒体播放完成和画廊换页断言。测试 App 的调试广播（`SET_TEXT`、`DUMP_UI`）只在 debug 变体声明并校验进程可调试。`tests/unit/test_testapp_broadcast_access.py` 断言 `main` 与 `release` 源集清单不含任何 receiver、`debug` 源集声明这两个入口；`:testapp:processReleaseMainManifest` 生成合并清单供核对。debug APK 是测试专用产物，同机应用也可向其发广播，不随发布分发。
 
-BLE HID 固件改动另用 `USE_BLE_HID=1 ./src/firmware/build.sh` 编译。双模固件构建默认 `DUAL_MODE=1`，`./src/firmware/build.sh` 一次编译即同时包含 USB 绝对 HID、BLE 相对 HID 与 BLE GATT 控制服务；无需真机即可验证编译、模式路由与 GATT 会话逻辑（`pytest tests/unit/test_firmware_dual_mode.py`）。真机验收由板子独立供电，手机配对 `AI Fei Bluetooth HID`，用 `scripts/hid_client.py` 验证光标移动、按键、滚动、打字及断开重连。双模固件的 OTG 插拔与手机侧枚举需真机，当前设备占用时登记在 `docs/pending/p033_t033_dual_mode_device_verify.md`，不进 `test_cmd`。黑盒测试只操作测试 App 和系统界面。
+合一固件默认禁用 Wi-Fi。首次运行 `./src/firmware/build.sh --download-models` 获取固定版本模型，之后运行 `./src/firmware/build.sh` 验证离线构建及镜像分区。实机 BLE 控制需在本地提供 `HID_TOKEN`。Wi-Fi TCP 和单模 HID 调试构建需要显式启用 `ENABLE_WIFI_DEBUG=1`。
 
-语音固件改动另用 `./src/firmware/build_audio.sh` 编译（无需 `secrets.h`）；`tests/unit/test_firmware_audio.py` 用 g++ 探针在 host 上覆盖生产 `audio.h` 的 ADPCM 往返、环形缓冲、VAD 断句、静音超时和分包边界，不需要板子。
+`tests/unit/test_firmware_dual_mode.py` 覆盖模式路由和 GATT 会话；`tests/unit/test_firmware_audio.py`、`tests/unit/test_firmware_wake.py` 和 `tests/unit/test_wake_model_package.py` 覆盖音频压缩、分包、VAD、静音、断链清理、模型选择和分区写入。
 
 唤醒自愈真机验收前置：一次性通过 `adb shell pm grant com.aifei.agent android.permission.WRITE_SECURE_SETTINGS` 授权（重装机需重授）。该权限只用于刷新 `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES` 重绑 `AiFeiAccessibilityService`，不授予手势能力。真机用例见「唤醒自愈真机验收」。
 
@@ -62,6 +62,13 @@ python3 tests/e2e/test_testapp.py
 
 手机锁屏时，`pytest tests/unit/test_e2e_regression.py -q` 可离线验收模型回归判据。测试模拟设备、截图与模型响应，执行真实编排与汇总流程。
 
+## 合一固件真机验收
+
+1. 烧录同一份固件与多套唤醒词模型（当前 13 套），接好 INMP441 与实体按键。关闭手机 Wi-Fi，板子改用独立电源，手机配对并订阅音频通知。
+2. 查询 `wake_list`，确认已烧录的模型清单可用。喊默认词录音，切换另一词后重试，重新上电后再查生效词。测试非法词保持原设置。
+3. 分别用声学唤醒与按键录音，核对开始帧、连续音频帧、静音结束帧及 WAV 回放清晰度。测试 `m` 屏蔽、`u` 解除和 15 秒看门狗恢复，确认手机外放和通话正常。
+4. 在同一 BLE 连接连续录音并移动指针、按键。验证控制会话有效、录音序号连续；录音及按住期间断开蓝牙，确认录音中止且重连后无卡键。通过日志记录切换耗时、内部堆和 PSRAM 剩余空间。
+
 ## 唤醒自愈真机验收
 
 设备占用时本用例不跑，登记 pending，待设备空闲后补验；离线侧以 `:app:testDebugUnitTest` 覆盖 Intent 路由、自愈判定与通知停止状态机。
@@ -100,7 +107,7 @@ python3 tests/e2e/test_testapp.py
 |单元测试|`pytest tests/unit -q` 覆盖坐标换算、鉴权、动作解析与测试 App 清单变体；`./src/gradlew -p src :app:testDebugUnitTest :testapp:testDebugUnitTest` 覆盖取屏 App 的帧节流、重连退避、状态格式化等 JVM 用例（含 Robolectric 场景）与测试 App 行为；`pytest .repo_template/tests -q -m contract` 覆盖模板契约|
 |静态检查|`./src/gradlew -p src lintDebug` 与 `python3 -m py_compile`|
 |构建|`./src/gradlew -p src assembleDebug`|
-|固件构建（可选）|需本机 `arduino-cli`、`esp32:esp32` core 与临时 `secrets.h`：`./src/firmware/build.sh`（默认 `DUAL_MODE=1` 双模固件）、`USE_ABS_MOUSE=0 ./src/firmware/build.sh`、`USE_BLE_HID=1 ./src/firmware/build.sh`|
+|合一固件构建|首次 `./src/firmware/build.sh --download-models`，之后 `./src/firmware/build.sh` 离线打包。需要 `arduino-cli` 和 `esp32:esp32@4.0.0`|
 |双模逻辑单测|`pytest tests/unit/test_firmware_dual_mode.py` 用 native probe 验证路径选择、绝对指令门控、GATT 会话鉴权/长度/参数校验与断链/超时/接管释放|
-|语音固件构建|`./src/firmware/build_audio.sh`（需 `arduino-cli` 与 `esp32:esp32@4.0.0`，无需 `secrets.h`）；音频逻辑 host 单测 `pytest tests/unit/test_firmware_audio.py -q`|
+|语音与唤醒单测|`pytest tests/unit/test_firmware_audio.py tests/unit/test_firmware_wake.py tests/unit/test_wake_model_package.py -q`|
 |真机回归|`python3 tests/e2e/test_testapp.py`（确定性回归，覆盖范围见 `blackbox_verify`）与 `python3 tests/e2e/run_regression.py --mode all`（多步长任务/纯视觉，需解锁设备）|

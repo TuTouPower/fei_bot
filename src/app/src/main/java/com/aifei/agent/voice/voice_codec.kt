@@ -29,7 +29,7 @@ private val IMA_INDEX_TABLE = intArrayOf(-1, -1, -1, -1, 2, 4, 6, 8)
 internal object AdpcmDecoder {
     fun decode(frame: ByteArray): ShortArray {
         if (frame.size < 4) return ShortArray(0)
-        var predictor = (frame[0].toInt() and 0xFF) or ((frame[1].toInt() and 0xFF) shl 8)
+        var predictor = (frame[0].toInt() and 0xFF) or (frame[1].toInt() shl 8)
         var stepIndex = (frame[2].toInt() and 0xFF).coerceIn(0, IMA_STEP_TABLE.lastIndex)
         val samples = ShortArray((frame.size - 4) * 2)
         var written = 0
@@ -43,7 +43,7 @@ internal object AdpcmDecoder {
                 if (nibble and 4 != 0) diff += step
                 if (nibble and 8 != 0) diff = -diff
                 predictor = (predictor + diff).coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-                stepIndex = (stepIndex + IMA_INDEX_TABLE[nibble]).coerceIn(0, IMA_STEP_TABLE.lastIndex)
+                stepIndex = (stepIndex + IMA_INDEX_TABLE[nibble and 7]).coerceIn(0, IMA_STEP_TABLE.lastIndex)
                 samples[written++] = predictor.toShort()
             }
         }

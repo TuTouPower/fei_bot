@@ -1,38 +1,59 @@
-# AI Fei HID bridge
+# AI Fei ESP32-S3 firmware
 
-ESP32-S3 firmware that acts as the Android phone's USB or Bluetooth mouse and keyboard. The Mac sends commands over Wi-Fi TCP; the board executes HID input and reports status.
+One ESP32-S3-DevKitC-1 N16R8 provides USB absolute HID, Bluetooth relative HID and microphone capture. Pair the phone with `AI Fei Bluetooth HID`. The same encrypted BLE connection carries numbered input commands and private voice notifications. Android retains its usual microphone, media and call audio routing.
 
-## Hardware
+## Wiring and power
 
-- ESP32-S3 board with native USB and PSRAM. The test target is `ESP32-S3-DevKitC-1 N16R8`.
-- Use the board's native USB port for the phone; the UART port can stay for serial logs.
-- For USB HID, the phone powers the board over USB. For Bluetooth HID, power the board separately and pair the phone to `AI Fei Bluetooth HID` in Android settings. Wi-Fi must be a 2.4 GHz network both the Mac and the board can reach.
+|N16R8 GPIO|Connection|
+|---|---|
+|4|INMP441 SCK|
+|5|INMP441 WS|
+|6|INMP441 SD|
+|7|Push-to-talk button to GND, internal pull-up|
 
-## Configure and build
+Power the INMP441 from 3.3 V and connect GND and L/R to GND. Leave GPIO 26–32 reserved for flash/PSRAM. Use the board's native USB port for USB HID, or power the board independently for Bluetooth.
+
+## Build and flash
+
+Install `arduino-cli` and `esp32:esp32@4.0.0`. Set a user-supplied `HID_TOKEN` in the ignored `secrets.h` next to the sketch and use the same token on the phone. The Wi-Fi fields may be omitted. A credential-free build can verify the offline toolchain and packages its models, with authenticated input unavailable until a token is supplied at build time.
 
 ```bash
-cp src/firmware/hid_bridge/secrets.example.h src/firmware/hid_bridge/secrets.h
-# edit WIFI_SSID, WIFI_PASS, HID_TOKEN, HID_PORT
+./src/firmware/build.sh --download-models
 ./src/firmware/build.sh
 ```
 
-`FQBN` can be overridden, for example:
+The first command downloads and checksums 13 brand-free [Espressif WakeNet9 models](https://github.com/espressif/esp-sr/tree/bb552f1a559396a17681299cb3e199a0f1a4520a/model/wakenet_model). Subsequent builds use the verified cache under `build/wake_models` and can run offline. `build/unified/hid_bridge.ino.merged.bin` uses the custom 16 MiB `partitions.csv` layout and places the model image at flash offset `0x9F0000` (6 MiB capacity).
+
+> Note: `arduino-cli upload` with `PartitionScheme=custom` does not flash `srmodels.bin`. Flash with `esptool` so both the firmware and the `0x9F0000` model partition are written. Back up the flash before changing the partition layout.
+
+For a fresh board (writes bootloader, partition table, app, and models in one image; overwrites NVS):
 
 ```bash
-FQBN="esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=cdc,FlashSize=16M,PSRAM=opi,PartitionScheme=app3M_fat9M_16MB" ./src/firmware/build.sh
+esptool --chip esp32s3 --port <serial-port> --baud 460800 \
+  write-flash -z --flash-mode dio --flash-freq 80m --flash-size 16MB \
+  0x0 src/firmware/hid_bridge/build/unified/hid_bridge.ino.merged.bin
 ```
 
-The exact partition option depends on the installed ESP32 core. If the board is 8 MB flash, use that core's 8 MB option instead. Verify the FQBN and read the serial output on first boot.
+To preserve existing NVS pairing data at `0x9000` (when updating a board that already has `nvs` at `0x9000` size `0x5000`), write the segments individually:
 
-The default is a USB absolute mouse build. Use `USE_ABS_MOUSE=0 ./src/firmware/build.sh` for a USB relative mouse or `USE_BLE_HID=1 ./src/firmware/build.sh` for a Bluetooth relative mouse. On a board connected to the Mac through its UART port, use `CDCOnBoot=default` in `FQBN` to route diagnostic output there.
+```bash
+esptool --chip esp32s3 --port <serial-port> --baud 460800 \
+  write-flash -z --flash-mode dio --flash-freq 80m --flash-size 16MB \
+  0x0 src/firmware/hid_bridge/build/unified/hid_bridge.ino.bootloader.bin \
+  0x8000 src/firmware/hid_bridge/build/unified/hid_bridge.ino.partitions.bin \
+  0x10000 src/firmware/hid_bridge/build/unified/hid_bridge.ino.bin \
+  0x9F0000 src/firmware/hid_bridge/build/unified/srmodels.bin
+```
 
-`./src/firmware/build.sh` builds a single dual-mode firmware by default (`DUAL_MODE=1`): USB absolute HID and BLE relative HID are both enabled, and the active path is chosen at runtime from the OTG mount state. `status.mode` reports `usb_abs` when USB is mounted and ready, otherwise `ble_rel`. Absolute commands (`abs` / `tap` / `swipe` / `hold`) are rejected with `err absolute commands require usb` on the relative path; relative moves, buttons, keyboard and Consumer Control work on both paths. The legacy single-mode builds remain available with `DUAL_MODE=0` (optionally with `USE_ABS_MOUSE=0` or `USE_BLE_HID=1`) for the Mac debug orchestrator, which still expects `mode: abs` / `mode: rel`.
+Use `ENABLE_WIFI_DEBUG=1` to enable the Mac's trusted-LAN TCP channel. Set the local Wi-Fi and port fields when enabling it. For the Mac client's single-mode HID builds, use `DUAL_MODE=0 ENABLE_WIFI_DEBUG=1` and optionally `USE_ABS_MOUSE=0` or `USE_BLE_HID=1`.
 
-The dual-mode firmware also exposes a private BLE GATT control service (UUID `a1fe0000-5a1e-4c1f-9a20-3d0b1c2e4f01`) alongside the Wi-Fi TCP channel. Its control characteristic accepts the same `<id> <command>` frames and returns the same replies; the status characteristic notifies the same JSON. Every session starts with `hello <HID_TOKEN>` on an encrypted link. Frames over 512 bytes, bad request IDs and invalid arguments are rejected without producing a HID report. A new `hello`, BLE disconnection or a 10-second session timeout releases every held mouse button, keyboard key and media key. Device-side enumeration and USB/BLE hot-plug behaviour still need real hardware verification (tracked in `docs/pending/p033_t033_dual_mode_device_verify.md`).
+## BLE control and voice
 
-The Bluetooth build reports `mode: rel` and `ble: ok` or `ble: unavailable`. Start with `move`, then use `click`, `press` / `release`, `flick` or `scroll`. The phone moves and displays a regular mouse cursor. The keyboard and Android Home / Back commands use the same Mac client. Disconnecting the phone causes input commands to return an error until it reconnects and the bridge sends neutral mouse, keyboard and consumer reports. `ping` and `status` remain available over Wi-Fi.
-
-The bridge remembers the first bonded phone across restarts. An unfinished pairing times out, and other phones cannot receive HID input after the bridge has an owner. Reassigning the bridge requires clearing its saved Bluetooth bond and owner settings.
+- The numbered control service UUID is `a1fe0000-5a1e-4c1f-9a20-3d0b1c2e4f01`. Subscribe to control replies, then send `hello <HID_TOKEN>` on the encrypted connection. `status.mode` reports `usb_abs` with native USB mounted and ready, or `ble_rel` with Bluetooth HID ready. Re-authentication, a 10-second idle control session or BLE disconnection releases held inputs.
+- Send `<id> wake_list` for `<id> ok {"active":"nihaoxiaozhi","words":["nihaoxiaozhi","sophia","hiandy","hijason","hijoy","hitelly","hijolly","xiaoyutongxue","haixiaoou","haixiaoxiang","haixiaowu","hixiaoxing","himiaomiao"]}` when all models are flashed. The IDs map to 你好小智, Sophia, Hi Andy, Hi Jason, Hi Joy, Hi Telly, Hi Jolly, 小宇同学, 嗨小欧, 嗨小象, Hi 小巫, Hi 小星 and Hi 喵喵. An empty model partition yields `active: null` and an empty list. Push-to-talk remains available.
+- Send `<id> wake_set <word-id>` to select a model. An `ok` reply confirms it was loaded and saved in NVS. Unknown or missing IDs, loading errors and storage failures preserve the active choice. After power loss the firmware loads the last saved choice.
+- Discover voice service `e6e2f001-5c8a-4a0e-9a3d-2f1b0c7d8e11`. Subscribe to the `e6e2f002` audio characteristic and negotiate ATT MTU of at least 143 bytes. Frames start with `AF`, version 1, flags, little-endian sequence and payload length. Flags 1 and 2 mark start and end. Each data frame (flag 0) contains one independently decodable high-nibble-first IMA ADPCM block at 16 kHz mono.
+- Write byte `m` to the `e6e2f003` voice control characteristic before phone playback, then byte `u` to resume. Muting ends any active recording and suspends wake and push-to-talk for up to 15 seconds. BLE disconnection discards the current utterance.
 
 ## Protocol
 

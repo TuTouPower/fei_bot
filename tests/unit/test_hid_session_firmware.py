@@ -73,7 +73,11 @@ BLE_CASES = (
     ("session_probe", "scenario"),
     [(mode, case) for mode in (0, 1) for case in SESSION_CASES + USB_CASES]
     + [("ble", case) for case in SESSION_CASES + BLE_CASES]
-    + [("dual", "dual_ble_arms_after_subscription")],
+    + [
+        ("dual", "dual_ble_arms_after_subscription"),
+        ("dual", "dual_gatt_disconnect_releases_usb_hid"),
+        ("dual", "dual_gatt_hold_disconnect_releases_usb_hid"),
+    ],
     indirect=["session_probe"],
 )
 def test_firmware_input_session(session_probe, scenario):

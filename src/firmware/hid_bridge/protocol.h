@@ -28,6 +28,8 @@ enum class Kind {
   kPing,
   kResult,
   kStatus,
+  kWakeList,
+  kWakeSet,
   kReset,
   kHome,
   kAbs,
@@ -56,6 +58,10 @@ inline const char *kindName(Kind kind) {
       return "result";
     case Kind::kStatus:
       return "status";
+    case Kind::kWakeList:
+      return "wake_list";
+    case Kind::kWakeSet:
+      return "wake_set";
     case Kind::kReset:
       return "reset";
     case Kind::kHome:
@@ -224,6 +230,13 @@ inline Parsed parseCommand(const std::string &line) {
 
   if (name == "ping") return noArgs() ? finish(Kind::kPing) : fail("usage: ping");
   if (name == "status") return noArgs() ? finish(Kind::kStatus) : fail("usage: status");
+  if (name == "wake_list") return noArgs() ? finish(Kind::kWakeList) : fail("usage: wake_list");
+  if (name == "wake_set") {
+    const std::string token = trimSpaces(arg);
+    if (token.empty() || token.find(' ') != std::string::npos) return fail("usage: wake_set ID");
+    parsed.command.text = token;
+    return finish(Kind::kWakeSet);
+  }
   if (name == "reset") return noArgs() ? finish(Kind::kReset) : fail("usage: reset");
   if (name == "home") return noArgs() ? finish(Kind::kHome) : fail("usage: home");
   if (name == "press") return noArgs() ? finish(Kind::kPress) : fail("usage: press");
