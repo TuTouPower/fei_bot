@@ -10,9 +10,9 @@ review_limit: "5"
 verify_limit: "5"
 diff_anchor: ""
 spec_source_sha: ""
-depends_on: "t034,t036"
+depends_on: ""
 conflicts_with: ""
-note: "路线3脱离Mac改造：外部ASR、系统TTS与播报静音"
+note: "路线3脱离Mac改造：外部ASR、系统TTS与播报静音; 用户授权移除 t034/t036 硬依赖：两者仍在其它会话 active 且占用真机，t037 按同类先例只做离线部分，从 main 起步；ASR/TTS 与 BLE 音频、中文输入接口对齐留待集成阶段核对"
 ---
 
 # Task 进展
