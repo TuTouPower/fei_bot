@@ -57,7 +57,7 @@ repo_cleanup.classify 把 Windows Python 原生扩展 .pyd 分类为 pycache。
 
 <!-- /规范 -->
 
-- 模板修订接入消费仓需要已验证来源版本及同步授权。UNVERIFIED-BLOCKING，按模板同步规程确认。
+- 已核实（2026-12-02）：模板源 `/Users/karson/kar/code/repo_template` 的 `61b6c11` 修复 `.pyd` 分类并新增行为测试；该修订随同步 `9f56cc1`（manifest `resolved_commit=502513b`）进入本仓 `.repo_template/`，同步流程已完成。
 
 ### 风险与回退
 
