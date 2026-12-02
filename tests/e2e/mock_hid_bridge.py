@@ -118,7 +118,7 @@ class MockBridge:
             return "ok"
         if name == "status":
             width, height = self.adb.screen_size()
-            return "ok " + json.dumps({"mock": True, "screen": f"{width}x{height}"})
+            return "ok " + json.dumps({"mock": True, "screen": f"{width}x{height}", "mode": "abs"})
         if name == "tap":
             x, y = arg.split()[:2]
             self.adb.tap(x, y)

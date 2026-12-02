@@ -79,6 +79,8 @@ A request that includes an unsupported component fails without sending a partial
 
 Relative `move`/`flick` run under a 1500 ms budget (8 ms per report). A request whose estimate exceeds it is rejected before any report with `err move exceeds budget` / `err flick exceeds budget`; if the budget is exceeded while moving, the remaining reports stop and the command returns `err move exceeds budget` / `err flick exceeds budget`. If the TCP link drops mid-move, movement stops, the command returns `err disconnected`, and `releaseAll()` releases any held button/key so the next session starts clean.
 
+The relative build (`USE_ABS_MOUSE=0`) omits `tap`/`hold`/`swipe`; those commands reply `err unknown command`. The Mac orchestrator checks `status.mode` at startup and refuses to run gestures against a `rel` build, telling the caller to use the absolute build instead. Manual `move` remains available in both builds; `scroll` follows the support matrix above (absolute builds are vertical-only).
+
 Safety behavior: `reset` releases everything; a lost TCP client releases everything; `press_for` cannot leave the button held; `type` keeps feeding the 8-second watchdog; only idempotent commands should be retried after a lost reply.
 
 ## Mac client

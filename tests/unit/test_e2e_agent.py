@@ -5,6 +5,8 @@ from unittest.mock import Mock
 
 import pytest
 
+from hid_client import BridgeError
+
 from e2e_agent import (
     Adb,
     E2EError,
@@ -96,6 +98,7 @@ def test_hid_input_text_rejected_on_system_ui_before_sending():
     adb.current_package = Mock(return_value="com.android.systemui")
     adb._send_testapp_text = Mock()
     bridge = Mock()
+    bridge.status.return_value = {"mode": "abs"}
 
     with pytest.raises(E2EError, match="测试 App"):
         HidGestures(adb, bridge).input_text("hello")
@@ -109,6 +112,7 @@ def test_hid_input_text_allowed_on_test_app():
     adb = Adb()
     adb.current_package = Mock(return_value="com.aifei.testapp")
     bridge = Mock()
+    bridge.status.return_value = {"mode": "abs"}
 
     HidGestures(adb, bridge).input_text("hello")
 
@@ -386,3 +390,98 @@ def test_adb_run_wraps_command_timeouts(monkeypatch):
 
     with pytest.raises(E2EError, match="超时"):
         adb.run("shell", "uiautomator dump")
+
+
+def _bridge_with_mode(mode):
+    bridge = Mock()
+    bridge.status.return_value = {"mode": mode}
+    return bridge
+
+
+def test_hid_gestures_absolute_mode_executes_tap_long_press_and_swipe():
+    adb = Adb()
+    bridge = _bridge_with_mode("abs")
+    gestures = HidGestures(adb, bridge)
+
+    gestures.tap(250, 500, 1080, 2400)
+    gestures.long_press(250, 500, 1080, 2400)
+    gestures.swipe(100, 200, 800, 900, 450, 1080, 2400)
+
+    bridge.status.assert_called_once_with()
+    bridge.tap.assert_called_once_with(250, 500)
+    bridge.hold.assert_called_once_with(250, 500, 650)
+    bridge.swipe.assert_called_once_with(100, 200, 800, 900, 450)
+
+
+def test_hid_gestures_relative_mode_fails_before_any_gesture():
+    adb = Adb()
+    bridge = _bridge_with_mode("rel")
+
+    with pytest.raises(E2EError, match="相对模式") as error:
+        HidGestures(adb, bridge)
+
+    assert "USE_ABS_MOUSE=1" in str(error.value)
+    assert "hid_client" in str(error.value)
+    bridge.tap.assert_not_called()
+    bridge.hold.assert_not_called()
+    bridge.swipe.assert_not_called()
+    bridge.send.assert_not_called()
+
+
+@pytest.mark.parametrize("status", [{}, {"mode": "unknown"}, None, {"mode": ["abs"]}, {"mode": {"x": 1}}])
+def test_hid_gestures_rejects_unknown_firmware_mode(status):
+    adb = Adb()
+    bridge = Mock()
+    bridge.status.return_value = status
+
+    with pytest.raises(E2EError, match="HID 固件模式"):
+        HidGestures(adb, bridge)
+
+    bridge.tap.assert_not_called()
+    bridge.hold.assert_not_called()
+    bridge.swipe.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "error", [BridgeError("连接已断开"), TimeoutError("timeout"), ValueError("bad json")]
+)
+def test_hid_gestures_reports_status_query_failure(error):
+    adb = Adb()
+    bridge = Mock()
+    bridge.status.side_effect = error
+
+    with pytest.raises(E2EError, match="无法读取 HID 固件模式"):
+        HidGestures(adb, bridge)
+
+
+def test_mode_compatibility_is_documented_in_readmes_and_architecture():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    firmware = (root / "src" / "firmware" / "hid_bridge" / "README.md").read_text(encoding="utf-8")
+    architecture = (root / "docs" / "blueprint" / "architecture.md").read_text(encoding="utf-8")
+
+    assert "status.mode" in readme
+    assert "相对构建不适合编排" in readme
+    assert "它不编译 `tap`/`hold`/`swipe`" in readme
+    assert "status.mode" in firmware
+    assert "omits `tap`/`hold`/`swipe`" in firmware
+    assert "err unknown command" in firmware
+    assert "vertical-only" in firmware
+    assert "refuses to run gestures against a `rel` build" in firmware
+    assert "status.mode" in architecture
+    assert "`rel` 在发出任何手势前失败并提示改用绝对构建" in architecture
+    assert "未知模式直接报错拒绝启动" in architecture
+
+
+def test_mock_bridge_status_reports_absolute_mode():
+    import json
+
+    from mock_hid_bridge import MockBridge
+
+    adb = Mock()
+    adb.screen_size.return_value = (1080, 2400)
+    reply = MockBridge(adb).run("status")
+    assert reply.startswith("ok ")
+    assert json.loads(reply[3:])["mode"] == "abs"
