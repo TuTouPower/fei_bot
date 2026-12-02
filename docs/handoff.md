@@ -11,7 +11,7 @@
     - 取屏 App（`src/app`，0.3.0）：无障碍截图，HTTPS 把 JPEG 发到配对的 Mac；NFC `aifei://wake` 与 USB `USB_DEVICE_ATTACHED` 拉起 App，用户点「开始共享画面」后才开始共享；锁屏暂停取帧；通知栏停止。
     - Mac 接收端（`scripts/screen_receiver.py`）：TLS + Bearer 鉴权，`POST /frame` 与 `GET /frame`，内存只留最近一帧，约 5 秒过期。
     - 测试 App（`src/testapp`，0.1.0）：列表、表单、上传、相机、输入检测、标签页、控件与弹窗、WebView、媒体、画板；支持 `aifei-test://<页面>` 深链。
-    - 确定性回归（`tests/e2e/test_testapp.py`）：11 类页面能力，魅族 20 解锁后全部通过。
+    - 确定性回归（`tests/e2e/test_testapp.py`）：网页弹窗、媒体播放完成、画廊换页、高级列表操作与首页入口可见性；相机与普通列表只检查首页入口可见。魅族 20 解锁后运行。
     - 端到端编排（`tests/e2e/e2e_agent.py`）：接收端 → WorkBuddy 决策 → ADB/HID 执行 → 回读；支持 `--executor hid` 与屏幕变化反馈。
     - HID 固件（`src/firmware/hid_bridge`）：ESP32-S3 USB HID 鼠标/键盘，Wi-Fi TCP 命令通道，回复缓存、状态心跳、断链释放、看门狗与 type 预算；Mac 客户端 `scripts/hid_client.py`；模拟桥 `tests/e2e/mock_hid_bridge.py`。
     - 历史重写：清除全部旧文档与提交信息中的第三方项目署名，`LICENSE` 换为本项目 MIT。
