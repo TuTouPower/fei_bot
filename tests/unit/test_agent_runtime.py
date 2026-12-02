@@ -646,6 +646,7 @@ def test_runtime_blocks_when_observer_observation_fails():
 
     assert result.status == "blocked_stale"
     assert "无法复核界面状态" in result.blocked_reason
+    assert "dumpsys 读取失败" in result.blocked_reason
     assert actuator.calls == []
 
 

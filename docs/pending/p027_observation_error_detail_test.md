@@ -1,7 +1,10 @@
 ---
 pid: "p027"
 slug: "observation_error_detail_test"
-status: "todo"
+status: "closed"
+resolution: "resolved"
+reason: "在 test_runtime_blocks_when_observer_observation_fails 增加底层错误文本断言，验证 blocked_reason 保留 ui_state() 异常详情；pytest tests/unit/test_agent_runtime.py 27 passed"
+fix_ref: "fix/pending_001_027_028"
 ---
 # p027 补观察失败错误详情断言
 
@@ -11,4 +14,4 @@ status: "todo"
 - 根因：断言精度不足，未覆盖异常链文本。
 - 测试缺口：补一行断言，验证 `blocked_reason` 包含底层错误文本（如「dumpsys 读取失败」）。
 - 线索：`tests/unit/test_agent_runtime.py` 的 `test_runtime_blocks_when_observer_observation_fails`。
-- 处理：未开
+- 处理：fix/pending_001_027_028；resolution=resolved；reason=在 test_runtime_blocks_when_observer_observation_fails 增加底层错误文本断言，验证 blocked_reason 保留 ui_state() 异常详情；pytest tests/unit/test_agent_runtime.py 27 passed
