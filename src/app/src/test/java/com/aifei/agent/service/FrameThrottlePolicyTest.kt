@@ -99,6 +99,44 @@ class FrameThrottlePolicyTest {
     }
 
     @Test
+    fun `force send bypasses interval throttle and clears static streak`() {
+        val policy = FrameThrottlePolicy(
+            activeIntervalMs = 1_000L,
+            throttledIntervalMs = 2_500L,
+            heartbeatIntervalMs = 3_500L,
+            staticThreshold = 2
+        )
+        val frame = solidFrame(0xFF303030.toInt())
+
+        policy.evaluate(frame, nowMs = 0L)
+        policy.markSent(frame, nowMs = 0L)
+        policy.evaluate(frame, nowMs = 1_000L)
+        val throttled = policy.evaluate(frame, nowMs = 2_000L)
+        assertTrue(throttled.isThrottled)
+
+        val forced = policy.evaluate(frame, nowMs = 2_100L, forceSend = true)
+        assertTrue(forced.shouldSend)
+        assertEquals(SendReason.CHANGED, forced.reason)
+        assertFalse(forced.isThrottled)
+        assertEquals(1_000L, forced.nextDelayMs)
+
+        val afterForced = policy.evaluate(frame, nowMs = 3_100L)
+        assertFalse(afterForced.shouldSend)
+        assertFalse(afterForced.isThrottled)
+        assertEquals(400L, afterForced.nextDelayMs)
+    }
+
+    @Test
+    fun `fingerprint tolerance accepts channel delta up to six`() {
+        val base = FrameFingerprint(IntArray(4) { 0xFF808080.toInt() })
+        val withinTolerance = FrameFingerprint(IntArray(4) { 0xFF868080.toInt() })
+        val beyondTolerance = FrameFingerprint(IntArray(4) { 0xFF878080.toInt() })
+
+        assertTrue(base.matches(withinTolerance))
+        assertFalse(base.matches(beyondTolerance))
+    }
+
+    @Test
     fun `fingerprint detects localized UI change`() {
         val base = IntArray(64) { 0xFF202020.toInt() }
         val withCursor = base.copyOf().apply {
