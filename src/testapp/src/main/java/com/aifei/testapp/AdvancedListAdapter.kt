@@ -5,7 +5,6 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.recyclerview.widget.RecyclerView
 import com.aifei.testapp.databinding.ItemTestRowBinding
-import java.util.Collections
 
 class AdvancedListAdapter(
     initial: List<String>,
@@ -57,7 +56,7 @@ class AdvancedListAdapter(
     fun filter(text: String) {
         query = text.trim()
         visible.clear()
-        visible.addAll(all.filter { query.isEmpty() || it.name.contains(query, ignoreCase = true) })
+        visible.addAll(all.filter(::matchesQuery))
         notifyDataSetChanged()
         onSelectionChanged()
     }
@@ -73,7 +72,7 @@ class AdvancedListAdapter(
         repeat(count) { index ->
             val row = Row("$prefix %02d".format(start + index))
             all.add(row)
-            if (query.isEmpty() || row.name.contains(query, ignoreCase = true)) visible.add(row)
+            if (matchesQuery(row)) visible.add(row)
         }
         notifyDataSetChanged()
         onSelectionChanged()
@@ -82,7 +81,7 @@ class AdvancedListAdapter(
     fun removeAt(position: Int): Row? {
         val row = visible.getOrNull(position) ?: return null
         visible.removeAt(position)
-        all.remove(row)
+        all.removeAll { it === row }
         notifyItemRemoved(position)
         onSelectionChanged()
         return row
@@ -99,13 +98,21 @@ class AdvancedListAdapter(
         if (from !in visible.indices || to !in visible.indices) return
         val row = visible.removeAt(from)
         visible.add(to, row)
-        Collections.swap(all, all.indexOf(row), to.coerceIn(all.indices))
+        // Rewrite only the slots occupied by matching rows so hidden rows stay in place.
+        var visibleIndex = 0
+        for (index in all.indices) {
+            if (matchesQuery(all[index])) all[index] = visible[visibleIndex++]
+        }
         notifyItemMoved(from, to)
     }
+
+    fun areAllVisibleSelected() = visible.isNotEmpty() && visible.all { it.checked }
 
     fun selectedCount() = all.count { it.checked }
 
     fun isFiltering() = query.isNotEmpty()
+
+    private fun matchesQuery(row: Row) = row.name.contains(query, ignoreCase = true)
 
     inner class Holder(val binding: ItemTestRowBinding) : RecyclerView.ViewHolder(binding.root)
 }
