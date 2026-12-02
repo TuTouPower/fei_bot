@@ -21,36 +21,37 @@ internal class SharingNotification(private val context: Context) {
     fun isEnabled(): Boolean = manager.areNotificationsEnabled() &&
         manager.getNotificationChannel(CHANNEL).importance != NotificationManager.IMPORTANCE_NONE
 
+    fun build(): Notification = Notification.Builder(context, CHANNEL)
+        .setSmallIcon(android.R.drawable.ic_menu_camera)
+        .setContentTitle("AI 飞画面共享已开启")
+        .setContentText("点按「暂停/停止待命」可结束传输")
+        .setContentIntent(openIntent())
+        .setDeleteIntent(stopIntent())
+        .addAction(Notification.Action.Builder(null, "暂停/停止待命", stopIntent()).build())
+        .setVisibility(Notification.VISIBILITY_PRIVATE)
+        .setOngoing(true)
+        .build()
+
     fun show() {
-        val open = PendingIntent.getActivity(
-            context,
-            0,
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP),
-            PendingIntent.FLAG_IMMUTABLE
-        )
-        val stop = PendingIntent.getBroadcast(
-            context, 0, Intent(context, StopSharingReceiver::class.java), PendingIntent.FLAG_IMMUTABLE
-        )
-        manager.notify(
-            ID,
-            Notification.Builder(context, CHANNEL)
-                .setSmallIcon(android.R.drawable.ic_menu_camera)
-                .setContentTitle("AI 飞画面共享已开启")
-                .setContentText("点按「停止共享」可结束传输")
-                .setContentIntent(open)
-                .setDeleteIntent(stop)
-                .addAction(Notification.Action.Builder(null, "停止共享", stop).build())
-                .setVisibility(Notification.VISIBILITY_PRIVATE)
-                .setOngoing(true)
-                .build()
-        )
+        manager.notify(ID, build())
     }
+
+    private fun openIntent(): PendingIntent = PendingIntent.getActivity(
+        context,
+        0,
+        Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP),
+        PendingIntent.FLAG_IMMUTABLE
+    )
+
+    private fun stopIntent(): PendingIntent = PendingIntent.getBroadcast(
+        context, 0, Intent(context, StopSharingReceiver::class.java), PendingIntent.FLAG_IMMUTABLE
+    )
 
     fun hide() {
         manager.cancel(ID)
     }
 
-    private companion object {
+    internal companion object {
         const val CHANNEL = "screen_sharing"
         const val ID = 1201
     }

@@ -2,11 +2,13 @@ package com.aifei.agent.service
 
 import android.accessibilityservice.AccessibilityService
 import android.app.KeyguardManager
+import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.Build
 import android.os.Handler
 import android.os.PowerManager
 import android.os.SystemClock
@@ -78,7 +80,7 @@ class AiFeiAccessibilityService : AccessibilityService() {
 
     internal fun startSharing(pairing: ReceiverPairing) {
         if (sharingJob != null || !canShowControls()) return
-        controls.show()
+        showForeground()
         status.value = SharingState(
             connected = true,
             sharing = true,
@@ -193,6 +195,7 @@ class AiFeiAccessibilityService : AccessibilityService() {
         val job = sharingJob
         sharingJob = null
         job?.cancel()
+        stopForeground(STOP_FOREGROUND_REMOVE)
         controls.hide()
         status.value = SharingState(
             connected = instance === this,
@@ -202,11 +205,25 @@ class AiFeiAccessibilityService : AccessibilityService() {
         )
     }
 
+    private fun showForeground() {
+        val notification = controls.build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                SharingNotification.ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(SharingNotification.ID, notification)
+        }
+    }
+
     private fun report(phase: ConnectionPhase, message: String, detail: String? = null) {
         status.value = status.value.copy(phase = phase, message = message, detail = detail)
     }
 
-    private fun canCapture(): Boolean = power.isInteractive && !keyguard.isKeyguardLocked
+    private fun canCapture(): Boolean =
+        CaptureGate.shouldCapture(power.isInteractive, keyguard.isKeyguardLocked)
 
     private fun encode(bitmap: Bitmap): JpegFrame? {
         val ratio = (1_600f / maxOf(bitmap.width, bitmap.height)).coerceAtMost(1f)
