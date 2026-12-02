@@ -36,6 +36,7 @@ USBHIDConsumerControl consumer;
 
 static const int STEP = 10;
 static const int STEP_MS = 8;
+static const uint32_t REL_MOVE_BUDGET_MS = 1500;
 static const int HOME_REPORTS = 25;
 static const uint32_t WATCHDOG_MS = 8000;
 static const uint32_t TYPE_BUDGET_MS = 4000;
@@ -79,9 +80,23 @@ bool usbReady() {
   return tud_mounted() && !tud_suspended();
 }
 
-void movePaced(long dx, long dy, int step = STEP) {
+enum MoveResult { MOVE_OK, MOVE_ABORTED, MOVE_OVER_BUDGET };
+
+long moveReports(long dx, long dy, int step) {
+  return (max(labs(dx), labs(dy)) + step - 1) / step;
+}
+
+bool moveWithinBudget(long dx, long dy, int step) {
+  return moveReports(dx, dy, step) * STEP_MS <= (long)REL_MOVE_BUDGET_MS;
+}
+
+MoveResult movePaced(long dx, long dy, int step = STEP) {
   step = constrain(step, (int)aifei::kStepMin, (int)aifei::kStepMax);
+  if (!moveWithinBudget(dx, dy, step)) return MOVE_OVER_BUDGET;
+  const uint32_t started = millis();
   while (dx || dy) {
+    if (!client.connected()) return MOVE_ABORTED;
+    if (millis() - started > REL_MOVE_BUDGET_MS) return MOVE_OVER_BUDGET;
     int sx = constrain(dx, -step, step);
     int sy = constrain(dy, -step, step);
     mouse.move(sx, sy);
@@ -89,6 +104,7 @@ void movePaced(long dx, long dy, int step = STEP) {
     dy -= sy;
     delay(STEP_MS);
   }
+  return MOVE_OK;
 }
 
 void releaseAll() {
@@ -236,7 +252,17 @@ String runCommand(const aifei::Command &command) {
 #if USE_ABS_MOUSE
       mouse.move((int)a, (int)b);
 #else
-      movePaced(a, b, command.count == 3 ? (int)c : STEP);
+      {
+        const int step =
+            constrain(command.count == 3 ? (int)c : STEP, (int)aifei::kStepMin, (int)aifei::kStepMax);
+        if (!moveWithinBudget(a, b, step)) return "err move exceeds budget";
+        const MoveResult result = movePaced(a, b, step);
+        if (result == MOVE_ABORTED) {
+          releaseAll();
+          return "err disconnected";
+        }
+        if (result == MOVE_OVER_BUDGET) return "err move exceeds budget";
+      }
 #endif
       return "ok";
     case Kind::kFlick:
@@ -245,9 +271,19 @@ String runCommand(const aifei::Command &command) {
       mouse.move((int)a, (int)b);
       mouse.release(MOUSE_LEFT);
 #else
-      mouse.press(MOUSE_LEFT);
-      movePaced(a, b, command.count == 3 ? (int)c : 40);
-      mouse.release(MOUSE_LEFT);
+      {
+        const int step =
+            constrain(command.count == 3 ? (int)c : 40, (int)aifei::kStepMin, (int)aifei::kStepMax);
+        if (!moveWithinBudget(a, b, step)) return "err flick exceeds budget";
+        if (!client.connected()) return "err disconnected";
+        mouse.press(MOUSE_LEFT);
+        const MoveResult result = movePaced(a, b, step);
+        if (result != MOVE_OK) {
+          releaseAll();
+          return result == MOVE_ABORTED ? "err disconnected" : "err flick exceeds budget";
+        }
+        mouse.release(MOUSE_LEFT);
+      }
 #endif
       return "ok";
     case Kind::kPress:

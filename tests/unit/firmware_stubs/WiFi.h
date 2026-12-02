@@ -13,6 +13,7 @@ struct TestClientState {
   std::size_t pos = 0;
   std::string output;
   bool open = true;
+  uint32_t close_at_ms = 0;
 };
 
 class IPAddress {
@@ -26,6 +27,7 @@ class WiFiClient {
   explicit WiFiClient(std::shared_ptr<TestClientState> state) : state_(std::move(state)) {}
 
   int available() {
+    // Buffered bytes stay readable after the peer closes, like the real client.
     if (!state_ || !state_->open) return 0;
     return static_cast<int>(state_->input.size() - state_->pos);
   }
@@ -33,7 +35,11 @@ class WiFiClient {
     if (available() <= 0) return -1;
     return static_cast<unsigned char>(state_->input[state_->pos++]);
   }
-  bool connected() const { return state_ && state_->open; }
+  bool connected() const {
+    if (!state_ || !state_->open) return false;
+    if (state_->close_at_ms && firmware_test::clock_ms >= state_->close_at_ms) return false;
+    return true;
+  }
   void stop() {
     if (state_) state_->open = false;
   }
@@ -63,7 +69,7 @@ class WiFiClient {
 };
 
 // Queues one connection whose bytes are consumed by the sketch loop.
-void testConnect(const std::string &input);
+void testConnect(const std::string &input, uint32_t close_at_ms = 0);
 
 class WiFiServer {
  public:
