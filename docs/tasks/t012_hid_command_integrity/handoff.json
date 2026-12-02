@@ -1,0 +1,15 @@
+{
+  "tid": "t012",
+  "attempt": 1,
+  "execution_id": "b4943306aa8d4af69f5386147a5d5949",
+  "status": "done",
+  "branch": "t012_hid_command_integrity",
+  "base_sha": "b4c8f7375997a224c58d6e8fd3dbef0bd86d4825",
+  "spec_source_sha": "b4c8f7375997a224c58d6e8fd3dbef0bd86d4825",
+  "tests": "194 项 Python 单测（含固件协议单元用例与真实 sketch native 用例）、Python 语法、Android Debug 构建与 lint、模板契约 389 通过 / 1 跳过、两种鼠标模式固件编译、Markdown 与 diff 检查通过。",
+  "blackbox": "真机 `tests/e2e/test_testapp.py` 未执行（ADB 无设备）；固件协议由 host 端探针编译同一 `protocol.h` 覆盖，客户端边界由本地 TCP 替身覆盖。",
+  "review": "共 6 轮（用户批准 5→6）。第 1 轮测试 FAIL（AC 缺真实 `.ino` 执行证据），修复后逐轮收敛；第 6 轮代码与测试均 PASS（`ef624549583e7cdd`），零 finding，AC 全部 TICK-VALID。",
+  "review_scope": "ef624549583e7cdd",
+  "pending": [],
+  "findings": []
+}

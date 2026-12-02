@@ -13,6 +13,7 @@
 #include <USBHIDConsumerControl.h>
 #include <tusb.h>
 #include "abs_mouse.h"
+#include "protocol.h"
 
 #if __has_include("secrets.h")
 #include "secrets.h"
@@ -43,7 +44,7 @@ static const uint16_t AC_BACK = 0x0224;
 
 WiFiServer server(HID_PORT);
 WiFiClient client;
-String inputLine;
+aifei::LineAccumulator inputBuffer;
 uint32_t holdUntil = 0;
 uint32_t lastStatus = 0;
 uint32_t lastWifiTry = 0;
@@ -79,7 +80,7 @@ bool usbReady() {
 }
 
 void movePaced(long dx, long dy, int step = STEP) {
-  step = constrain(step, 1, 40);
+  step = constrain(step, (int)aifei::kStepMin, (int)aifei::kStepMax);
   while (dx || dy) {
     int sx = constrain(dx, -step, step);
     int sy = constrain(dy, -step, step);
@@ -166,162 +167,141 @@ String statusJson() {
   return json;
 }
 
-String runCommand(const String &line) {
-  int space = line.indexOf(' ');
-  String command = space < 0 ? line : line.substring(0, space);
-  String arg = space < 0 ? "" : line.substring(space + 1);
-  long a = 0, b = 0, c = 0;
-  sscanf(arg.c_str(), "%ld %ld %ld", &a, &b, &c);
-
-  if (command == "ping") return "ok";
-  if (command == "result") return recentReply(arg);
-  if (command == "status") return "ok " + statusJson();
-  if (command == "reset") {
+String runCommand(const aifei::Command &command) {
+  using aifei::Kind;
+  if (command.kind == Kind::kPing) return "ok";
+  if (command.kind == Kind::kResult) return recentReply(String(command.text.c_str()));
+  if (command.kind == Kind::kStatus) return "ok " + statusJson();
+  if (command.kind == Kind::kReset) {
     releaseAll();
     return "ok";
   }
   if (!usbReady()) return "err phone usb asleep";
 
-  if (command == "home") {
+  const long a = command.values[0];
+  const long b = command.values[1];
+  const long c = command.values[2];
+
+  switch (command.kind) {
+    case Kind::kHome:
 #if USE_ABS_MOUSE
-    mouse.moveTo(0, 0);
+      mouse.moveTo(0, 0);
 #else
-    for (int i = 0; i < HOME_REPORTS; i++) {
-      mouse.move(-127, 0);
-      delay(2);
+      for (int i = 0; i < HOME_REPORTS; i++) {
+        mouse.move(-127, 0);
+        delay(2);
+      }
+      for (int i = 0; i < HOME_REPORTS; i++) {
+        mouse.move(0, -127);
+        delay(2);
+      }
+#endif
+      return "ok";
+#if USE_ABS_MOUSE
+    case Kind::kAbs:
+      mouse.moveTo(a, b);
+      delay(60);
+      return "ok";
+    case Kind::kTap:
+      mouse.moveTo(a, b);
+      delay(60);
+      mouse.press(MOUSE_LEFT);
+      delay(40);
+      mouse.release(MOUSE_LEFT);
+      return "ok";
+    case Kind::kHold: {
+      const long ms = command.count == 3 ? c : 650;
+      mouse.moveTo(a, b);
+      delay(60);
+      mouse.press(MOUSE_LEFT);
+      delay(ms);
+      mouse.release(MOUSE_LEFT);
+      return "ok";
     }
-    for (int i = 0; i < HOME_REPORTS; i++) {
-      mouse.move(0, -127);
-      delay(2);
+    case Kind::kSwipe: {
+      const long x2 = c;
+      const long y2 = command.values[3];
+      const long duration = command.count == 5 ? command.values[4] : 350;
+      mouse.moveTo(a, b);
+      delay(60);
+      mouse.press(MOUSE_LEFT);
+      long distance = max(labs(x2 - a), labs(y2 - b));
+      int step = max(AbsMouse::MIN_STEP, (int)(distance * STEP_MS / duration));
+      mouse.glideTo(x2, y2, step, STEP_MS);
+      mouse.release(MOUSE_LEFT);
+      return "ok";
     }
 #endif
-    return "ok";
-  }
+    case Kind::kMove:
 #if USE_ABS_MOUSE
-  if (command == "abs") {
-    if (a < 0 || a > AbsMouse::FULL || b < 0 || b > AbsMouse::FULL) return "err usage: abs X Y";
-    mouse.moveTo(a, b);
-    delay(60);
-    return "ok";
-  }
-  if (command == "tap") {
-    if (a < 0 || a > AbsMouse::FULL || b < 0 || b > AbsMouse::FULL) return "err usage: tap X Y";
-    mouse.moveTo(a, b);
-    delay(60);
-    mouse.press(MOUSE_LEFT);
-    delay(40);
-    mouse.release(MOUSE_LEFT);
-    return "ok";
-  }
-  if (command == "hold") {
-    long ms = 650;
-    if (sscanf(arg.c_str(), "%ld %ld %ld", &a, &b, &ms) < 2) return "err usage: hold X Y [ms]";
-    if (a < 0 || a > AbsMouse::FULL || b < 0 || b > AbsMouse::FULL) return "err usage: hold X Y [ms]";
-    ms = constrain(ms, 100, 5000);
-    mouse.moveTo(a, b);
-    delay(60);
-    mouse.press(MOUSE_LEFT);
-    delay(ms);
-    mouse.release(MOUSE_LEFT);
-    return "ok";
-  }
-  if (command == "swipe") {
-    if (a < 0 || a > AbsMouse::FULL || b < 0 || b > AbsMouse::FULL) return "err usage: swipe X1 Y1 X2 Y2 [duration]";
-    long x2 = 0, y2 = 0, duration = 350;
-    if (sscanf(arg.c_str(), "%*ld %*ld %ld %ld %ld", &x2, &y2, &duration) < 2) return "err usage: swipe X1 Y1 X2 Y2 [duration]";
-    duration = constrain(duration, 100, 2000);
-    mouse.moveTo(a, b);
-    delay(60);
-    mouse.press(MOUSE_LEFT);
-    long distance = max(labs(x2 - a), labs(y2 - b));
-    int step = max(AbsMouse::MIN_STEP, (int)(distance * STEP_MS / duration));
-    mouse.glideTo(x2, y2, step, STEP_MS);
-    mouse.release(MOUSE_LEFT);
-    return "ok";
-  }
-#endif
-  if (command == "move") {
-    if (sscanf(arg.c_str(), "%ld %ld %ld", &a, &b, &c) < 2) return "err usage: move DX DY [step]";
-#if USE_ABS_MOUSE
-    mouse.move(constrain(a, -AbsMouse::MAX_MOVE, AbsMouse::MAX_MOVE),
-               constrain(b, -AbsMouse::MAX_MOVE, AbsMouse::MAX_MOVE));
+      mouse.move((int)a, (int)b);
 #else
-    movePaced(a, b, c > 0 ? c : STEP);
+      movePaced(a, b, command.count == 3 ? (int)c : STEP);
 #endif
-    return "ok";
-  }
-  if (command == "flick") {
-    if (sscanf(arg.c_str(), "%ld %ld %ld", &a, &b, &c) < 2) return "err usage: flick DX DY [step]";
+      return "ok";
+    case Kind::kFlick:
 #if USE_ABS_MOUSE
-    mouse.press(MOUSE_LEFT);
-    mouse.move(constrain(a, -AbsMouse::MAX_MOVE, AbsMouse::MAX_MOVE),
-               constrain(b, -AbsMouse::MAX_MOVE, AbsMouse::MAX_MOVE));
-    mouse.release(MOUSE_LEFT);
+      mouse.press(MOUSE_LEFT);
+      mouse.move((int)a, (int)b);
+      mouse.release(MOUSE_LEFT);
 #else
-    mouse.press(MOUSE_LEFT);
-    movePaced(a, b, c > 0 ? c : 40);
-    mouse.release(MOUSE_LEFT);
+      mouse.press(MOUSE_LEFT);
+      movePaced(a, b, command.count == 3 ? (int)c : 40);
+      mouse.release(MOUSE_LEFT);
 #endif
-    return "ok";
+      return "ok";
+    case Kind::kPress:
+      mouse.press(MOUSE_LEFT);
+      holdUntil = 0;
+      return "ok";
+    case Kind::kPressFor:
+      mouse.press(MOUSE_LEFT);
+      holdUntil = millis() + a;
+      if (!holdUntil) holdUntil = 1;
+      return "ok";
+    case Kind::kRelease:
+      mouse.release(MOUSE_LEFT);
+      holdUntil = 0;
+      return "ok";
+    case Kind::kClick:
+      mouse.press(MOUSE_LEFT);
+      delay(40);
+      mouse.release(MOUSE_LEFT);
+      return "ok";
+    case Kind::kScroll:
+      mouse.move(0, 0, (int8_t)a, (int8_t)b);
+      return "ok";
+    case Kind::kType:
+      return typeText(String(command.text.c_str()));
+    case Kind::kKey:
+      return pressCombo(String(command.text.c_str())) ? "ok" : "err unknown key";
+    case Kind::kHomescreen:
+      consumer.press(AC_HOME);
+      delay(40);
+      consumer.release();
+      return "ok";
+    case Kind::kBack:
+      consumer.press(AC_BACK);
+      delay(40);
+      consumer.release();
+      return "ok";
+    default:
+      return "err unknown command";
   }
-  if (command == "press") {
-    mouse.press(MOUSE_LEFT);
-    holdUntil = 0;
-    return "ok";
-  }
-  if (command == "press_for") {
-    if (a < 1 || a > 60000) return "err usage: press_for MS (1-60000)";
-    mouse.press(MOUSE_LEFT);
-    holdUntil = millis() + a;
-    if (!holdUntil) holdUntil = 1;
-    return "ok";
-  }
-  if (command == "release") {
-    mouse.release(MOUSE_LEFT);
-    holdUntil = 0;
-    return "ok";
-  }
-  if (command == "click") {
-    mouse.press(MOUSE_LEFT);
-    delay(40);
-    mouse.release(MOUSE_LEFT);
-    return "ok";
-  }
-  if (command == "scroll") {
-    if (sscanf(arg.c_str(), "%ld %ld", &a, &b) < 2) return "err usage: scroll V H";
-    mouse.move(0, 0, constrain(a, -127, 127), constrain(b, -127, 127));
-    return "ok";
-  }
-  if (command == "type") return typeText(arg);
-  if (command == "key") return pressCombo(arg) ? "ok" : "err unknown key";
-  if (command == "homescreen") {
-    consumer.press(AC_HOME);
-    delay(40);
-    consumer.release();
-    return "ok";
-  }
-  if (command == "back") {
-    consumer.press(AC_BACK);
-    delay(40);
-    consumer.release();
-    return "ok";
-  }
-  return "err unknown command";
 }
 
 void disconnectClient() {
   if (client) client.stop();
   authenticated = false;
-  inputLine = "";
+  inputBuffer.reset();
   releaseAll();
 }
 
-void processLine(String line) {
-  line.trim();
-  if (!line.length()) return;
+void processLine(const std::string &line, bool overflow) {
+  if (line.empty() && !overflow) return;
   if (!authenticated) {
     String expected = String("hello ") + HID_TOKEN;
-    if (line == expected) {
+    if (line == expected.c_str()) {
       authenticated = true;
       client.println("ok hello");
     } else {
@@ -330,20 +310,37 @@ void processLine(String line) {
     }
     return;
   }
-  int space = line.indexOf(' ');
-  String id = space < 0 ? line : line.substring(0, space);
-  String rest = space < 0 ? "" : line.substring(space + 1);
-  rest.trim();
-  if (!id.length() || (id.toInt() == 0 && id != "0")) {
+  if (overflow) {
+    std::string id;
+    std::string rest;
+    if (aifei::splitRequest(line, &id, &rest)) {
+      client.println(String(id.c_str()) + " err line too long");
+    } else {
+      client.println("err line too long");
+    }
+    return;
+  }
+  std::string id;
+  std::string rest;
+  if (!aifei::splitRequest(line, &id, &rest)) {
     client.println("err missing request id");
     return;
   }
+  const aifei::Parsed parsed = aifei::parseCommand(rest);
+  const String request_id(id.c_str());
   uint32_t started = millis();
-  String reply = runCommand(rest);
-  if (!rest.startsWith("result")) keepReply(id, reply);
-  client.println(id + " " + reply);
+  String reply = parsed.ok ? runCommand(parsed.command)
+                           : "err " + String(parsed.error.c_str());
+  if (rest.rfind("result", 0) != 0) keepReply(request_id, reply);
+  client.println(request_id + " " + reply);
   if (millis() - started > 1000) client.println("warn slow " + String(millis() - started));
 }
+
+#if USE_ABS_MOUSE
+static_assert(aifei::kAxisMax == AbsMouse::FULL, "protocol axis range must match AbsMouse::FULL");
+static_assert(aifei::kRelativeMax == AbsMouse::MAX_MOVE,
+              "protocol relative range must match AbsMouse::MAX_MOVE");
+#endif
 
 void setup() {
   Serial.begin(115200);
@@ -401,7 +398,7 @@ void loop() {
     client = incoming;
     client.setNoDelay(true);
     authenticated = false;
-    inputLine = "";
+    inputBuffer.reset();
     Serial.println("client connected");
   }
 
@@ -412,13 +409,10 @@ void loop() {
   }
 
   while (client.available()) {
-    char ch = client.read();
-    if (ch == '\n') {
-      processLine(inputLine);
-      inputLine = "";
-    } else if (ch != '\r' && inputLine.length() < 512) {
-      inputLine += ch;
-    }
+    const aifei::LineAccumulator::Status status = inputBuffer.feed(client.read());
+    if (status == aifei::LineAccumulator::Status::kPending) continue;
+    processLine(inputBuffer.line(), status == aifei::LineAccumulator::Status::kOverflow);
+    inputBuffer.reset();
   }
 
   if (millis() - lastStatus >= 1000) {

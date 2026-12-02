@@ -8,11 +8,11 @@ project_configured
 
 ## verification_notes
 
-验证范围：Android 模块（`:app` 与 `:testapp`）的 Debug 构建与 lint；`scripts/` 下 Python 脚本的可编译性；模板自带的 contract 测试；解锁状态下魅族 20 的 `tests/e2e/test_testapp.py` 真机能力回归。黑盒验证需要真机与 ADB 授权，不作为普通日常门禁；未接真机时用 `test_cmd` 的静态与构建检查作为验收。
+固件协议改动另需本地 `secrets.h` 并用 `./src/firmware/build.sh` 编译两种鼠标模式（需 `arduino-cli`），该步不进日常 `test_cmd`。验证范围：Android 模块（`:app` 与 `:testapp`）的 Debug 构建与 lint；`scripts/` 下 Python 脚本的可编译性；HID 固件协议头的 host 端 native 测试（`g++`）；模板自带的 contract 测试；解锁状态下魅族 20 的 `tests/e2e/test_testapp.py` 真机能力回归。黑盒验证需要真机与 ADB 授权，不作为普通日常门禁；未接真机时用 `test_cmd` 的静态与构建检查作为验收。
 
 ## doctor_cmd
 
-环境前置检查：JDK 17、Android SDK、Python 3.14.7 与 pytest 可用。
+环境前置检查：JDK 17、Android SDK、Python 3.14.7、pytest 与 `g++` 可用。
 
 ```bash
 test -n "$JAVA_HOME" && test -x "$JAVA_HOME/bin/javac"
@@ -20,6 +20,7 @@ test -n "$ANDROID_HOME" && test -d "$ANDROID_HOME/platforms"
 python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 14, 7) else "需要 Python 3.14.7+")'
 pytest .repo_template/tests --collect-only -q -m contract
 command -v md_kx
+command -v g++
 ```
 
 ## test_cmd
