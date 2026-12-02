@@ -79,11 +79,16 @@ BLE_CASES = (
     [(mode, case) for mode in (0, 1) for case in SESSION_CASES + USB_CASES]
     + [("ble", case) for case in SESSION_CASES + BLE_CASES]
     + [
-        ("dual", "dual_mouse_only_no_keyboard_descriptor"),
+        # Superseded by t040: dual_mouse_only_no_keyboard_descriptor and
+        # dual_ble_arms_after_subscription asserted the pre-t040 2/3-report BLE map
+        # without BLE Touch Screen (Report ID 4) and TouchMax (Report ID 5).
+        # Replaced here by dual_touch_and_mouse_without_keyboard and
+        # dual_kbd_ble_arms_before_touch_subscription covering all prior + t040 contracts.
+        ("dual", "dual_touch_and_mouse_without_keyboard"),
         ("dual", "dual_mouse_only_rejects_keyboard_when_hid_unavailable"),
         ("dual", "dual_gatt_disconnect_releases_usb_hid"),
         ("dual", "dual_gatt_hold_disconnect_releases_usb_hid"),
-        ("dual_kbd", "dual_ble_arms_after_subscription"),
+        ("dual_kbd", "dual_kbd_ble_arms_before_touch_subscription"),
         ("dual_kbd", "dual_gatt_disconnect_releases_usb_hid"),
         ("dual_kbd", "dual_gatt_hold_disconnect_releases_usb_hid"),
     ],

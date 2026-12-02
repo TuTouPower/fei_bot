@@ -14,6 +14,10 @@
 #define ENABLE_KEYBOARD (!DUAL_MODE)
 #endif
 
+#ifndef ENABLE_BLE_TOUCH
+#define ENABLE_BLE_TOUCH DUAL_MODE
+#endif
+
 #if ENABLE_KEYBOARD
 #include <USBHIDKeyboard.h>
 #include <keyboardLayout/KeyboardLayout.h>
@@ -21,7 +25,15 @@
 
 class BleHid {
 public:
-  enum Report : uint8_t { Keyboard = 1, Mouse, Consumer };
+  enum Report : uint8_t { Keyboard = 1, Mouse, Consumer, Touch, TouchMax };
+
+  struct __attribute__((packed)) TouchReport {
+    uint8_t flags;         // bit0 = Tip Switch
+    uint8_t contactId;     // slot/contact identifier (0 for single touch)
+    uint16_t x;            // 0..32767 absolute X
+    uint16_t y;            // 0..32767 absolute Y
+    uint8_t contactCount;  // 1 when reporting slot 0 state
+  };
 
   bool begin(const std::function<void(BLEServer)> &configureServer = {}) {
     if (!preferences_.begin("ble_hid", false) || !BLE.begin("AI Fei Bluetooth HID")) return false;
@@ -70,8 +82,103 @@ public:
 #if ENABLE_KEYBOARD
       TUD_HID_REPORT_DESC_KEYBOARD(HID_REPORT_ID(Keyboard)),
 #endif
+#if ENABLE_BLE_TOUCH
+      // Relative pointer (5-byte hid_mouse_report_t: buttons, x, y, wheel, pan).
+      // Wrapped in Consumer Control Application Collection with Mouse Physical
+      // Collection so Linux hid-multitouch does not suppress the relative fallback
+      // device while hid-input still registers BTN_MOUSE + REL_X/Y/WHEEL/HWHEEL.
+      0x05, 0x0C,        // Usage Page (Consumer)
+      0x09, 0x01,        // Usage (Consumer Control)
+      0xA1, 0x01,        // Collection (Application)
+      0x85, Mouse,       //   Report ID (Mouse)
+      0x05, 0x01,        //   Usage Page (Generic Desktop)
+      0x09, 0x02,        //   Usage (Mouse)
+      0xA1, 0x00,        //   Collection (Physical)
+      0x05, 0x09,        //     Usage Page (Button)
+      0x19, 0x01,        //     Usage Minimum (Button 1)
+      0x29, 0x05,        //     Usage Maximum (Button 5)
+      0x15, 0x00,        //     Logical Minimum (0)
+      0x25, 0x01,        //     Logical Maximum (1)
+      0x95, 0x05,        //     Report Count (5)
+      0x75, 0x01,        //     Report Size (1)
+      0x81, 0x02,        //     Input (Data, Var, Abs)
+      0x95, 0x01,        //     Report Count (1)
+      0x75, 0x03,        //     Report Size (3)
+      0x81, 0x03,        //     Input (Const, Var, Abs)
+      0x05, 0x01,        //     Usage Page (Generic Desktop)
+      0x09, 0x30,        //     Usage (X)
+      0x09, 0x31,        //     Usage (Y)
+      0x09, 0x38,        //     Usage (Wheel)
+      0x15, 0x81,        //     Logical Minimum (-127)
+      0x25, 0x7F,        //     Logical Maximum (127)
+      0x75, 0x08,        //     Report Size (8)
+      0x95, 0x03,        //     Report Count (3)
+      0x81, 0x06,        //     Input (Data, Var, Rel)
+      0x05, 0x0C,        //     Usage Page (Consumer)
+      0x0A, 0x38, 0x02,  //     Usage (AC Pan)
+      0x15, 0x81,        //     Logical Minimum (-127)
+      0x25, 0x7F,        //     Logical Maximum (127)
+      0x75, 0x08,        //     Report Size (8)
+      0x95, 0x01,        //     Report Count (1)
+      0x81, 0x06,        //     Input (Data, Var, Rel)
+      0xC0,              //   End Collection (Physical)
+      0xC0,              // End Collection (Application)
+      TUD_HID_REPORT_DESC_CONSUMER(HID_REPORT_ID(Consumer)),
+      // Multi-touch Digitizer Touch Screen (0..32767 absolute X/Y).
+      // Contact Count Maximum = 2 ensures Linux exposes ABS_MT_SLOT 0..1 so
+      // Android MultiTouchMotionAccumulator uses MT Protocol B and retains
+      // unchanged axes across horizontal/vertical swipes (see docs/findings/d003).
+      0x05, 0x0D,        // Usage Page (Digitizers)
+      0x09, 0x04,        // Usage (Touch Screen)
+      0xA1, 0x01,        // Collection (Application)
+      0x85, Touch,       //   Report ID (Touch)
+      0x09, 0x22,        //   Usage (Finger)
+      0xA1, 0x02,        //   Collection (Logical)
+      0x09, 0x42,        //     Usage (Tip Switch)
+      0x15, 0x00,        //     Logical Minimum (0)
+      0x25, 0x01,        //     Logical Maximum (1)
+      0x75, 0x01,        //     Report Size (1)
+      0x95, 0x01,        //     Report Count (1)
+      0x81, 0x02,        //     Input (Data, Var, Abs)
+      0x75, 0x07,        //     Report Size (7)
+      0x95, 0x01,        //     Report Count (1)
+      0x81, 0x03,        //     Input (Const, Var, Abs)
+      0x09, 0x51,        //     Usage (Contact Identifier)
+      0x15, 0x00,        //     Logical Minimum (0)
+      0x26, 0xFF, 0x00,  //     Logical Maximum (255)
+      0x75, 0x08,        //     Report Size (8)
+      0x95, 0x01,        //     Report Count (1)
+      0x81, 0x02,        //     Input (Data, Var, Abs)
+      0x05, 0x01,        //     Usage Page (Generic Desktop)
+      0x09, 0x30,        //     Usage (X)
+      0x09, 0x31,        //     Usage (Y)
+      0x15, 0x00,        //     Logical Minimum (0)
+      0x26, 0xFF, 0x7F,  //     Logical Maximum (32767)
+      0x35, 0x00,        //     Physical Minimum (0)
+      0x46, 0xFF, 0x7F,  //     Physical Maximum (32767)
+      0x75, 0x10,        //     Report Size (16)
+      0x95, 0x02,        //     Report Count (2)
+      0x81, 0x02,        //     Input (Data, Var, Abs)
+      0xC0,              //   End Collection (Logical)
+      0x05, 0x0D,        //   Usage Page (Digitizers)
+      0x09, 0x54,        //   Usage (Contact Count)
+      0x15, 0x00,        //   Logical Minimum (0)
+      0x25, 0x02,        //   Logical Maximum (2)
+      0x75, 0x08,        //   Report Size (8)
+      0x95, 0x01,        //   Report Count (1)
+      0x81, 0x02,        //   Input (Data, Var, Abs)
+      0x85, TouchMax,    //   Report ID (TouchMax)
+      0x09, 0x55,        //   Usage (Contact Count Maximum)
+      0x15, 0x01,        //   Logical Minimum (1)
+      0x25, 0x02,        //   Logical Maximum (2)
+      0x75, 0x08,        //   Report Size (8)
+      0x95, 0x01,        //   Report Count (1)
+      0xB1, 0x02,        //   Feature (Data, Var, Abs)
+      0xC0,              // End Collection (Application)
+#else
       TUD_HID_REPORT_DESC_MOUSE(HID_REPORT_ID(Mouse)),
       TUD_HID_REPORT_DESC_CONSUMER(HID_REPORT_ID(Consumer)),
+#endif
     };
     BLEHIDDevice hid(server_);
     hid.manufacturer("AI Fei");
@@ -86,11 +193,20 @@ public:
 #endif
     reports_[Mouse] = hid.inputReport(Mouse);
     reports_[Consumer] = hid.inputReport(Consumer);
+#if ENABLE_BLE_TOUCH
+    reports_[Touch] = hid.inputReport(Touch);
+    auto touchMax = hid.featureReport(TouchMax);
+    uint8_t maxContacts = 2;
+    touchMax.setValue(&maxContacts, sizeof(maxContacts));
+#endif
 #if ENABLE_KEYBOARD
     initReport(Keyboard, sizeof(hid_keyboard_report_t));
 #endif
     initReport(Mouse, sizeof(hid_mouse_report_t));
     initReport(Consumer, sizeof(uint16_t));
+#if ENABLE_BLE_TOUCH
+    initReport(Touch, sizeof(TouchReport));
+#endif
     // 额外服务必须在 server.start() 之前注册，才能出现在 GATT 表中。
     if (configureServer) configureServer(server_);
     server_.start();
@@ -141,6 +257,13 @@ public:
 
   bool canRelease() const { return linkReady(peer_.load()); }
 
+#if ENABLE_BLE_TOUCH
+  bool touchSubscribed() const {
+    const uint32_t handle = peer_.load();
+    return encryptedOwner(handle) && reports_[Touch].isSubscribed(handle);
+  }
+#endif
+
   bool release() {
     armedEpoch_ = 0;
     const uint32_t epoch = epoch_.load();
@@ -154,7 +277,16 @@ public:
     const bool keyboardReleased = true;
 #endif
     const bool consumerReleased = neutralize(Consumer, handle, neutral, sizeof(uint16_t));
-    if (!mouseReleased || !keyboardReleased || !consumerReleased || epoch != epoch_.load()) {
+#if ENABLE_BLE_TOUCH
+    const TouchReport neutralTouch{0, 0, 0, 0, 1};
+    const bool touchReleased = !reports_[Touch].isSubscribed(handle) ||
+        neutralize(Touch, handle, reinterpret_cast<const uint8_t *>(&neutralTouch),
+                   sizeof(TouchReport));
+#else
+    const bool touchReleased = true;
+#endif
+    if (!mouseReleased || !keyboardReleased || !consumerReleased || !touchReleased ||
+        epoch != epoch_.load()) {
       return false;
     }
     armedEpoch_ = epoch;
@@ -177,12 +309,13 @@ private:
   static constexpr size_t kMaxReportBytes = sizeof(hid_keyboard_report_t);
 #else
   static constexpr size_t kMaxReportBytes =
-      sizeof(hid_mouse_report_t) > sizeof(uint16_t) ? sizeof(hid_mouse_report_t) : sizeof(uint16_t);
+      sizeof(hid_mouse_report_t) > sizeof(TouchReport) ? sizeof(hid_mouse_report_t)
+                                                       : sizeof(TouchReport);
 #endif
   Preferences preferences_;
   String owner_;
   BLEServer server_;
-  BLECharacteristic reports_[Consumer + 1];
+  BLECharacteristic reports_[Touch + 1];
   std::atomic<uint32_t> peer_{NO_PEER};
   std::atomic<uint32_t> authorized_{NO_PEER};
   std::atomic<uint32_t> handshakeStarted_{0};
@@ -193,9 +326,12 @@ private:
   void initReport(Report report, size_t size) {
     uint8_t zeros[kMaxReportBytes] = {};
     reports_[report].setValue(zeros, size);
-    reports_[report].onSubscribe([this](BLECharacteristic &, const BLEConnInfo &peer, uint16_t flags) {
-      if (!(flags & 1) && peer.getHandle() == peer_.load()) ++epoch_;
-    });
+    reports_[report].onSubscribe(
+        [this, report](BLECharacteristic &, const BLEConnInfo &peer, uint16_t flags) {
+          // A newly subscribed touch endpoint must receive a neutral report
+          // before it can receive a gesture.
+          if (peer.getHandle() == peer_.load() && (report == Touch || !(flags & 1))) ++epoch_;
+        });
   }
 
   bool matchesOwner(const BLEConnInfo &peer) const {
@@ -237,6 +373,41 @@ private:
   BleHid &hid_;
   uint8_t buttons_ = 0;
 };
+
+#if ENABLE_BLE_TOUCH
+class BleTouch {
+public:
+  static constexpr uint16_t FULL = 32767;
+  explicit BleTouch(BleHid &hid) : hid_(hid) {}
+
+  void moveTo(long x, long y) {
+    x_ = static_cast<uint16_t>(constrain(x, 0, FULL));
+    y_ = static_cast<uint16_t>(constrain(y, 0, FULL));
+    if (pressed_) send(0x01);
+  }
+  void press() {
+    pressed_ = true;
+    send(0x01);
+  }
+  void release() {
+    if (!pressed_) return;
+    pressed_ = false;
+    send(0x00);
+  }
+  void clear() { pressed_ = false; }
+  bool pressed() const { return pressed_; }
+
+private:
+  void send(uint8_t flags) {
+    const BleHid::TouchReport report{flags, 0, x_, y_, 1};
+    hid_.send(BleHid::Touch, &report, sizeof(report));
+  }
+  BleHid &hid_;
+  uint16_t x_ = 0;
+  uint16_t y_ = 0;
+  bool pressed_ = false;
+};
+#endif
 
 #if ENABLE_KEYBOARD
 class BleKeyboard {

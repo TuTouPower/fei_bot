@@ -22,6 +22,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 object BleControlGatt {
     const val DEVICE_NAME_PREFIX = "AI Fei"
@@ -103,7 +104,12 @@ class BleGattTransport(
     @Volatile private var writeCharacteristic: BluetoothGattCharacteristic? = null
     @Volatile private var mtu = BleControlGatt.DEFAULT_MTU
     @Volatile private var writeStatus = BluetoothGatt.GATT_FAILURE
-    private val replies = LinkedBlockingQueue<String>()
+    private val commandLock = Any()
+    private val emergencyLock = Any()
+    private val attWriteLock = Any()
+    private val commandEpoch = AtomicInteger()
+    @Volatile private var commandReply: ReplySlot? = null
+    @Volatile private var emergencyReply: ReplySlot? = null
     private val connected = AtomicBoolean(false)
     private val serviceDiscoveryStarted = AtomicBoolean(false)
     @Volatile private var writeAck = CountDownLatch(1)
@@ -111,9 +117,27 @@ class BleGattTransport(
 
     var onDisconnected: (() -> Unit)? = null
 
+    private class ReplySlot(request: String) {
+        val requestId = request.substringBefore(' ').toIntOrNull()
+        val lines = LinkedBlockingQueue<String>(1)
+    }
+
     private fun offerReply(line: String) {
         if (line.startsWith("status ") || line.startsWith("warn ")) return
-        replies.offer(line)
+        val id = line.substringBefore(' ').toIntOrNull()
+        val urgent = emergencyReply
+        val normal = commandReply
+        when {
+            urgent != null && id != null && urgent.requestId == id -> urgent.lines.offer(line)
+            normal != null && (id == null || normal.requestId == id) -> normal.lines.offer(line)
+            urgent != null && id == null -> urgent.lines.offer(line)
+        }
+    }
+
+    private fun interruptWaiters() {
+        commandEpoch.incrementAndGet()
+        commandReply?.lines?.offer("")
+        emergencyReply?.lines?.offer("")
     }
 
     private val callback = object : BluetoothGattCallback() {
@@ -123,7 +147,7 @@ class BleGattTransport(
                 if (!gatt.requestMtu(BleControlGatt.REQUESTED_MTU)) ready.countDown()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 val wasConnected = connected.getAndSet(false)
-                replies.clear()
+                interruptWaiters()
                 writeStatus = BluetoothGatt.GATT_FAILURE
                 writeAck.countDown()
                 ready.countDown()
@@ -223,43 +247,86 @@ class BleGattTransport(
         return false
     }
 
-    @Synchronized
-    override fun write(line: String): String {
+    override fun write(line: String): String = writeCurrent(line) { true }
+
+    override fun writeCurrent(line: String, isCurrent: () -> Boolean): String {
+        val epoch = commandEpoch.get()
+        return synchronized(commandLock) {
+            if (emergencyReply != null) throw HidLinkException("急停进行中，拒绝指令")
+            val slot = ReplySlot(line)
+            commandReply = slot
+            try {
+                exchange(line, slot, epoch, isCurrent)
+            } finally {
+                commandReply = null
+            }
+        }
+    }
+
+    override fun writeEmergency(line: String): String = synchronized(emergencyLock) {
+        val slot = ReplySlot(line)
+        emergencyReply = slot
+        val epoch = commandEpoch.incrementAndGet()
+        try {
+            exchange(line, slot, epoch) { true }
+        } finally {
+            emergencyReply = null
+        }
+    }
+
+    private fun exchange(
+        line: String,
+        slot: ReplySlot,
+        epoch: Int,
+        isCurrent: () -> Boolean,
+    ): String {
         val connection = gatt ?: throw HidLinkException("GATT 链路未连接")
         val characteristic = writeCharacteristic
             ?: throw HidLinkException("GATT 写入特征不可用")
         val value = line.toByteArray(StandardCharsets.UTF_8)
         val maxBytes = minOf(mtu - BleControlGatt.ATT_HEADER_BYTES, HidProtocol.MAX_REQUEST_BYTES)
         if (value.size > maxBytes) throw HidLinkException("GATT 帧超过链路可用的 $maxBytes 字节")
-        repeat(BleControlGatt.MAX_WRITE_RETRIES + 1) { attempt ->
-            if (!connected.get() || connection !== gatt) throw HidLinkException("GATT 链路已断开")
-            writeStatus = BluetoothGatt.GATT_FAILURE
-            writeAck = CountDownLatch(1)
-            val writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-            val started = if (Build.VERSION.SDK_INT >= 33) {
-                connection.writeCharacteristic(characteristic, value, writeType) == BluetoothStatusCodes.SUCCESS
-            } else {
-                characteristic.writeType = writeType
-                characteristic.setValue(value)
-                connection.writeCharacteristic(characteristic)
-            }
-            if (!started) throw HidLinkException("GATT 写入未启动")
-            if (!writeAck.await(BleControlGatt.REPLY_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                throw HidLinkException("GATT 写入超时")
-            }
-            if (writeStatus != BluetoothGatt.GATT_SUCCESS) {
-                throw HidLinkException("GATT 写入失败（状态 $writeStatus）")
-            }
-            val reply = replies.poll(BleControlGatt.REPLY_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        repeat(BleControlGatt.MAX_WRITE_RETRIES + 1) {
+            writeFrame(connection, characteristic, value, epoch, isCurrent)
+            val reply = slot.lines.poll(BleControlGatt.REPLY_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             if (reply != null) {
-                replies.clear()
+                if (reply.isEmpty()) throw HidLinkException("GATT 链路已断开")
                 return reply
-            }
-            if (attempt == BleControlGatt.MAX_WRITE_RETRIES) {
-                throw HidLinkException("GATT 回复超时")
             }
         }
         throw HidLinkException("GATT 回复超时")
+    }
+
+    private fun writeFrame(
+        connection: BluetoothGatt,
+        characteristic: BluetoothGattCharacteristic,
+        value: ByteArray,
+        epoch: Int,
+        isCurrent: () -> Boolean,
+    ) = synchronized(attWriteLock) {
+        // Android allows one ATT operation at a time. Release this lock after
+        // the ATT acknowledgement so emergency reset can precede a gesture reply.
+        if (epoch != commandEpoch.get() || !isCurrent()) {
+            throw HidLinkException("指令已由急停或断连取消")
+        }
+        if (!connected.get() || connection !== gatt) throw HidLinkException("GATT 链路已断开")
+        writeStatus = BluetoothGatt.GATT_FAILURE
+        writeAck = CountDownLatch(1)
+        val writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        val started = if (Build.VERSION.SDK_INT >= 33) {
+            connection.writeCharacteristic(characteristic, value, writeType) == BluetoothStatusCodes.SUCCESS
+        } else {
+            characteristic.writeType = writeType
+            characteristic.setValue(value)
+            connection.writeCharacteristic(characteristic)
+        }
+        if (!started) throw HidLinkException("GATT 写入未启动")
+        if (!writeAck.await(BleControlGatt.REPLY_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+            throw HidLinkException("GATT 写入超时")
+        }
+        if (writeStatus != BluetoothGatt.GATT_SUCCESS) {
+            throw HidLinkException("GATT 写入失败（状态 $writeStatus）")
+        }
     }
 
     override fun state(): LinkState =
@@ -274,7 +341,7 @@ class BleGattTransport(
         ready.countDown()
         writeStatus = BluetoothGatt.GATT_FAILURE
         writeAck.countDown()
-        replies.clear()
+        interruptWaiters()
         current?.close()
     }
 }

@@ -1,0 +1,17 @@
+{
+  "tid": "t040",
+  "attempt": 1,
+  "execution_id": "17f7a22edfd84d218774398f6ba9f192",
+  "status": "done",
+  "branch": "t040_ble_abs_touch_hid_fallback",
+  "base_sha": "0d6cf2e0e398dde664dba36a4b6164f3432470a7",
+  "spec_source_sha": "0d6cf2e0e398dde664dba36a4b6164f3432470a7",
+  "tests": "Python 446 项通过，Android 单测、构建、lint 和 release 清单通过，模板契约 393 项通过、1 项跳过，ESP32-S3 合一固件离线构建及模型打包通过。",
+  "blackbox": "魅族 20 确定性回归 11/11 通过。纯蓝牙原生触控、画板、表单、网页、双模式切换与 5 秒长按急停实测通过。有线热插拔由宿主机固件用例验证，实体 OTG 补验见 p033。",
+  "review": "第三轮代码及测试均 PASS，范围指纹 87987b69e486c8bc，AC 复核完整。",
+  "review_scope": "87987b69e486c8bc",
+  "pending": [],
+  "findings": [
+    "d003"
+  ]
+}

@@ -81,6 +81,38 @@
             android:inputType="number" />
 
         <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="蓝牙无线指针模式"
+            android:textColor="@color/text_secondary" />
+
+        <RadioGroup
+            android:id="@+id/rgBlePointerPolicy"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <RadioButton
+                android:id="@+id/rbBlePointerAuto"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="自动优先绝对触控（不支持自动降级相对鼠标）" />
+
+            <RadioButton
+                android:id="@+id/rbBlePointerAbs"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="强制蓝牙绝对触控" />
+
+            <RadioButton
+                android:id="@+id/rbBlePointerRel"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="强制蓝牙相对鼠标" />
+        </RadioGroup>
+
+        <TextView
             android:id="@+id/tvConfigStatus"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

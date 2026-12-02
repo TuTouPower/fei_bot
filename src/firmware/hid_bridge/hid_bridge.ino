@@ -82,6 +82,8 @@ static_assert(!USE_BLE_HID || !USE_ABS_MOUSE, "BLE HID supports a relative mouse
 static BleHid bleHid;
 static BleGattControl gatt;
 static uint32_t controlLink = 0;
+static bool bleAbsEnabled = ENABLE_BLE_TOUCH != 0;
+static aifei::ActivePath lastActivePath = aifei::ActivePath::kUsbAbs;
 #if ENABLE_VOICE
 static VoiceService voice(bleHid);
 static bool voiceReady = false;
@@ -121,6 +123,7 @@ static const int STEP = 10;
 static const int STEP_MS = 8;
 static const uint32_t REL_MOVE_BUDGET_MS = 1500;
 static const long SWIPE_REPORT_FLOOR_MS = 2;
+static const long BLE_SWIPE_REPORT_FLOOR_MS = 12;
 static const int HOME_REPORTS = 25;
 static const uint32_t WATCHDOG_MS = 8000;
 static const uint32_t TYPE_BUDGET_MS = 4000;
@@ -185,7 +188,12 @@ bool usbReady() {
 
 aifei::ActivePath activePath() {
 #if DUAL_MODE
-  return aifei::choosePath(usbReady(), bleHid.ready());
+#if ENABLE_BLE_TOUCH
+  const bool touchAvailable = bleAbsEnabled && bleHid.touchSubscribed();
+#else
+  const bool touchAvailable = false;
+#endif
+  return aifei::choosePath(usbReady(), bleHid.ready(), touchAvailable);
 #else
   return USB_ABS_ENABLED ? aifei::ActivePath::kUsbAbs : aifei::ActivePath::kBleRel;
 #endif
@@ -193,7 +201,8 @@ aifei::ActivePath activePath() {
 
 bool hidReady() {
 #if DUAL_MODE
-  return !releasePending && (usbReady() || bleHid.ready());
+  return lastActivePath == aifei::ActivePath::kUsbAbs
+      ? usbReady() : !releasePending && bleHid.ready();
 #elif BLE_REL_ENABLED
   return !releasePending && bleHid.ready();
 #else
@@ -216,6 +225,10 @@ bool controlConnected() {
 #endif
 }
 
+#if DUAL_MODE
+bool handleControlDuringGesture();
+#endif
+
 enum MoveResult { MOVE_OK, MOVE_ABORTED, MOVE_OVER_BUDGET };
 
 long moveReports(long dx, long dy, int step) {
@@ -232,6 +245,9 @@ MoveResult movePaced(long dx, long dy, int step = STEP) {
   const uint32_t started = millis();
   while (dx || dy) {
     if (!controlConnected()) return MOVE_ABORTED;
+#if DUAL_MODE
+    if (activePath() != lastActivePath || handleControlDuringGesture()) return MOVE_ABORTED;
+#endif
 #if BLE_REL_ENABLED
     if (!hidReady()) return MOVE_ABORTED;
 #endif
@@ -272,6 +288,48 @@ void releaseAll() {
 #endif
   holdUntil = 0;
 }
+
+#if DUAL_MODE
+void refreshActivePath() {
+  const aifei::ActivePath path = activePath();
+  if (path == lastActivePath) return;
+  releaseAll();
+  lastActivePath = path;
+  mouse.setPath(path);
+#if ENABLE_KEYBOARD
+  keyboard.setPath(path);
+#endif
+  consumer.setPath(path);
+}
+
+bool handleControlDuringGesture() {
+  if (!gattCommandLink || !gatt.interruptQueued(gattCommandLink)) return false;
+  bool interrupted = false;
+  std::string frame;
+  uint16_t handle = 0;
+  uint32_t link = 0;
+  // At most one queue's worth per poll so a writer cannot starve HID timing.
+  for (std::size_t i = 0; i < BleGattControl::kQueueCapacity && gatt.takeFrame(&frame, &handle, &link); ++i) {
+    if (link != gattCommandLink || !controlConnected()) continue;
+    const aifei::GattFrameResult out = gatt.session().feed(frame, millis());
+    const bool isCommand = out.kind == aifei::GattFrameResult::Kind::kCommand;
+    const bool reset = isCommand && out.command.kind == aifei::Kind::kReset;
+    if ((out.releaseRequired || reset) && !interrupted) {
+      releaseAll();
+      interrupted = true;
+    }
+    if (isCommand) {
+      const String id(out.request_id.c_str());
+      const String reply = reset ? "ok" : "err gesture busy";
+      keepReply(id, reply);
+      gatt.notifyReply((id + " " + reply).c_str(), handle);
+    } else {
+      gatt.notifyReply(out.reply, handle);
+    }
+  }
+  return interrupted;
+}
+#endif
 
 #if ENABLE_KEYBOARD
 uint8_t keyCode(const String &k) {
@@ -359,9 +417,12 @@ String statusJson() {
 #endif
   json += ",\"heap\":" + String(ESP.getFreeHeap());
 #if DUAL_MODE
-  json += ",\"mode\":\"" + String(aifei::pathName(activePath())) + "\"";
-  json += ",\"usb\":\"" + String(usbReady() ? "ok" : "asleep") + "\"";
+  json += ",\"mode\":\"" + String(aifei::pathName(lastActivePath)) + "\"";
+  json += ",\"usb\":\"" + String(lastActivePath == aifei::ActivePath::kUsbAbs ? "ok" : "asleep") + "\"";
   json += ",\"ble\":\"" + String(bleHid.ready() ? "ok" : "unavailable") + "\"";
+  json += ",\"ble_abs\":";
+  json += ENABLE_BLE_TOUCH ? "true" : "false";
+  json += ",\"path_guard\":true";
 #else
   json += ",\"mode\":\"" + String(USE_ABS_MOUSE ? "abs" : "rel") + "\"";
 #if BLE_REL_ENABLED
@@ -379,33 +440,61 @@ String statusJson() {
 #if USB_ABS_ENABLED
 bool waitWhileControlling(uint32_t duration) {
 #if DUAL_MODE
-  if (gattCommandLink) {
-    const uint32_t start = millis();
-    for (uint32_t elapsed = 0; elapsed < duration; elapsed = millis() - start) {
-      if (!controlConnected()) return false;
-      delay(std::min<uint32_t>(10, duration - elapsed));
-    }
-    return controlConnected();
+  const uint32_t start = millis();
+  for (;;) {
+    if (!controlConnected() || activePath() != lastActivePath || !hidReady() ||
+        handleControlDuringGesture()) return false;
+    const uint32_t elapsed = millis() - start;
+    if (elapsed >= duration) return true;
+    delay(std::min<uint32_t>(10, duration - elapsed));
   }
-#endif
+#else
   delay(duration);
   return true;
+#endif
+}
+
+String gestureError() {
+  return controlConnected() ? "err gesture interrupted" : "err disconnected";
+}
+
+void pressAtPosition() {
+#if DUAL_MODE
+  mouse.pressAtPosition();
+#else
+  mouse.press(MOUSE_LEFT);
+#endif
+}
+
+void releaseAtPosition() {
+#if DUAL_MODE
+  mouse.releaseAtPosition();
+#else
+  mouse.release(MOUSE_LEFT);
+#endif
 }
 #endif
 
 String runInputCommand(const aifei::Command &command) {
   using aifei::Kind;
 #if DUAL_MODE
-  if (!aifei::commandAllowed(activePath(), command.kind)) return aifei::absolutePathError();
+  if (!aifei::commandAllowed(lastActivePath, command.kind)) return aifei::absolutePathError();
 #endif
   const long a = command.values[0];
   const long b = command.values[1];
   const long c = command.values[2];
+#if USB_ABS_ENABLED
+#if DUAL_MODE
+  const bool bleAbs = lastActivePath == aifei::ActivePath::kBleAbs;
+#else
+  constexpr bool bleAbs = false;
+#endif
+#endif
 
   switch (command.kind) {
     case Kind::kHome:
 #if DUAL_MODE
-      if (activePath() == aifei::ActivePath::kUsbAbs) {
+      if (lastActivePath == aifei::ActivePath::kUsbAbs) {
         mouse.moveTo(0, 0);
       } else {
         for (int i = 0; i < HOME_REPORTS; i++) {
@@ -438,50 +527,67 @@ String runInputCommand(const aifei::Command &command) {
       return "ok";
     case Kind::kTap: {
       mouse.moveTo(a, b);
-      if (!waitWhileControlling(60)) return "err disconnected";
-      mouse.press(MOUSE_LEFT);
+      if (!waitWhileControlling(bleAbs ? 0 : 60)) return gestureError();
+      pressAtPosition();
       const bool connected = waitWhileControlling(40);
-      mouse.release(MOUSE_LEFT);
-      return connected ? "ok" : "err disconnected";
+      releaseAtPosition();
+      if (!connected || !hidReady()) return gestureError();
+      return "ok";
     }
     case Kind::kHold: {
       const long ms = command.count == 3 ? c : 650;
       mouse.moveTo(a, b);
-      if (!waitWhileControlling(60)) return "err disconnected";
-      mouse.press(MOUSE_LEFT);
+      if (!waitWhileControlling(bleAbs ? 0 : 60)) return gestureError();
+      pressAtPosition();
       const bool connected = waitWhileControlling(ms);
-      mouse.release(MOUSE_LEFT);
-      return connected ? "ok" : "err disconnected";
+      releaseAtPosition();
+      if (!connected || !hidReady()) return gestureError();
+      return "ok";
     }
     case Kind::kSwipe: {
       const long x2 = c;
       const long y2 = command.values[3];
       const long duration = command.count == 5 ? command.values[4] : 350;
       mouse.moveTo(a, b);
-      if (!waitWhileControlling(60)) return "err disconnected";
+      if (!waitWhileControlling(bleAbs ? 0 : 60)) return gestureError();
       const uint32_t started = millis();
-      mouse.press(MOUSE_LEFT);
+      pressAtPosition();
       const long distance = max(labs(x2 - a), labs(y2 - b));
+      const long floorMs = bleAbs ? BLE_SWIPE_REPORT_FLOOR_MS : SWIPE_REPORT_FLOOR_MS;
       long reports = 1;
       if (distance > 0) {
         reports = min(moveReports(x2 - a, y2 - b, AbsMouse::MIN_STEP), AbsMouse::MAX_REPORTS);
-        reports = min(reports, max(1L, duration / SWIPE_REPORT_FLOOR_MS));
+        reports = min(reports, max(1L, duration / floorMs));
       }
       for (long i = 1; i <= reports; i++) {
         mouse.moveTo(a + (x2 - a) * i / reports, b + (y2 - b) * i / reports);
         const uint32_t target = started + (uint32_t)(duration * i / reports);
         const int32_t remaining = (int32_t)(target - millis());
         if (!waitWhileControlling(std::max<int32_t>(0, remaining))) {
-          mouse.release(MOUSE_LEFT);
-          return "err disconnected";
+          releaseAtPosition();
+          return gestureError();
         }
       }
-      mouse.release(MOUSE_LEFT);
-      return "ok";
+      releaseAtPosition();
+      return hidReady() ? "ok" : gestureError();
     }
 #endif
     case Kind::kMove:
-#if USB_ABS_ENABLED
+#if DUAL_MODE
+      if (lastActivePath == aifei::ActivePath::kUsbAbs) {
+        mouse.move((int)a, (int)b);
+      } else {
+        const int step =
+            constrain(command.count == 3 ? (int)c : STEP, (int)aifei::kStepMin, (int)aifei::kStepMax);
+        if (!moveWithinBudget(a, b, step)) return "err move exceeds budget";
+        const MoveResult result = movePaced(a, b, step);
+        if (result == MOVE_ABORTED) {
+          releaseAll();
+          return "err disconnected";
+        }
+        if (result == MOVE_OVER_BUDGET) return "err move exceeds budget";
+      }
+#elif USB_ABS_ENABLED
       mouse.move((int)a, (int)b);
 #else
       {
@@ -498,7 +604,25 @@ String runInputCommand(const aifei::Command &command) {
 #endif
       return "ok";
     case Kind::kFlick:
-#if USB_ABS_ENABLED
+#if DUAL_MODE
+      if (lastActivePath == aifei::ActivePath::kUsbAbs) {
+        mouse.press(MOUSE_LEFT);
+        mouse.move((int)a, (int)b);
+        mouse.release(MOUSE_LEFT);
+      } else {
+        const int step =
+            constrain(command.count == 3 ? (int)c : 40, (int)aifei::kStepMin, (int)aifei::kStepMax);
+        if (!moveWithinBudget(a, b, step)) return "err flick exceeds budget";
+        if (!controlConnected()) return "err disconnected";
+        mouse.press(MOUSE_LEFT);
+        const MoveResult result = movePaced(a, b, step);
+        if (result != MOVE_OK) {
+          releaseAll();
+          return result == MOVE_ABORTED ? "err disconnected" : "err flick exceeds budget";
+        }
+        mouse.release(MOUSE_LEFT);
+      }
+#elif USB_ABS_ENABLED
       mouse.press(MOUSE_LEFT);
       mouse.move((int)a, (int)b);
       mouse.release(MOUSE_LEFT);
@@ -538,7 +662,7 @@ String runInputCommand(const aifei::Command &command) {
       return "ok";
     case Kind::kScroll:
 #if DUAL_MODE
-      if (activePath() == aifei::ActivePath::kUsbAbs && b != 0) {
+      if (lastActivePath == aifei::ActivePath::kUsbAbs && b != 0) {
         return "err scroll horizontal unsupported in absolute mode";
       }
       mouse.move(0, 0, (int8_t)a, (int8_t)b);
@@ -583,6 +707,17 @@ String runCommonCommand(const aifei::Command &command) {
   if (command.kind == Kind::kPing) return "ok";
   if (command.kind == Kind::kResult) return recentReply(String(command.text.c_str()));
   if (command.kind == Kind::kStatus) return "ok " + statusJson();
+  if (command.kind == Kind::kBleMode) {
+#if DUAL_MODE
+    const bool enable = command.text == "abs";
+    if (enable && !ENABLE_BLE_TOUCH) return "err ble abs unsupported";
+    bleAbsEnabled = enable;
+    refreshActivePath();
+    return "ok";
+#else
+    return "err ble mode requires dual mode";
+#endif
+  }
 #if !ENABLE_KEYBOARD
   if (command.kind == Kind::kType || command.kind == Kind::kKey) return "err keyboard disabled";
 #endif
@@ -591,6 +726,9 @@ String runCommonCommand(const aifei::Command &command) {
 
 String runCommand(const aifei::Command &command) {
   using aifei::Kind;
+#if DUAL_MODE
+  refreshActivePath();
+#endif
   const String common = runCommonCommand(command);
   if (common.length()) return common;
   if (command.kind == Kind::kReset) {
@@ -752,7 +890,13 @@ void processLine(const std::string &line, bool overflow) {
 // GATT session state machine before they reach here.
 String runGattCommand(const aifei::Command &command, const String &request_id, uint32_t link) {
   GattCommandScope scope(link);
-  String reply = runCommonCommand(command);
+  refreshActivePath();
+  String reply;
+  if (!command.expectedPath.empty() && command.expectedPath != aifei::pathName(lastActivePath)) {
+    reply = "err pointer path changed";
+  } else {
+    reply = runCommonCommand(command);
+  }
 #if ENABLE_VOICE
   if (command.kind == aifei::Kind::kWakeList) {
     reply = voiceReady && voice.initialized() ? "ok " + String(voice.selection().list().c_str())
@@ -890,12 +1034,7 @@ void loop() {
   if (gatt.session().timedOut(millis())) gatt.onDisconnect();
   if (gatt.session().consumeRelease()) releaseAll();
 
-  const aifei::ActivePath path = activePath();
-  mouse.setPath(path);
-#if ENABLE_KEYBOARD
-  keyboard.setPath(path);
-#endif
-  consumer.setPath(path);
+  refreshActivePath();
   flushSessionRelease();
 
 #if ENABLE_VOICE

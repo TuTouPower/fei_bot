@@ -1,30 +1,41 @@
 // Active execution path selection for the dual-mode HID bridge.
 //
 // Pure C++ so the host-side tests compile the same decision code the sketch uses.
-// USB mounted and ready means absolute coordinates can be sent directly; otherwise
-// the phone is driven through the relative BLE HID path.
+// USB mounted and ready always wins (usb_abs); over BLE the bridge prefers the
+// direct absolute touchscreen path (ble_abs) when enabled, and falls back to the
+// relative mouse path (ble_rel) when disabled or unsupported by the target phone.
 #pragma once
 
 #include "protocol.h"
 
 namespace aifei {
 
-enum class ActivePath { kUsbAbs, kBleRel };
+enum class ActivePath { kUsbAbs, kBleAbs, kBleRel };
 
 inline const char *pathName(ActivePath path) {
-  return path == ActivePath::kUsbAbs ? "usb_abs" : "ble_rel";
+  switch (path) {
+    case ActivePath::kUsbAbs:
+      return "usb_abs";
+    case ActivePath::kBleAbs:
+      return "ble_abs";
+    case ActivePath::kBleRel:
+      return "ble_rel";
+  }
+  return "ble_rel";
 }
 
-inline ActivePath choosePath(bool usbReady, bool bleReady) {
-  (void)bleReady;  // USB wins whenever it is mounted; BLE is the fallback path.
-  return usbReady ? ActivePath::kUsbAbs : ActivePath::kBleRel;
+inline ActivePath choosePath(bool usbReady, bool bleReady, bool bleAbsEnabled = false) {
+  (void)bleReady;  // USB wins whenever mounted; BLE picks abs or rel per capability/policy.
+  if (usbReady) return ActivePath::kUsbAbs;
+  return bleAbsEnabled ? ActivePath::kBleAbs : ActivePath::kBleRel;
 }
 
-// Absolute jumps are only meaningful when the phone enumerated our USB absolute HID.
-// On the relative BLE path they are rejected before any report is emitted, because
-// the bridge has no calibration mapping screen coordinates to relative movement.
+// Absolute jumps are allowed whenever the active path carries full-screen
+// absolute coordinates (wired USB or wireless BLE touchscreen). On ble_rel they
+// are rejected before any report is emitted so uncalibrated relative moves are
+// never treated as blind absolute clicks.
 inline bool commandAllowed(ActivePath path, Kind kind) {
-  if (path == ActivePath::kUsbAbs) return true;
+  if (path == ActivePath::kUsbAbs || path == ActivePath::kBleAbs) return true;
   switch (kind) {
     case Kind::kAbs:
     case Kind::kTap:
@@ -36,6 +47,6 @@ inline bool commandAllowed(ActivePath path, Kind kind) {
   }
 }
 
-inline const char *absolutePathError() { return "err absolute commands require usb"; }
+inline const char *absolutePathError() { return "err absolute commands require absolute mode"; }
 
 }  // namespace aifei

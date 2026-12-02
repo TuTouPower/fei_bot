@@ -43,6 +43,15 @@ class HidProtocolTest {
     }
 
     @Test
+    fun `parseMode and parseBleAbsCapable recognize ble_abs status`() {
+        assertEquals(HidMode.BLE_ABS, HidProtocol.parseMode("{\"mode\":\"ble_abs\",\"ble_abs\":true}"))
+        assertTrue(HidProtocol.parseBleAbsCapable("{\"mode\":\"ble_rel\",\"ble_abs\":true}"))
+        assertTrue(HidProtocol.parseBleAbsCapable("{\"mode\":\"ble_abs\"}"))
+        assertEquals(false, HidProtocol.parseBleAbsCapable("{\"mode\":\"ble_rel\",\"ble_abs\":false}"))
+        assertEquals(false, HidProtocol.parseBleAbsCapable("{\"mode\":\"ble_rel\"}"))
+    }
+
+    @Test
     fun `replyPayload separates ok err and unrelated lines`() {
         assertEquals("ok", HidProtocol.replyPayload("3 ok", 3))
         assertEquals("{\"mode\":\"rel\"}", HidProtocol.replyPayload("3 ok {\"mode\":\"rel\"}", 3))

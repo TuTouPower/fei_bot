@@ -13,6 +13,7 @@
 #include <cstring>
 #include <functional>
 #include <string>
+#include <string_view>
 
 #include "control_session.h"
 
@@ -22,6 +23,7 @@ class BleGattControl {
   // frames and replies, the status characteristic carries status JSON.
   static constexpr const char *kServiceUuid = "a1fe0000-5a1e-4c1f-9a20-3d0b1c2e4f01";
   static constexpr const char *kControlUuid = "a1fe0001-5a1e-4c1f-9a20-3d0b1c2e4f01";
+  static constexpr std::size_t kQueueCapacity = 4;
   static constexpr const char *kStatusUuid = "a1fe0002-5a1e-4c1f-9a20-3d0b1c2e4f01";
 
   bool begin(BLEServer server, const std::string &token,
@@ -71,6 +73,19 @@ class BleGattControl {
     return length != 0;
   }
 
+  bool interruptQueued(uint32_t link) {
+    bool found = false;
+    taskENTER_CRITICAL(&queueMux_);
+    for (uint8_t i = tail_; i != head_; i = (i + 1) % kQueueDepth) {
+      if (links_[i] == link && interrupts_[i]) {
+        found = true;
+        break;
+      }
+    }
+    taskEXIT_CRITICAL(&queueMux_);
+    return found;
+  }
+
   void notifyReply(const std::string &reply, uint16_t handle) {
     if (!control_ || reply.empty()) return;
     const auto *data = reinterpret_cast<const uint8_t *>(reply.data());
@@ -86,7 +101,7 @@ class BleGattControl {
   void onDisconnect() { session_.onDisconnect(); }
 
  private:
-  static constexpr std::size_t kQueueDepth = 4;
+  static constexpr std::size_t kQueueDepth = kQueueCapacity + 1;
   // +1 so a frame one byte over the 512-byte limit reaches GattControlSession
   // and is rejected with "err line too long" rather than executed truncated.
   static constexpr std::size_t kQueueFrameBytes = aifei::kGattMaxFrameBytes + 1;
@@ -98,18 +113,35 @@ class BleGattControl {
   uint16_t lengths_[kQueueDepth] = {};
   uint16_t handles_[kQueueDepth] = {};
   uint32_t links_[kQueueDepth] = {};
+  bool interrupts_[kQueueDepth] = {};
   uint8_t head_ = 0;
   uint8_t tail_ = 0;
 
+  static bool canInterrupt(const uint8_t *data, std::size_t length) {
+    if (length > aifei::kGattMaxFrameBytes) return false;
+    const std::string_view line(reinterpret_cast<const char *>(data), length);
+    if (line.rfind("hello", 0) == 0) return true;
+    if (line.find("reset") == std::string_view::npos) return false;
+    std::string id;
+    std::string rest;
+    if (!aifei::splitRequest(std::string(line), &id, &rest)) return false;
+    const auto parsed = aifei::parseCommand(rest);
+    return parsed.ok && parsed.command.kind == aifei::Kind::kReset;
+  }
+
   void enqueue(const uint8_t *data, std::size_t length, uint16_t handle, uint32_t link) {
     const std::size_t copied = length > kQueueFrameBytes ? kQueueFrameBytes : length;
+    const bool interrupt = canInterrupt(data, length);
     taskENTER_CRITICAL(&queueMux_);
     const uint8_t next = static_cast<uint8_t>((head_ + 1) % kQueueDepth);
-    if (next != tail_) {
+    const std::size_t queued = (head_ + kQueueDepth - tail_) % kQueueDepth;
+    // Preserve one slot for reset or re-authentication during an in-flight gesture.
+    if (next != tail_ && (interrupt || queued < kQueueCapacity - 1)) {
       std::memcpy(queue_[head_], data, copied);
       lengths_[head_] = static_cast<uint16_t>(copied);
       handles_[head_] = handle;
       links_[head_] = link;
+      interrupts_[head_] = interrupt;
       head_ = next;
     }
     taskEXIT_CRITICAL(&queueMux_);

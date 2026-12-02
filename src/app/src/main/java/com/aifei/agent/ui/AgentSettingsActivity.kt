@@ -3,6 +3,7 @@ package com.aifei.agent.ui
 import android.os.Bundle
 import android.widget.Button
 import android.widget.EditText
+import android.widget.RadioGroup
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import com.aifei.agent.R
@@ -10,9 +11,43 @@ import com.aifei.agent.agent.AgentConfig
 import com.aifei.agent.agent.AgentStopHub
 import com.aifei.agent.agent.AndroidKeystoreSecretStore
 import com.aifei.agent.agent.LocalAgentStore
+import com.aifei.agent.executor.BlePointerPolicy
+import com.aifei.agent.executor.BlePointerPreferenceStore
+import com.aifei.agent.executor.SharedPrefsBlePointerPreferenceStore
+
+internal fun bindBlePointerPolicy(
+    pointerGroup: RadioGroup,
+    prefs: BlePointerPreferenceStore,
+    deviceKey: String,
+    onChanged: (BlePointerPolicy) -> Unit = {},
+) {
+    var current = prefs.loadPolicy()
+    pointerGroup.check(
+        when (current) {
+            BlePointerPolicy.AUTO -> R.id.rbBlePointerAuto
+            BlePointerPolicy.FORCE_ABS -> R.id.rbBlePointerAbs
+            BlePointerPolicy.FORCE_REL -> R.id.rbBlePointerRel
+        }
+    )
+    pointerGroup.setOnCheckedChangeListener { _, checkedId ->
+        val selected = when (checkedId) {
+            R.id.rbBlePointerAbs -> BlePointerPolicy.FORCE_ABS
+            R.id.rbBlePointerRel -> BlePointerPolicy.FORCE_REL
+            else -> BlePointerPolicy.AUTO
+        }
+        if (selected == current) return@setOnCheckedChangeListener
+        current = selected
+        prefs.savePolicy(selected)
+        if (selected == BlePointerPolicy.AUTO) {
+            prefs.clearDeviceProbe(deviceKey)
+        }
+        onChanged(selected)
+    }
+}
 
 class AgentSettingsActivity : AppCompatActivity() {
     private val store by lazy { LocalAgentStore(this, AndroidKeystoreSecretStore(this)) }
+    private val blePointerPrefs by lazy { SharedPrefsBlePointerPreferenceStore(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -25,6 +60,7 @@ class AgentSettingsActivity : AppCompatActivity() {
         val vlmKey = findViewById<EditText>(R.id.etVlmKey)
         val vlmModel = findViewById<EditText>(R.id.etVlmModel)
         val maxSteps = findViewById<EditText>(R.id.etMaxSteps)
+        val pointerGroup = findViewById<RadioGroup>(R.id.rgBlePointerPolicy)
         val status = findViewById<TextView>(R.id.tvConfigStatus)
 
         val config = store.loadConfig()
@@ -35,6 +71,10 @@ class AgentSettingsActivity : AppCompatActivity() {
         vlmKey.setText(config.vlmApiKey)
         vlmModel.setText(config.vlmModel)
         maxSteps.setText(config.maxSteps.toString())
+        val deviceKey = SharedPrefsBlePointerPreferenceStore.currentDeviceKey()
+        bindBlePointerPolicy(pointerGroup, blePointerPrefs, deviceKey) { selected ->
+            status.text = "已切换蓝牙指针模式：${selected.storageValue}"
+        }
         status.text = "API Key 仅存于系统 Keystore，不写入明文日志。"
 
         findViewById<Button>(R.id.btnSaveConfig).setOnClickListener {

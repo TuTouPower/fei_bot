@@ -30,6 +30,7 @@ enum class Kind {
   kStatus,
   kWakeList,
   kWakeSet,
+  kBleMode,
   kReset,
   kHome,
   kAbs,
@@ -62,6 +63,8 @@ inline const char *kindName(Kind kind) {
       return "wake_list";
     case Kind::kWakeSet:
       return "wake_set";
+    case Kind::kBleMode:
+      return "ble_mode";
     case Kind::kReset:
       return "reset";
     case Kind::kHome:
@@ -106,6 +109,7 @@ struct Command {
   long values[5] = {0, 0, 0, 0, 0};
   int count = 0;
   std::string text;
+  std::string expectedPath;
 };
 
 struct Parsed {
@@ -236,6 +240,12 @@ inline Parsed parseCommand(const std::string &line) {
     if (token.empty() || token.find(' ') != std::string::npos) return fail("usage: wake_set ID");
     parsed.command.text = token;
     return finish(Kind::kWakeSet);
+  }
+  if (name == "ble_mode") {
+    const std::string token = trimSpaces(arg);
+    if (token != "abs" && token != "rel") return fail("usage: ble_mode abs|rel");
+    parsed.command.text = token;
+    return finish(Kind::kBleMode);
   }
   if (name == "reset") return noArgs() ? finish(Kind::kReset) : fail("usage: reset");
   if (name == "home") return noArgs() ? finish(Kind::kHome) : fail("usage: home");

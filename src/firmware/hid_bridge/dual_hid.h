@@ -24,12 +24,24 @@
 
 class DualMouse {
  public:
+#if ENABLE_BLE_TOUCH
+  explicit DualMouse(BleHid &hid) : ble_(hid), bleTouch_(hid) {}
+#else
   explicit DualMouse(BleHid &hid) : ble_(hid) {}
+#endif
 
   void begin() { abs_.begin(); }
   void setPath(aifei::ActivePath path) { path_ = path; }
 
-  void moveTo(long x, long y) { abs_.moveTo(x, y); }
+  void moveTo(long x, long y) {
+    if (usb()) {
+      abs_.moveTo(x, y);
+#if ENABLE_BLE_TOUCH
+    } else if (bleAbs()) {
+      bleTouch_.moveTo(x, y);
+#endif
+    }
+  }
 
   void move(int dx, int dy, int8_t wheel = 0, int8_t pan = 0) {
     if (usb()) {
@@ -49,16 +61,45 @@ class DualMouse {
     else ble_.release(buttons);
   }
 
-  // Clear both backends so a path switch can never leave a button held.
+  void pressAtPosition() {
+#if ENABLE_BLE_TOUCH
+    if (bleAbs()) {
+      bleTouch_.press();
+      return;
+    }
+#endif
+    abs_.press(MOUSE_LEFT);
+  }
+
+  void releaseAtPosition() {
+#if ENABLE_BLE_TOUCH
+    if (bleAbs()) {
+      bleTouch_.release();
+      return;
+    }
+#endif
+    abs_.release(MOUSE_LEFT);
+  }
+
+  // Clear all backends so a path switch can never leave a button or touch held.
   void clear() {
     abs_.release(0xff);
     ble_.clear();
+#if ENABLE_BLE_TOUCH
+    bleTouch_.clear();
+#endif
   }
 
  private:
   bool usb() const { return path_ == aifei::ActivePath::kUsbAbs; }
+#if ENABLE_BLE_TOUCH
+  bool bleAbs() const { return path_ == aifei::ActivePath::kBleAbs; }
+#endif
   AbsMouse abs_;
   BleMouse ble_;
+#if ENABLE_BLE_TOUCH
+  BleTouch bleTouch_;
+#endif
   aifei::ActivePath path_ = aifei::ActivePath::kUsbAbs;
 };
 
