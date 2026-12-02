@@ -61,6 +61,7 @@ front matter 只经 `task.py` 修改；reviewer 只写对应 `review_*.md`。
 - 结果：全部满足
 - 测试：`pytest tests/unit -q` 287 passed；`py_compile`、Gradle `assembleDebug lintDebug`、模板 contract 389 passed / 1 skipped
 - 黑盒：本轮按用户要求以离线测试验收；真机黑盒由另一队列并行执行，待补跑
+- 黑盒补跑尝试（2026-12-02，魅族 20 / Awake / commit `008fcfd`）：`run_regression.py --mode all --executor adb` 两个场景均在启动共享前失败，`blocked_reason=无法点击「开始共享画面」`，与 t022 同一根因（`uiautomator dump` 拆除并重绑 `com.aifei.agent` 无障碍服务）；按用户决定不再排查，同口径记录。
 - review：Round 3 PASS，reviewed_scope `dcead2822b18db99`，0 条未解决 finding
 - AC 判定：见 `task.md` 行内打勾
 
