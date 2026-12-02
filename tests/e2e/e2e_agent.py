@@ -380,14 +380,27 @@ class Adb:
         self.rebind_accessibility()
 
 
-def hid_firmware_mode(bridge):
+def _parse_hid_status(bridge):
     try:
         status = bridge.status()
     except (BridgeError, OSError, ValueError) as error:
         raise E2EError(f"无法读取 HID 固件模式: {error}") from error
     mode = status.get("mode") if isinstance(status, dict) else None
-    if not isinstance(mode, str) or mode not in {"abs", "rel"}:
+    mode_map = {
+        "abs": "abs",
+        "usb_abs": "abs",
+        "ble_abs": "abs",
+        "rel": "rel",
+        "ble_rel": "rel",
+    }
+    if not isinstance(mode, str) or mode not in mode_map:
         raise E2EError(f"HID 固件模式无法识别: {status!r}")
+    keyboard_enabled = status.get("keyboard", True) is not False
+    return mode_map[mode], keyboard_enabled
+
+
+def hid_firmware_mode(bridge):
+    mode, _ = _parse_hid_status(bridge)
     return mode
 
 
@@ -395,14 +408,22 @@ class HidGestures:
     def __init__(self, adb, bridge):
         self.adb = adb
         self.bridge = bridge
-        self.mode = hid_firmware_mode(bridge)
+        self.mode, self.keyboard_enabled = _parse_hid_status(bridge)
         self._relative: RelativePointer | None = None
-        self.router = ChineseInputRouter(
-            ascii_sender=bridge.type_text,
-            key_sender=lambda combo: bridge.send(f"key {combo}"),
-            testapp_sender=adb._send_testapp_text,
-            strategy="auto",
-        )
+        if self.keyboard_enabled:
+            self.router = ChineseInputRouter(
+                ascii_sender=bridge.type_text,
+                key_sender=lambda combo: bridge.send(f"key {combo}"),
+                testapp_sender=adb._send_testapp_text,
+                strategy="auto",
+            )
+        else:
+            self.router = ChineseInputRouter(
+                ascii_sender=None,
+                key_sender=None,
+                testapp_sender=adb._send_testapp_text,
+                strategy="testapp_broadcast",
+            )
 
     def _pointer(self, width, height):
         if self._relative is None or (self._relative.width, self._relative.height) != (int(width), int(height)):
