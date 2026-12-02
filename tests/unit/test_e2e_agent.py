@@ -418,21 +418,6 @@ def test_hid_gestures_absolute_mode_executes_tap_long_press_and_swipe():
     bridge.swipe.assert_called_once_with(100, 200, 800, 900, 450)
 
 
-def test_hid_gestures_relative_mode_fails_before_any_gesture():
-    adb = Adb()
-    bridge = _bridge_with_mode("rel")
-
-    with pytest.raises(E2EError, match="相对模式") as error:
-        HidGestures(adb, bridge)
-
-    assert "USE_ABS_MOUSE=1" in str(error.value)
-    assert "hid_client" in str(error.value)
-    bridge.tap.assert_not_called()
-    bridge.hold.assert_not_called()
-    bridge.swipe.assert_not_called()
-    bridge.send.assert_not_called()
-
-
 @pytest.mark.parametrize("status", [{}, {"mode": "unknown"}, None, {"mode": ["abs"]}, {"mode": {"x": 1}}])
 def test_hid_gestures_rejects_unknown_firmware_mode(status):
     adb = Adb()
@@ -489,27 +474,6 @@ def test_main_reports_common_faults_as_diagnostic_errors_without_traceback(
     assert expected in stderr
     assert "HID 连接失败: HID " not in stderr
     assert "Traceback" not in stderr
-
-
-def test_mode_compatibility_is_documented_in_readmes_and_architecture():
-    from pathlib import Path
-
-    root = Path(__file__).resolve().parents[2]
-    readme = (root / "README.md").read_text(encoding="utf-8")
-    firmware = (root / "src" / "firmware" / "hid_bridge" / "README.md").read_text(encoding="utf-8")
-    architecture = (root / "docs" / "blueprint" / "architecture.md").read_text(encoding="utf-8")
-
-    assert "status.mode" in readme
-    assert "相对构建不适合编排" in readme
-    assert "它不编译 `tap`/`hold`/`swipe`" in readme
-    assert "status.mode" in firmware
-    assert "omits `tap`/`hold`/`swipe`" in firmware
-    assert "err unknown command" in firmware
-    assert "vertical-only" in firmware
-    assert "refuses to run gestures against a `rel` build" in firmware
-    assert "status.mode" in architecture
-    assert "`rel` 在发出任何手势前失败并提示改用绝对构建" in architecture
-    assert "未知模式直接报错拒绝启动" in architecture
 
 
 def test_mock_bridge_status_reports_absolute_mode():
@@ -944,3 +908,117 @@ def test_main_real_blocked_runtime_exits_one(cli_runtime, monkeypatch, tmp_path,
 
     assert exit_info.value.code == 1
     assert "高风险" in capsys.readouterr().err
+
+
+def test_hid_gestures_relative_mode_executes_tap_long_press_and_swipe(monkeypatch):
+    import hid_client
+
+    monkeypatch.setattr(hid_client.time, "sleep", lambda *_: None)
+    monkeypatch.setenv("AIFEI_REL_MOUSE_GAIN", "2.0")
+    adb = Adb()
+    bridge = _bridge_with_mode("rel")
+    sent = []
+    bridge.send.side_effect = lambda cmd: sent.append(cmd) or "ok"
+
+    gestures = HidGestures(adb, bridge)
+    gestures.tap(500, 500, 1000, 2000)
+    gestures.long_press(500, 500, 1000, 2000)
+    gestures.swipe(500, 500, 500, 250, 450, 1000, 2000)
+
+    bridge.status.assert_called_once_with()
+    bridge.tap.assert_not_called()
+    bridge.hold.assert_not_called()
+    bridge.swipe.assert_not_called()
+    assert sent == [
+        "move -656 -656 40",
+        "move -656 -656 40",
+        "move 250 0 4",
+        "move 0 500 4",
+        "click",
+        "press",
+        "release",
+        "press",
+        "move 0 -250 4",
+        "release",
+    ]
+
+
+def test_hid_gestures_relative_mode_cleans_up_on_error_and_rehomes_next(monkeypatch):
+    import hid_client
+
+    monkeypatch.setattr(hid_client.time, "sleep", lambda *_: None)
+    monkeypatch.setenv("AIFEI_REL_MOUSE_GAIN", "2.0")
+    adb = Adb()
+    bridge = _bridge_with_mode("rel")
+    sent = []
+
+    def send(cmd):
+        sent.append(cmd)
+        if cmd == "move 0 -250 4":
+            raise BridgeError("err disconnected")
+        return "ok"
+
+    bridge.send.side_effect = send
+    gestures = HidGestures(adb, bridge)
+
+    with pytest.raises(BridgeError, match="err disconnected"):
+        gestures.swipe(500, 500, 500, 250, 350, 1000, 2000)
+
+    assert "press" in sent
+    assert sent[-1] == "release"
+
+    sent.clear()
+    bridge.send.side_effect = lambda cmd: sent.append(cmd) or "ok"
+    gestures.tap(250, 250, 1000, 2000)
+    assert sent[:2] == ["move -656 -656 40", "move -656 -656 40"]
+
+
+def test_relative_and_absolute_mode_compatibility_documented():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    firmware = (root / "src" / "firmware" / "hid_bridge" / "README.md").read_text(encoding="utf-8")
+    architecture = (root / "docs" / "blueprint" / "architecture.md").read_text(encoding="utf-8")
+
+    assert "status.mode" in readme
+    assert "它不编译 `tap`/`hold`/`swipe`" in readme
+    assert "自动移动" in readme or "相对移动" in readme
+    assert "status.mode" in firmware
+    assert "omits `tap`/`hold`/`swipe`" in firmware
+    assert "err unknown command" in firmware
+    assert "vertical-only" in firmware
+    assert "status.mode" in architecture
+    assert "rel" in architecture
+    assert "未知或缺失模式直接报错拒绝启动" in architecture
+
+
+def test_hid_gestures_relative_mode_executes_execute_action_input_text(monkeypatch):
+    import hid_client
+    from agent_runtime_action import execute_action
+
+    monkeypatch.setattr(hid_client.time, "sleep", lambda *_: None)
+    monkeypatch.setenv("AIFEI_REL_MOUSE_GAIN", "2.0")
+    adb = Mock()
+    adb.current_package.return_value = e2e_agent.TEST_APP
+    bridge = _bridge_with_mode("rel")
+    sent = []
+    bridge.send.side_effect = lambda cmd: sent.append(cmd) or "ok"
+
+    gestures = HidGestures(adb, bridge)
+    frame = SimpleNamespace(width=1000, height=2000)
+    execute_action(
+        gestures,
+        {"action": "input_text", "nx": 500, "ny": 500, "text": "Fei 42!"},
+        frame,
+        input_tap_delay=0,
+    )
+
+    assert sent == [
+        "move -656 -656 40",
+        "move -656 -656 40",
+        "move 250 0 4",
+        "move 0 500 4",
+        "click",
+    ]
+    bridge.type_text.assert_called_once_with("Fei 42!")

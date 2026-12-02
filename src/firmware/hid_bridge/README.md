@@ -83,7 +83,7 @@ A request that includes an unsupported component fails without sending a partial
 
 Relative `move`/`flick` run under a 1500 ms budget (8 ms per report). A request whose estimate exceeds it is rejected before any report with `err move exceeds budget` / `err flick exceeds budget`; if the budget is exceeded while moving, the remaining reports stop and the command returns `err move exceeds budget` / `err flick exceeds budget`. If the TCP link drops mid-move, movement stops, the command returns `err disconnected`, and `releaseAll()` releases any held button/key so the next session starts clean.
 
-A relative build (USB or Bluetooth) omits `tap`/`hold`/`swipe`; those commands reply `err unknown command`. The Mac orchestrator checks `status.mode` at startup and refuses to run gestures against a `rel` build. Manual `move` is available in every build. `scroll` is vertical-only in the absolute build.
+A relative build (USB or Bluetooth) omits `tap`/`hold`/`swipe`; those commands reply `err unknown command`. When `status.mode` reports `rel`, `scripts/hid_client.py` (`tap`/`hold`/`swipe`) and the Mac orchestrator (`tests/e2e/e2e_agent.py`) automatically translate normalized target coordinates into bounded relative `move` steps (`RelativePointer`) followed by `click` or `press`/`release`, while rejecting unknown or missing modes. Manual `move` is available in every build. `scroll` is vertical-only in the absolute build.
 
 Safety behavior: `reset` releases everything; a lost TCP client releases everything; `press_for` cannot leave the button held; `type` keeps feeding the 8-second watchdog; only idempotent commands should be retried after a lost reply.
 

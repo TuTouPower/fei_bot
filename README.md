@@ -135,7 +135,7 @@ python3 scripts/hid_client.py tap 500 500
 python3 scripts/hid_client.py swipe 500 800 500 300
 ```
 
-固件已在 `esp32:esp32@4.0.0` 下用 `USE_ABS_MOUSE=1` 与 `USE_ABS_MOUSE=0` 完成离线双分支编译（见 t003 记录），但**尚未烧录到 N16R8 实机**；USB 枚举、绝对 HID 坐标支持和断链释放仍需实物验证。默认使用绝对 HID 坐标，Android 是否支持必须实测；不支持时用 `USE_ABS_MOUSE=0` 构建相对鼠标版本，但相对构建不适合编排：它不编译 `tap`/`hold`/`swipe`，`tests/e2e/e2e_agent.py` 在启动时读取 `status.mode`，发现 `rel` 会直接报错并提示改用绝对构建；手动 `move`/`scroll` 仍可用。详细协议和安全行为见 [`src/firmware/hid_bridge/README.md`](src/firmware/hid_bridge/README.md)。
+固件已在 `esp32:esp32@4.0.0` 下用 `USE_ABS_MOUSE=1` 与 `USE_ABS_MOUSE=0` 完成离线双分支编译（见 t003 记录），但**尚未烧录到 N16R8 实机**；USB 枚举、绝对 HID 坐标支持和断链释放仍需实物验证。默认使用绝对 HID 坐标，Android 是否支持必须实测；不支持时可用 `USE_ABS_MOUSE=0` 或 `USE_BLE_HID=1` 构建相对鼠标版本：它不编译 `tap`/`hold`/`swipe`，`scripts/hid_client.py` 与 `tests/e2e/e2e_agent.py` 在读取到 `status.mode=rel` 时会自动换算为相对移动序列将可见光标移至目标后再点击、长按或滑动；未知模式仍直接报错拒绝。详细协议和安全行为见 [`src/firmware/hid_bridge/README.md`](src/firmware/hid_bridge/README.md)。
 
 ## 接收接口
 
