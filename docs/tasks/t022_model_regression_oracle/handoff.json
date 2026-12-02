@@ -1,0 +1,15 @@
+{
+  "tid": "t022",
+  "attempt": 1,
+  "execution_id": "9a4395d2704840008f675b542c664d9c",
+  "status": "done",
+  "branch": "t022_model_regression_oracle",
+  "base_sha": "660bb1fca37d35af0d376fc8b437ccc80ed95dfe",
+  "spec_source_sha": "660bb1fca37d35af0d376fc8b437ccc80ed95dfe",
+  "tests": "Python 语法、269 项 Python 单测、Android Debug 构建与 lint 均通过。模板契约 389 项通过、1 项跳过。",
+  "blackbox": "手机锁屏，真机黑盒待补跑，按真机队列另行安排。本轮按用户授权以 `pytest tests/unit/test_e2e_regression.py -q` 离线验收，两条场景共 22 项测试通过。",
+  "review": "第 2 轮独立代码与测试审阅均 PASS，两条 AC 均复验有效。首轮 4 项 finding 已修复并复验。",
+  "review_scope": "a38c99ec11aaebfd",
+  "pending": [],
+  "findings": []
+}

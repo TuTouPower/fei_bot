@@ -14,7 +14,7 @@ for path in (SCRIPTS_DIR, SCRIPT_DIR):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
-from agent_runtime import AgentRuntimeError, RunResult
+from agent_runtime import AgentRuntimeError, ObservationHook, RunResult, TEST_APP, UiObservation
 from e2e_agent import STATE_DIR, execute_goal
 
 
@@ -29,20 +29,25 @@ class RegressionScenario:
     mode: str = "multi_step"  # "multi_step" | "vision_only"
 
 
+MULTI_PAGE = "multi_page_navigation_and_chinese_form"
+VISION_LIST = "vision_only_list_and_back"
+LIST_TITLE = "列表页"
+FORM_TEXT = "你好，测试"
+
 DEFAULT_SCENARIOS = [
     RegressionScenario(
-        name="multi_page_navigation_and_chinese_form",
+        name=MULTI_PAGE,
         goal=(
             "在测试 App 中先打开列表页查看内容，再返回首页，"
-            "接着打开表单页并在输入框中输入中文「你好，测试」，最后返回首页并 finish 汇报结果"
+            f"接着打开表单页并在输入框中输入中文「{FORM_TEXT}」，最后返回首页并 finish 汇报结果"
         ),
         max_steps=14,
         vision_only=False,
         mode="multi_step",
     ),
     RegressionScenario(
-        name="vision_only_list_and_back",
-        goal="在纯视觉模式下打开测试 App 的列表页，确认页面标题后返回首页并 finish 汇报标题",
+        name=VISION_LIST,
+        goal="在纯视觉模式下打开测试 App 的列表页，确认页面标题后返回首页并 finish，reply 只填写页面标题",
         max_steps=10,
         vision_only=True,
         mode="vision_only",
@@ -94,31 +99,82 @@ def select_scenarios(
     return pool
 
 
+PageEvidence = set[tuple[str, str]]
+HOME = {(f"{TEST_APP}:id/tvHomeStatus", "当前页面：首页")}
+LIST = {(f"{TEST_APP}:id/tvListTitle", LIST_TITLE)}
+FORM = {(f"{TEST_APP}:id/tvFormTitle", "表单页")}
+FILLED_FORM = tuple(FORM | {(f"{TEST_APP}:id/{field_id}", FORM_TEXT)} for field_id in ("etName", "etNote"))
+
+
+def _test_app_evidence(state: UiObservation, elements: list[dict[str, Any]]) -> PageEvidence:
+    if state.package != TEST_APP or not state.unlocked:
+        return set()
+    return {
+        (element["resource_id"], element["text"])
+        for element in elements
+        if element["package"] == TEST_APP
+    }
+
+
+def _oracle_failure(scenario: RegressionScenario, observations: list[PageEvidence], reply: str) -> str:
+    if scenario.name not in (MULTI_PAGE, VISION_LIST):
+        return "场景未配置独立验收判据"
+
+    milestones = [("初始首页", (HOME,)), ("列表页", (LIST,))]
+    if scenario.name == MULTI_PAGE:
+        milestones.extend([
+            ("列表页后返回首页", (HOME,)),
+            (f"表单页输入框内容「{FORM_TEXT}」", FILLED_FORM),
+        ])
+
+    # The last sample is taken after finish, separately from the decision-time samples.
+    before_finish = iter(observations[:-1])
+    for name, alternatives in milestones:
+        if not any(any(expected <= evidence for expected in alternatives) for evidence in before_finish):
+            return f"未按顺序观察到{name}"
+
+    if not HOME <= observations[-1]:
+        return "未观察到最终首页"
+    if scenario.name == VISION_LIST and reply != LIST_TITLE:
+        return f"模型未汇报观察到的列表标题「{LIST_TITLE}」"
+    return ""
+
+
 def run_scenarios(
     scenarios: list[RegressionScenario],
-    runner: Callable[[RegressionScenario], RunResult],
+    runner: Callable[[RegressionScenario, ObservationHook], RunResult],
     mode: str = "all",
 ) -> RegressionSummary:
     """依次执行回归场景并生成结构化汇总。"""
     results: list[ScenarioResult] = []
     for scenario in scenarios:
         started = time.monotonic()
+        observations: list[PageEvidence] = []
+
+        def observe(state: UiObservation, elements: list[dict[str, Any]]) -> None:
+            observations.append(_test_app_evidence(state, elements))
+
         try:
-            run_result = runner(scenario)
+            run_result = runner(scenario, observe)
+            status = run_result.status
+            reason = run_result.blocked_reason
+            if status == "finished":
+                reason = _oracle_failure(scenario, observations, run_result.reply)
+                if reason:
+                    status = "oracle_failed"
             duration_ms = round((time.monotonic() - started) * 1000)
-            passed = run_result.status == "finished"
             results.append(
                 ScenarioResult(
                     name=scenario.name,
                     mode=scenario.mode,
                     vision_only=scenario.vision_only,
-                    passed=passed,
-                    status=run_result.status,
+                    passed=status == "finished",
+                    status=status,
                     steps_executed=run_result.steps_executed,
                     stuck_recoveries=run_result.stuck_recoveries,
                     duration_ms=duration_ms,
                     reply=run_result.reply,
-                    blocked_reason=run_result.blocked_reason,
+                    blocked_reason=reason,
                 )
             )
         except AgentRuntimeError as error:
@@ -147,8 +203,8 @@ def run_scenarios(
     )
 
 
-def _device_runner_factory(args: argparse.Namespace) -> Callable[[RegressionScenario], RunResult]:
-    def _run(scenario: RegressionScenario) -> RunResult:
+def _device_runner_factory(args: argparse.Namespace) -> Callable[[RegressionScenario, ObservationHook], RunResult]:
+    def _run(scenario: RegressionScenario, observe: ObservationHook) -> RunResult:
         run_args = argparse.Namespace(
             goal=scenario.goal,
             max_steps=scenario.max_steps,
@@ -166,7 +222,11 @@ def _device_runner_factory(args: argparse.Namespace) -> Callable[[RegressionScen
             hid_token=args.hid_token,
             summary_json=None,
         )
-        return execute_goal(run_args)
+        return execute_goal(
+            run_args,
+            on_observation=observe,
+            finish_reply_only=scenario.name == VISION_LIST,
+        )
 
     return _run
 
