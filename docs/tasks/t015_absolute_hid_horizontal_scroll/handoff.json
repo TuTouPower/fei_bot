@@ -1,0 +1,15 @@
+{
+  "tid": "t015",
+  "attempt": 1,
+  "execution_id": "dc2e786079944744a485fc0e6390c989",
+  "status": "done",
+  "branch": "t015_absolute_hid_horizontal_scroll",
+  "base_sha": "1af3a8dac2eea18c44ed2b62fe8cb958be1ff6f4",
+  "spec_source_sha": "1af3a8dac2eea18c44ed2b62fe8cb958be1ff6f4",
+  "tests": "233 项 Python 单测（新增 9 项两种构建的滚轮能力用例）、Python 语法、两种鼠标模式固件编译、Android Debug 构建与 lint、模板契约 389 通过 / 1 跳过、Markdown 与 diff 检查通过。",
+  "blackbox": "真机 `tests/e2e/test_testapp.py` 未执行（ADB 无设备）；滚轮能力由 host 端真实 `.ino` 报告与返回码覆盖。",
+  "review": "共 2 轮。第 1 轮代码 PASS（0 finding）、测试 PASS（2 条 minor）；修复后第 2 轮代码与测试均 PASS（`1e9a5b11aaaae972`），零新增 finding，AC 全部 TICK-VALID。",
+  "review_scope": "1e9a5b11aaaae972",
+  "pending": [],
+  "findings": []
+}

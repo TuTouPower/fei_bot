@@ -63,10 +63,19 @@ Commands:
 |`flick DX DY [step]`|press, relative move, release|
 |`press` / `release` / `click`|mouse buttons|
 |`press_for MS`|hold left button, auto-release after 1–60000 ms|
-|`scroll V H`|wheel|
+|`scroll V H`|wheel; see the support matrix below|
 |`type TEXT`|type ASCII one byte at a time, 4 s budget|
 |`key COMBO`|e.g. `enter`, `esc`, `ctrl+a`|
 |`homescreen` / `back`|Android Home / Back via Consumer Control|
+
+Scroll support by build:
+
+|Build|Vertical (`V`)|Horizontal (`H`)|
+|---|---|---|
+|absolute (default)|yes|no; returns `err scroll horizontal unsupported in absolute mode`|
+|relative (`USE_ABS_MOUSE=0`)|yes|yes|
+
+A request that includes an unsupported component fails without sending a partial wheel report, so a mixed `scroll V H` never silently drops `H`.
 
 Relative `move`/`flick` run under a 1500 ms budget (8 ms per report). A request whose estimate exceeds it is rejected before any report with `err move exceeds budget` / `err flick exceeds budget`; if the budget is exceeded while moving, the remaining reports stop and the command returns `err move exceeds budget` / `err flick exceeds budget`. If the TCP link drops mid-move, movement stops, the command returns `err disconnected`, and `releaseAll()` releases any held button/key so the next session starts clean.
 

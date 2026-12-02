@@ -316,7 +316,12 @@ String runCommand(const aifei::Command &command) {
       mouse.release(MOUSE_LEFT);
       return "ok";
     case Kind::kScroll:
+#if USE_ABS_MOUSE
+      if (b != 0) return "err scroll horizontal unsupported in absolute mode";
+      mouse.move(0, 0, (int8_t)a);
+#else
       mouse.move(0, 0, (int8_t)a, (int8_t)b);
+#endif
       return "ok";
     case Kind::kType:
       return typeText(String(command.text.c_str()));
