@@ -83,6 +83,7 @@ Round 5 零 finding。代码与测试均 PASS，`reviewed_scope=995605b0563838b3
 - 结果：全部满足
 - 测试：Python 语法、94 项 Python 单测（新增 16 项活动窗口观察用例）、Android Debug 构建与 lint 通过，模板契约 389 通过 / 1 跳过。
 - 黑盒：ADB 设备当前未连接（`adb devices` 为空），无法执行 `tests/e2e/test_testapp.py`；按 `testing.md` 用活动窗口 XML 夹具、运行时观察器与执行器替身测试替代验收。
+- 黑盒补跑（2026-12-02，魅族 20 / Awake / commit `2dc0aa4`）：`test_testapp.py --only 控件`、`--only 网页` 2/2 通过，覆盖应用内对话框、底部弹窗、弹出菜单与网页 JS 弹窗的层级观察；系统权限弹窗等高风险窗口无稳定自动化入口，仍由活动窗口 XML 夹具与运行时观察器测试覆盖。
 - review：第 5 轮代码与测试 review 均 PASS、零 finding，`reviewed_scope=995605b0563838b3`；`TestUiDumpReceiver` 去留由既有 t019 决策。
 - AC 判定：见 `task.md` 行内打勾
 

@@ -61,6 +61,7 @@ front matter 只经 `task.py` 修改；reviewer 只写对应 `review_*.md`。
 - 结果：全部满足
 - 测试：`pytest tests/unit` 251 项（新增 2 项清单变体）、`:testapp:testDebugUnitTest` 6 项（新增 6 项广播授权）、`:app:testDebugUnitTest`、`:testapp:processReleaseMainManifest`、`assembleDebug`、`lintDebug`、模板契约 389 通过 / 1 跳过、Markdown 与 diff 检查通过。
 - 黑盒：真机 `tests/e2e/test_testapp.py` 未执行（ADB 无设备）；debug 广播通道由 Robolectric 授权用例与合并清单校验覆盖。
+- 黑盒补跑（2026-12-02，魅族 20 / Awake / commit `2dc0aa4`，debug 构建）：显式组件广播 `SET_TEXT` 写入聚焦 EditText、`DUMP_UI` 生成 `ui.json`（run-as 读取 1023 B）均成功；异 action 显式发往两个 receiver 均被拒绝（输入不变、`ui.json` 不生成）。release 无 receiver 由合并清单与 Robolectric 覆盖，未安装 release 包。
 - review：独立代码与测试 review 待执行。
 - AC 判定：见 `task.md` 行内打勾
 

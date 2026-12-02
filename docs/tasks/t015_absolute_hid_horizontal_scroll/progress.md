@@ -54,6 +54,7 @@ front matter 只经 `task.py` 修改；reviewer 只写对应 `review_*.md`。
 - 结果：全部满足
 - 测试：233 项 Python 单测（新增 9 项两种构建的滚轮能力用例）、Python 语法、两种鼠标模式固件编译、Android Debug 构建与 lint、模板契约 389 通过 / 1 跳过、Markdown 与 diff 检查通过。
 - 黑盒：真机 `tests/e2e/test_testapp.py` 未执行（ADB 无设备）；滚轮能力由 host 端真实 `.ino` 报告与返回码覆盖。
+- 黑盒补跑（2026-12-02，魅族 20 / Awake / commit `2dc0aa4`）：滚轮分量与绝对/相对模式属 ESP32 固件行为；本机无 HID 串口或桥接配置，`test_testapp.py` 无对应用例，未运行真机 HID 探针。设备基线见 t009 全量 11/11 通过；AC 由 host 端真实 `.ino` 探针覆盖。
 - review：共 2 轮。第 1 轮代码 PASS（0 finding）、测试 PASS（2 条 minor）；修复后第 2 轮代码与测试均 PASS（`1e9a5b11aaaae972`），零新增 finding，AC 全部 TICK-VALID。
 - AC 判定：见 `task.md` 行内打勾
 

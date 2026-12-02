@@ -68,6 +68,7 @@ front matter 只经 `task.py` 修改；reviewer 只写对应 `review_*.md`。
 - 结果：全部满足
 - 测试：离线专项 12 项通过，单元测试 261 项通过；按合并 main 后版本模拟跑单元测试 286 项、离线专项 12 项通过。Python 语法、Android Debug 构建和 lint 通过，模板契约 389 项通过、1 项按项目验证策略跳过。
 - 黑盒：手机锁屏，真机黑盒未执行。按用户授权，以离线控件树测试验收网页弹窗、播放器完成与失败状态、画廊换页及滚动坐标。
+- 黑盒补跑（2026-12-02，魅族 20 / Awake / commit `2dc0aa4`）：`test_testapp.py --only 网页`、`--only 视频` 2/2 通过，真机覆盖网页弹窗、播放器完成回调与画廊换页；失败状态与滚动坐标断言由离线控件树测试覆盖。
 - review：代码 Round 3 与测试 Round 4 均 PASS，finding 全部处置，review scope 与最终交付内容一致（`review_code.md` / `review_test.md`）。
 - AC 判定：见 `task.md` 行内打勾
 

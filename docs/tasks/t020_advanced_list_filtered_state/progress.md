@@ -50,6 +50,7 @@ Round 2 零 finding。
 - 结果：全部满足
 - 测试：`assembleDebug lintDebug :app:testDebugUnitTest :testapp:testDebugUnitTest` 通过，Android JVM 共 38 项通过（含 t020 回归 5 项）。Python 语法检查通过，项目单测 249 项通过，模板契约 389 项通过、1 项跳过。
 - 黑盒：魅族 20 手机锁屏，未运行 ADB 真机黑盒。按用户授权用 Robolectric 离线验收，覆盖重筛与清筛后的排序、隐藏行顺序、可见项全选与取消、手动勾选、重筛和空结果文案。
+- 黑盒补跑（2026-12-02，魅族 20 / Awake / commit `2dc0aa4`）：`test_testapp.py --only 高级列表` 1/1 通过，真机覆盖搜索、多选、长按与滑动删除；重筛/清筛后的排序、隐藏行顺序、全选与空结果文案由 t020 的 Robolectric 用例覆盖。
 - review：代码与测试独立审阅 Round 2 PASS，两条 AC 均复验通过。首轮同名行阻断已修复。
 - AC 判定：见 `task.md` 行内打勾
 

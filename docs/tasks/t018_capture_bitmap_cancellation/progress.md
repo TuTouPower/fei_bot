@@ -75,6 +75,7 @@ front matter 只经 `task.py` 修改；reviewer 只写对应 `review_*.md`。
 - 结果：全部满足
 - 测试：Android `:app:testDebugUnitTest` 33 项（含 7 项交接语义 + 2 项 Bitmap 交接 + 3 项回调 + 6 项截图接线/consume）、249 项 Python 单测、Python 语法、Android 构建与 lint、模板契约 389 通过 / 1 跳过、Markdown 与 diff 检查通过。
 - 黑盒：真机 `tests/e2e/test_testapp.py` 未执行（ADB 无设备）；Bitmap 生命周期由 Robolectric 与资源计数覆盖。
+- 黑盒补跑（2026-12-02，魅族 20 / Awake / commit `2dc0aa4`）：Bitmap 取消/超时所有权属取屏服务内部资源生命周期，`test_testapp.py` 无对应用例，未运行真机套件；设备基线见 t009 全量 11/11 通过，AC 由 Robolectric 与资源计数覆盖。
 - review：代码轴与测试轴各 5 轮，最终均 PASS；累积 6 条 finding（1 important + 5 minor）全部闭环，`review_scope` 与当前交付一致。
 - AC 判定：见 `task.md` 行内打勾
 

@@ -50,6 +50,7 @@ Round 2 零新增 finding。代码和测试审阅独立确认首轮两项已修�
 - 结果：全部满足
 - 测试：画板 Robolectric 8 项、取屏 App Android JVM 单测、两模块 Debug 构建与 lint、Python 语法及 249 项单测、模板契约 389 项通过（1 项跳过）。
 - 黑盒：手机锁屏，未运行真机黑盒。用户授权以离线 Robolectric 触摸序列验收，AC-001 和 AC-002 均已覆盖。
+- 黑盒补跑（2026-12-02，魅族 20 / Awake / commit `2dc0aa4`）：`test_testapp.py --only 画板` 1/1 通过，真机覆盖绘制、撤销与清空；手势收尾的最终坐标与按钮释放由 t021 的 Robolectric 触摸序列覆盖。
 - review：代码、测试双审阅第 2 轮均 PASS。首轮两项 important 已修复，两条 AC 均独立复验通过。
 - AC 判定：见 `task.md` 行内打勾
 

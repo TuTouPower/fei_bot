@@ -92,6 +92,7 @@ front matter 只经 `task.py` 修改；reviewer 只写对应 `review_*.md`。
 - 结果：全部满足
 - 测试：194 项 Python 单测（含固件协议单元用例与真实 sketch native 用例）、Python 语法、Android Debug 构建与 lint、模板契约 389 通过 / 1 跳过、两种鼠标模式固件编译、Markdown 与 diff 检查通过。
 - 黑盒：真机 `tests/e2e/test_testapp.py` 未执行（ADB 无设备）；固件协议由 host 端探针编译同一 `protocol.h` 覆盖，客户端边界由本地 TCP 替身覆盖。
+- 黑盒补跑（2026-12-02，魅族 20 / Awake / commit `2dc0aa4`）：固件请求行长度与输入/数字命令边界属 ESP32 固件行为；本机无 HID 串口或桥接配置，`test_testapp.py` 无对应用例，未运行真机 HID 探针。设备基线见 t009 全量 11/11 通过；AC 由 host 端真实 `.ino` 探针覆盖。
 - review：共 6 轮（用户批准 5→6）。第 1 轮测试 FAIL（AC 缺真实 `.ino` 执行证据），修复后逐轮收敛；第 6 轮代码与测试均 PASS（`ef624549583e7cdd`），零 finding，AC 全部 TICK-VALID。
 - AC 判定：见 `task.md` 行内打勾
 

@@ -46,6 +46,7 @@ Round 1 零 finding。
 - 结果：两项 AC 均满足。
 - 测试：Python 语法、254 项 Python 单测、Android Debug 构建和 lint 通过。模板契约 389 通过、1 跳过。
 - 黑盒：魅族 20 锁屏，真机回归未执行。按用户授权用实际零匹配 CLI 调用和隔离 ADB 的 CLI 测试离线验收。
+- 黑盒补跑（2026-12-02，魅族 20 / Awake / commit `2dc0aa4`）：`test_testapp.py --only 高级列表` 1/1 通过，真机搜索/多选/长按/滑动删除链路正常；零匹配筛选结果的空态断言由离线 CLI 与隔离 ADB 测试覆盖。
 - review：独立代码与测试评审 Round 1 均 PASS，0 条 finding，两项 AC 均由两位 reviewer 独立复验。
 - AC 判定：见 `task.md` 行内打勾
 

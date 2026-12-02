@@ -47,6 +47,7 @@ front matter 只经 `task.py` 修改；reviewer 只写对应 `review_*.md`。
 - 结果：全部满足 / 未满足
 - 测试：待执行时填写
 - 黑盒：待执行时填写
+- 黑盒补跑（2026-12-02，魅族 20 / Awake / commit `2dc0aa4`）：`test_testapp.py` 全量 11/11 通过（11 类页面能力），确认日常门禁涉及的设备回归入口可用；`run_regression.py --mode all` 因取屏 App 无法进入共享状态被阻断，未完成。
 - review：待执行时填写
 - AC 判定：见 `task.md` 行内打勾
 
