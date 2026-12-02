@@ -48,7 +48,7 @@ from agent_runtime import (
     workbuddy_config,
 )
 from chinese_input import ChineseInputError, ChineseInputRouter
-from hid_client import HidBridge
+from hid_client import BridgeError, HidBridge
 
 STATE_DIR = ROOT / ".gradle" / "screen_receiver"
 E2E_DIR = ROOT / ".gradle" / "e2e"
@@ -350,10 +350,27 @@ class Adb:
         self.rebind_accessibility()
 
 
+def hid_firmware_mode(bridge):
+    try:
+        status = bridge.status()
+    except (BridgeError, OSError, ValueError) as error:
+        raise E2EError(f"无法读取 HID 固件模式: {error}") from error
+    mode = status.get("mode") if isinstance(status, dict) else None
+    if not isinstance(mode, str) or mode not in {"abs", "rel"}:
+        raise E2EError(f"HID 固件模式无法识别: {status!r}")
+    return mode
+
+
 class HidGestures:
     def __init__(self, adb, bridge):
         self.adb = adb
         self.bridge = bridge
+        self.mode = hid_firmware_mode(bridge)
+        if self.mode != "abs":
+            raise E2EError(
+                f"HID 固件为相对模式（{self.mode}），编排 tap/长按/swipe 需要"
+                "绝对鼠标构建（USE_ABS_MOUSE=1）；相对构建请使用 hid_client 手动命令"
+            )
         self.router = ChineseInputRouter(
             ascii_sender=bridge.type_text,
             key_sender=lambda combo: bridge.send(f"key {combo}"),
@@ -539,7 +556,7 @@ def execute_goal(args):
         bridge = HidBridge(host, port, token)
         bridge.connect()
         gestures = HidGestures(adb, bridge)
-        print(f"执行器: HID {host}:{port}")
+        print(f"执行器: HID {host}:{port}（{gestures.mode} 模式）")
     else:
         gestures = adb
         print("执行器: ADB")

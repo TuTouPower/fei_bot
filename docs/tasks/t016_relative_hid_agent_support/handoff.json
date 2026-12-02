@@ -1,0 +1,15 @@
+{
+  "tid": "t016",
+  "attempt": 1,
+  "execution_id": "d778583d77374f43839bfebd1bea5cbf",
+  "status": "done",
+  "branch": "t016_relative_hid_agent_support",
+  "base_sha": "9d240e6b99f1ef2746c8a1b2a868461e73b08c5a",
+  "spec_source_sha": "9d240e6b99f1ef2746c8a1b2a868461e73b08c5a",
+  "tests": "245 项 Python 单测（新增模式协商与 abs 手势用例）、Python 语法、Android Debug 构建与 lint、模板契约 389 通过 / 1 跳过、Markdown 与 diff 检查通过。",
+  "blackbox": "真机 `tests/e2e/test_testapp.py` 未执行（ADB 无设备）；模式协商与手势转发由替身覆盖。",
+  "review": "共 4 轮。第 1 轮代码 FAIL（mock e2e 启动失败，important），修复后逐轮收敛；第 4 轮代码与测试均 PASS（`47f94e18d05c13cb`），零新增 finding，AC 全部 TICK-VALID。",
+  "review_scope": "47f94e18d05c13cb",
+  "pending": [],
+  "findings": []
+}

@@ -133,7 +133,7 @@ python3 scripts/hid_client.py tap 500 500
 python3 scripts/hid_client.py swipe 500 800 500 300
 ```
 
-当前固件**尚未在 N16R8 实机上编译或烧录**，需要先安装 `arduino-cli` 和 ESP32 core 3.3.x。默认使用绝对 HID 坐标，Android 是否支持必须实测；不支持时用 `USE_ABS_MOUSE=0` 构建相对鼠标版本。详细协议和安全行为见 [`src/firmware/hid_bridge/README.md`](src/firmware/hid_bridge/README.md)。
+当前固件**尚未在 N16R8 实机上编译或烧录**，需要先安装 `arduino-cli` 和 ESP32 core 3.3.x。默认使用绝对 HID 坐标，Android 是否支持必须实测；不支持时用 `USE_ABS_MOUSE=0` 构建相对鼠标版本，但相对构建不适合编排：它不编译 `tap`/`hold`/`swipe`，`tests/e2e/e2e_agent.py` 在启动时读取 `status.mode`，发现 `rel` 会直接报错并提示改用绝对构建；手动 `move`/`scroll` 仍可用。详细协议和安全行为见 [`src/firmware/hid_bridge/README.md`](src/firmware/hid_bridge/README.md)。
 
 ## 接收接口
 
