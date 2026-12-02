@@ -175,7 +175,7 @@ def build_parser():
     key.add_argument("combo")
 
     raw = sub.add_parser("raw")
-    raw.add_argument("command")
+    raw.add_argument("raw_text")
     return parser
 
 
@@ -219,7 +219,7 @@ def main():
             elif args.command == "key":
                 print(bridge.send(f"key {args.combo}"))
             elif args.command == "raw":
-                print(bridge.send(args.command))
+                print(bridge.send(args.raw_text))
     except (BridgeError, OSError, ValueError) as error:
         sys.exit(str(error))
 

@@ -1,0 +1,15 @@
+{
+  "tid": "t017",
+  "attempt": 1,
+  "execution_id": "71686a5d16b84446b57dea43aee4d13c",
+  "status": "done",
+  "branch": "t017_hid_cli_raw_dispatch",
+  "base_sha": "265b67452580fd97416710e1afa96c52558043db",
+  "spec_source_sha": "265b67452580fd97416710e1afa96c52558043db",
+  "tests": "249 项 Python 单测（新增 4 项 raw 分派与 README 用例）、Python 语法、Android Debug 构建与 lint、模板契约 389 通过 / 1 跳过、Markdown 与 diff 检查通过。",
+  "blackbox": "真机 `tests/e2e/test_testapp.py` 未执行（ADB 无设备）；CLI 分派与发送由本地 TCP 替身覆盖。",
+  "review": "single 级共 2 轮。第 1 轮 PASS（1 条 minor），修复后第 2 轮 PASS（`cb94d59c5de385ae`），零新增 finding，AC 全部 TICK-VALID。",
+  "review_scope": "cb94d59c5de385ae",
+  "pending": [],
+  "findings": []
+}
