@@ -1,0 +1,17 @@
+{
+  "tid": "t032",
+  "attempt": 1,
+  "execution_id": "d2637650ce0942a2b1ce8cab74215817",
+  "status": "done",
+  "branch": "t032_rel_mouse_auto_move",
+  "base_sha": "ae6e8a3fe4494763f8884de770d8b8cdf85009dd",
+  "spec_source_sha": "ae6e8a3fe4494763f8884de770d8b8cdf85009dd",
+  "tests": "Python 语法、362 项单测（含新增相对鼠标 `RelativePointer`、CLI `tap`/`swipe`/`hold` 及 `HidGestures` `rel` 模式 11 项测试）、Android JVM 单测与 Debug 构建/lint、模板契约 393 通过 / 1 跳过。",
+  "blackbox": "魅族 20 确定性黑盒回归 `test_testapp.py` 11/11 通过；魅族 20 + 独立 BLE HID 板子实测 `hid_client.py` `tap`/`type`/`swipe`/`hold` 与 `AgentRuntime` 4 步完成「打开表单并输入 `Fei99`」均准确命中。",
+  "review": "code 与 test 双路 Round 2 均 PASS，Round 1 的 4 条 minor finding 已全部修复验证，Round 2 零新 finding，5 条 AC 均为 TICK-VALID。",
+  "review_scope": "69dd3dbeec9ed680",
+  "pending": [
+    "p031"
+  ],
+  "findings": []
+}

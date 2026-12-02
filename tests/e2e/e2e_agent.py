@@ -49,7 +49,7 @@ from agent_runtime import (
     workbuddy_config,
 )
 from chinese_input import ChineseInputError, ChineseInputRouter
-from hid_client import BridgeError, HidBridge
+from hid_client import BridgeError, HidBridge, RelativePointer
 
 STATE_DIR = ROOT / ".gradle" / "screen_receiver"
 E2E_DIR = ROOT / ".gradle" / "e2e"
@@ -396,11 +396,7 @@ class HidGestures:
         self.adb = adb
         self.bridge = bridge
         self.mode = hid_firmware_mode(bridge)
-        if self.mode != "abs":
-            raise E2EError(
-                f"HID 固件为相对模式（{self.mode}），编排 tap/长按/swipe 需要"
-                "绝对鼠标构建（USE_ABS_MOUSE=1）；相对构建请使用 hid_client 手动命令"
-            )
+        self._relative: RelativePointer | None = None
         self.router = ChineseInputRouter(
             ascii_sender=bridge.type_text,
             key_sender=lambda combo: bridge.send(f"key {combo}"),
@@ -408,14 +404,28 @@ class HidGestures:
             strategy="auto",
         )
 
+    def _pointer(self, width, height):
+        if self._relative is None or (self._relative.width, self._relative.height) != (int(width), int(height)):
+            self._relative = RelativePointer(self.bridge, width=width, height=height)
+        return self._relative
+
     def tap(self, nx, ny, width, height):
-        self.bridge.tap(nx, ny)
+        if self.mode == "rel":
+            self._pointer(width, height).tap(nx, ny)
+        else:
+            self.bridge.tap(nx, ny)
 
     def long_press(self, nx, ny, width, height):
-        self.bridge.hold(nx, ny, 650)
+        if self.mode == "rel":
+            self._pointer(width, height).hold(nx, ny, 650)
+        else:
+            self.bridge.hold(nx, ny, 650)
 
     def swipe(self, nx, ny, nx2, ny2, duration, width, height):
-        self.bridge.swipe(nx, ny, nx2, ny2, duration)
+        if self.mode == "rel":
+            self._pointer(width, height).swipe(nx, ny, nx2, ny2, duration)
+        else:
+            self.bridge.swipe(nx, ny, nx2, ny2, duration)
 
     def input_text(self, text):
         package = self.adb.current_package()

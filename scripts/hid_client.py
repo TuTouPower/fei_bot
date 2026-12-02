@@ -2,9 +2,11 @@
 import argparse
 import json
 import logging
+import math
 import os
 import socket
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -13,6 +15,15 @@ logger = logging.getLogger(__name__)
 # Matches aifei::kMaxLineBytes in src/firmware/hid_bridge/protocol.h: the whole
 # "<id> <command>" request line, excluding the newline.
 MAX_REQUEST_BYTES = 512
+DEFAULT_REL_SCREEN_WIDTH = 1080
+DEFAULT_REL_SCREEN_HEIGHT = 2400
+DEFAULT_REL_GAIN = 2.04167
+REL_LINEAR_AXIS_STEP = 4
+REL_LINEAR_DIAG_STEP = 2
+REL_MAX_AXIS_CHUNK = 600
+REL_MAX_DIAG_CHUNK = 300
+REL_HOME_DELTA = -656
+REL_HOME_STEP = 40
 
 
 class BridgeError(Exception):
@@ -161,11 +172,188 @@ class HidBridge:
         return self.send("type " + text)
 
 
+def parse_screen_size(text):
+    """解析 WIDTHxHEIGHT 格式的屏幕分辨率。"""
+    parts = str(text).lower().split("x")
+    if len(parts) != 2:
+        raise ValueError(f"屏幕分辨率格式应为 WIDTHxHEIGHT: {text!r}")
+    width, height = int(parts[0]), int(parts[1])
+    if width <= 0 or height <= 0:
+        raise ValueError(f"屏幕分辨率必须为正整数: {text!r}")
+    return width, height
+
+
+class RelativePointer:
+    """在相对鼠标模式下把归一化目标手势转换为有界步长移动序列。"""
+
+    def __init__(
+        self,
+        bridge,
+        width=DEFAULT_REL_SCREEN_WIDTH,
+        height=DEFAULT_REL_SCREEN_HEIGHT,
+        gain=None,
+        cursor_reader=None,
+        tolerance_px=6.0,
+        max_corrections=3,
+    ):
+        if width <= 0 or height <= 0:
+            raise ValueError(f"屏幕尺寸必须为正数: {width}x{height}")
+        if gain is None:
+            raw_gain = os.environ.get("AIFEI_REL_MOUSE_GAIN", "").strip()
+            gain = float(raw_gain) if raw_gain else DEFAULT_REL_GAIN
+        else:
+            gain = float(gain)
+        if gain <= 0:
+            raise ValueError(f"相对鼠标增益必须大于 0: {gain}")
+        self.bridge = bridge
+        self.width = int(width)
+        self.height = int(height)
+        self.gain = gain
+        self.cursor_reader = cursor_reader
+        self.tolerance_px = float(tolerance_px)
+        self.max_corrections = int(max_corrections)
+        self._cursor_counts = None
+        self._max_counts = (round(self.width / self.gain), round(self.height / self.gain))
+
+    @staticmethod
+    def _clamp_norm(value):
+        return max(0.0, min(1000.0, float(value)))
+
+    def target_counts(self, nx, ny):
+        px = self._clamp_norm(nx) / 1000.0 * self.width
+        py = self._clamp_norm(ny) / 1000.0 * self.height
+        tx = min(self._max_counts[0], max(0, round(px / self.gain)))
+        ty = min(self._max_counts[1], max(0, round(py / self.gain)))
+        return tx, ty
+
+    def home(self):
+        """用两次大步左上角移动把光标归零到 (0, 0)，避免固件 home 连发溢出 BLE 队列。"""
+        self.bridge.send(f"move {REL_HOME_DELTA} {REL_HOME_DELTA} {REL_HOME_STEP}")
+        time.sleep(0.03)
+        self.bridge.send(f"move {REL_HOME_DELTA} {REL_HOME_DELTA} {REL_HOME_STEP}")
+        time.sleep(0.03)
+        self._cursor_counts = (0, 0)
+
+    def _move_axis_counts(self, dx, dy, step=REL_LINEAR_AXIS_STEP):
+        for axis_name, delta in (("x", dx), ("y", dy)):
+            remaining = int(delta)
+            while remaining != 0:
+                chunk = max(-REL_MAX_AXIS_CHUNK, min(REL_MAX_AXIS_CHUNK, remaining))
+                if axis_name == "x":
+                    self.bridge.send(f"move {chunk} 0 {step}")
+                else:
+                    self.bridge.send(f"move 0 {chunk} {step}")
+                remaining -= chunk
+
+    def _move_diag_counts(self, dx, dy, step=REL_LINEAR_DIAG_STEP):
+        dx = int(dx)
+        dy = int(dy)
+        if dx == 0 or dy == 0:
+            self._move_axis_counts(dx, dy, step=REL_LINEAR_AXIS_STEP)
+            return
+        segments = max(
+            math.ceil(abs(dx) / REL_MAX_DIAG_CHUNK),
+            math.ceil(abs(dy) / REL_MAX_DIAG_CHUNK),
+        )
+        sent_x = 0
+        sent_y = 0
+        for idx in range(1, segments + 1):
+            next_x = round(dx * idx / segments)
+            next_y = round(dy * idx / segments)
+            self.bridge.send(f"move {next_x - sent_x} {next_y - sent_y} {step}")
+            sent_x = next_x
+            sent_y = next_y
+
+    def _calibrate(self, tx, ty):
+        target_px = (tx * self.gain, ty * self.gain)
+        for _ in range(self.max_corrections):
+            ax, ay = self.cursor_reader()
+            err_x = target_px[0] - ax
+            err_y = target_px[1] - ay
+            if math.hypot(err_x, err_y) <= self.tolerance_px:
+                return
+            cdx = round(err_x / self.gain)
+            cdy = round(err_y / self.gain)
+            if cdx == 0 and cdy == 0:
+                break
+            self._move_axis_counts(cdx, cdy)
+        ax, ay = self.cursor_reader()
+        err = math.hypot(target_px[0] - ax, target_px[1] - ay)
+        if err > self.tolerance_px:
+            self._cursor_counts = None
+            raise BridgeError(f"相对鼠标校准超限: 偏差 {err:.1f} px > {self.tolerance_px} px")
+
+    def move_to(self, nx, ny):
+        tx, ty = self.target_counts(nx, ny)
+        if self._cursor_counts is None:
+            self.home()
+        dx = tx - self._cursor_counts[0]
+        dy = ty - self._cursor_counts[1]
+        if dx or dy:
+            self._move_axis_counts(dx, dy)
+        self._cursor_counts = (tx, ty)
+        if self.cursor_reader is not None:
+            self._calibrate(tx, ty)
+
+    def _cleanup_held_on_error(self):
+        self._cursor_counts = None
+        try:
+            self.bridge.send("release")
+        except (BridgeError, OSError):
+            pass
+
+    def tap(self, nx, ny):
+        try:
+            self.move_to(nx, ny)
+            return self.bridge.send("click")
+        except (BridgeError, OSError):
+            self._cursor_counts = None
+            raise
+
+    def hold(self, nx, ny, ms=650):
+        pressed = False
+        try:
+            self.move_to(nx, ny)
+            self.bridge.send("press")
+            pressed = True
+            time.sleep(max(0.0, float(ms) / 1000.0))
+            return self.bridge.send("release")
+        except (BridgeError, OSError):
+            if pressed:
+                self._cleanup_held_on_error()
+            else:
+                self._cursor_counts = None
+            raise
+
+    def swipe(self, nx1, ny1, nx2, ny2, duration=350):
+        pressed = False
+        try:
+            self.move_to(nx1, ny1)
+            tx2, ty2 = self.target_counts(nx2, ny2)
+            sdx = tx2 - self._cursor_counts[0]
+            sdy = ty2 - self._cursor_counts[1]
+            self.bridge.send("press")
+            pressed = True
+            if sdx or sdy:
+                self._move_diag_counts(sdx, sdy)
+            else:
+                time.sleep(max(0.0, float(duration) / 1000.0))
+            self._cursor_counts = (tx2, ty2)
+            return self.bridge.send("release")
+        except (BridgeError, OSError):
+            if pressed:
+                self._cleanup_held_on_error()
+            else:
+                self._cursor_counts = None
+            raise
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description="AI Fei ESP32 HID bridge client")
     parser.add_argument("--host")
     parser.add_argument("--port")
     parser.add_argument("--token")
+    parser.add_argument("--screen", default=f"{DEFAULT_REL_SCREEN_WIDTH}x{DEFAULT_REL_SCREEN_HEIGHT}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     for name in ("ping", "reset", "status", "home", "homescreen", "back", "press", "release", "click"):
@@ -209,47 +397,54 @@ def build_parser():
     return parser
 
 
+_SIMPLE_CLI_COMMANDS = frozenset(
+    {"ping", "reset", "home", "homescreen", "back", "press", "release", "click"}
+)
+
+
+def _dispatch_gesture(bridge, args):
+    status = bridge.status()
+    mode = status.get("mode") if isinstance(status, dict) else None
+    if mode == "abs":
+        target = bridge
+    elif mode == "rel":
+        width, height = parse_screen_size(args.screen)
+        target = RelativePointer(bridge, width=width, height=height)
+    else:
+        raise BridgeError(f"无法识别的 HID 模式: {status!r}")
+    if args.command == "tap":
+        return target.tap(args.x, args.y)
+    if args.command == "swipe":
+        return target.swipe(args.x1, args.y1, args.x2, args.y2, args.duration)
+    return target.hold(args.x, args.y, args.ms)
+
+
+def _run_cli_command(bridge, args):
+    if args.command in _SIMPLE_CLI_COMMANDS:
+        return bridge.send(args.command)
+    if args.command == "status":
+        return json.dumps(bridge.status(), ensure_ascii=False, indent=2)
+    if args.command in ("tap", "swipe", "hold"):
+        return _dispatch_gesture(bridge, args)
+    if args.command == "move":
+        return bridge.send(f"move {args.dx} {args.dy}")
+    if args.command == "press-for":
+        return bridge.send(f"press_for {args.ms}")
+    if args.command == "scroll":
+        return bridge.send(f"scroll {args.v} {args.h}")
+    if args.command == "type":
+        return bridge.type_text(args.text)
+    if args.command == "key":
+        return bridge.send(f"key {args.combo}")
+    return bridge.send(args.raw_text)
+
+
 def main():
     args = build_parser().parse_args()
     try:
         host, port, token = bridge_config(args.host, args.port, args.token)
         with HidBridge(host, port, token) as bridge:
-            if args.command == "ping":
-                print(bridge.send("ping"))
-            elif args.command == "status":
-                print(json.dumps(bridge.status(), ensure_ascii=False, indent=2))
-            elif args.command == "reset":
-                print(bridge.send("reset"))
-            elif args.command == "home":
-                print(bridge.send("home"))
-            elif args.command == "homescreen":
-                print(bridge.send("homescreen"))
-            elif args.command == "back":
-                print(bridge.send("back"))
-            elif args.command == "press":
-                print(bridge.send("press"))
-            elif args.command == "release":
-                print(bridge.send("release"))
-            elif args.command == "click":
-                print(bridge.send("click"))
-            elif args.command == "tap":
-                print(bridge.tap(args.x, args.y))
-            elif args.command == "swipe":
-                print(bridge.swipe(args.x1, args.y1, args.x2, args.y2, args.duration))
-            elif args.command == "hold":
-                print(bridge.hold(args.x, args.y, args.ms))
-            elif args.command == "move":
-                print(bridge.send(f"move {args.dx} {args.dy}"))
-            elif args.command == "press-for":
-                print(bridge.send(f"press_for {args.ms}"))
-            elif args.command == "scroll":
-                print(bridge.send(f"scroll {args.v} {args.h}"))
-            elif args.command == "type":
-                print(bridge.type_text(args.text))
-            elif args.command == "key":
-                print(bridge.send(f"key {args.combo}"))
-            elif args.command == "raw":
-                print(bridge.send(args.raw_text))
+            print(_run_cli_command(bridge, args))
     except (BridgeError, OSError, ValueError) as error:
         sys.exit(str(error))
 

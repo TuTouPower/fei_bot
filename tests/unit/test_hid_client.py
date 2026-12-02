@@ -474,3 +474,301 @@ def test_close_releases_socket_when_reader_close_fails():
 
     bridge.close()
     sock.close.assert_called_once_with()
+
+
+def _fake_rel_bridge():
+    bridge = Mock()
+    bridge.status.return_value = {"mode": "rel", "ble": "ok"}
+    sent = []
+
+    def send(cmd):
+        sent.append(cmd)
+        return "ok"
+
+    bridge.send.side_effect = send
+    return bridge, sent
+
+
+def test_relative_pointer_tap_homes_once_tracks_cursor_and_clamps(monkeypatch):
+    monkeypatch.setattr(hid_client.time, "sleep", lambda *_: None)
+    bridge, sent = _fake_rel_bridge()
+    pointer = hid_client.RelativePointer(bridge, width=1080, height=2400, gain=2.0)
+
+    pointer.tap(500, 500)
+    # 500/1000 * 1080 / 2.0 = 270; 500/1000 * 2400 / 2.0 = 600
+    assert sent == [
+        "move -656 -656 40",
+        "move -656 -656 40",
+        "move 270 0 4",
+        "move 0 600 4",
+        "click",
+    ]
+
+    sent.clear()
+    # Clamping (-50, 1200) -> (0, 1000) -> counts (0, 1200); delta from (270, 600) is (-270, +600)
+    pointer.tap(-50, 1200)
+    assert sent == [
+        "move -270 0 4",
+        "move 0 600 4",
+        "click",
+    ]
+
+
+def test_relative_pointer_chunks_large_moves_within_firmware_limits(monkeypatch):
+    monkeypatch.setattr(hid_client.time, "sleep", lambda *_: None)
+    bridge, sent = _fake_rel_bridge()
+    pointer = hid_client.RelativePointer(bridge, width=1080, height=2400, gain=1.0)
+
+    pointer.tap(1000, 1000)
+    assert sent == [
+        "move -656 -656 40",
+        "move -656 -656 40",
+        "move 600 0 4",
+        "move 480 0 4",
+        "move 0 600 4",
+        "move 0 600 4",
+        "move 0 600 4",
+        "move 0 600 4",
+        "click",
+    ]
+
+
+def test_relative_pointer_hold_and_diagonal_swipe(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(hid_client.time, "sleep", sleeps.append)
+    bridge, sent = _fake_rel_bridge()
+    pointer = hid_client.RelativePointer(bridge, width=1000, height=2000, gain=2.0)
+
+    pointer.hold(500, 500, ms=700)
+    assert sent == [
+        "move -656 -656 40",
+        "move -656 -656 40",
+        "move 250 0 4",
+        "move 0 500 4",
+        "press",
+        "release",
+    ]
+    assert pytest.approx(0.7, rel=1e-3) in sleeps
+
+    sent.clear()
+    # From (250, 500) swipe to (750, 1000) -> target counts (375, 1000), delta (125, 500) -> 2 diag chunks
+    pointer.swipe(500, 500, 750, 1000)
+    assert sent[:3] == ["press", "move 62 250 2", "move 63 250 2"]
+    assert sent[3] == "release"
+
+
+def test_relative_pointer_error_releases_held_button_and_invalidates_origin(monkeypatch):
+    monkeypatch.setattr(hid_client.time, "sleep", lambda *_: None)
+    bridge = Mock()
+    sent = []
+
+    def send(cmd):
+        sent.append(cmd)
+        if cmd.startswith("move 108"):
+            raise BridgeError("err phone ble unavailable")
+        return "ok"
+
+    bridge.send.side_effect = send
+    pointer = hid_client.RelativePointer(bridge, width=1000, height=2000, gain=2.0)
+
+    with pytest.raises(BridgeError, match="err phone ble unavailable"):
+        pointer.swipe(100, 100, 750, 1000)
+
+    assert "press" in sent
+    assert sent[-1] == "release"
+
+    # Next gesture must re-home because cursor position was invalidated
+    bridge.send.side_effect = lambda cmd: sent.append(cmd) or "ok"
+    sent.clear()
+    pointer.tap(500, 500)
+    assert sent[:2] == ["move -656 -656 40", "move -656 -656 40"]
+
+
+def test_relative_pointer_closed_loop_correction_and_limit(monkeypatch):
+    monkeypatch.setattr(hid_client.time, "sleep", lambda *_: None)
+    bridge, sent = _fake_rel_bridge()
+    readings = iter([(490.0, 990.0), (500.0, 1000.0)])
+    pointer = hid_client.RelativePointer(
+        bridge,
+        width=1000,
+        height=2000,
+        gain=2.0,
+        cursor_reader=lambda: next(readings),
+        tolerance_px=4.0,
+        max_corrections=3,
+    )
+    pointer.tap(500, 500)
+    assert sent == [
+        "move -656 -656 40",
+        "move -656 -656 40",
+        "move 250 0 4",
+        "move 0 500 4",
+        "move 5 0 4",
+        "move 0 5 4",
+        "click",
+    ]
+
+    sent.clear()
+    bad_pointer = hid_client.RelativePointer(
+        bridge,
+        width=1000,
+        height=2000,
+        gain=2.0,
+        cursor_reader=lambda: (0.0, 0.0),
+        tolerance_px=4.0,
+        max_corrections=2,
+    )
+    with pytest.raises(BridgeError, match="校准超限"):
+        bad_pointer.tap(500, 500)
+    assert "click" not in sent
+
+    # Even when residual error is < 0.5 count (cdx=cdy=0) but > small tolerance_px, must still fail
+    sent.clear()
+    subcount_pointer = hid_client.RelativePointer(
+        bridge,
+        width=1000,
+        height=2000,
+        gain=2.0,
+        cursor_reader=lambda: (499.2, 1000.0),
+        tolerance_px=0.5,
+        max_corrections=2,
+    )
+    with pytest.raises(BridgeError, match="校准超限"):
+        subcount_pointer.tap(500, 500)
+    assert "click" not in sent
+
+
+def test_relative_pointer_press_failure_invalidates_origin_without_spurious_release(monkeypatch):
+    monkeypatch.setattr(hid_client.time, "sleep", lambda *_: None)
+    bridge = Mock()
+    sent = []
+
+    def send(cmd):
+        sent.append(cmd)
+        if cmd == "press":
+            raise BridgeError("err phone ble unavailable")
+        return "ok"
+
+    bridge.send.side_effect = send
+    pointer = hid_client.RelativePointer(bridge, width=1000, height=2000, gain=2.0)
+
+    with pytest.raises(BridgeError, match="err phone ble unavailable"):
+        pointer.hold(500, 500)
+
+    assert sent[-1] == "press"
+    assert "release" not in sent
+    assert pointer._cursor_counts is None
+
+
+def test_cli_tap_in_relative_mode_moves_and_clicks(monkeypatch, capsys):
+    monkeypatch.setattr(hid_client.time, "sleep", lambda *_: None)
+
+    def handler(conn, reader, lines):
+        while raw := reader.readline():
+            line = raw.decode("utf-8").strip()
+            lines.append(line)
+            if line.startswith("hello "):
+                conn.sendall(b"ok hello\n")
+                continue
+            req_id, _, cmd = line.partition(" ")
+            if cmd == "status":
+                conn.sendall(f'{req_id} ok {{"mode": "rel", "ble": "ok"}}\n'.encode("utf-8"))
+            else:
+                conn.sendall(f"{req_id} ok\n".encode("utf-8"))
+
+    server = FakeFirmwareServer(handler)
+    try:
+        _run_cli(
+            monkeypatch,
+            [
+                "--host", "127.0.0.1", "--port", str(server.port), "--token", "cli-tok",
+                "--screen", "1000x2000",
+                "tap", "500", "500",
+            ],
+        )
+        monkeypatch.setenv("AIFEI_REL_MOUSE_GAIN", "2.0")
+        hid_client.main()
+        captured = capsys.readouterr()
+        assert captured.out.strip() == "ok"
+        assert server.received_lines == [
+            "hello cli-tok",
+            "1 status",
+            "2 move -656 -656 40",
+            "3 move -656 -656 40",
+            "4 move 250 0 4",
+            "5 move 0 500 4",
+            "6 click",
+        ]
+    finally:
+        server.close()
+
+
+def test_cli_tap_in_abs_mode_sends_abs_tap_and_unknown_mode_fails(monkeypatch, capsys):
+    def abs_handler(conn, reader, lines):
+        while raw := reader.readline():
+            line = raw.decode("utf-8").strip()
+            lines.append(line)
+            if line.startswith("hello "):
+                conn.sendall(b"ok hello\n")
+                continue
+            req_id, _, cmd = line.partition(" ")
+            if cmd == "status":
+                conn.sendall(f'{req_id} ok {{"mode": "abs"}}\n'.encode("utf-8"))
+            else:
+                conn.sendall(f"{req_id} ok\n".encode("utf-8"))
+
+    server = FakeFirmwareServer(abs_handler)
+    try:
+        _run_cli(
+            monkeypatch,
+            ["--host", "127.0.0.1", "--port", str(server.port), "--token", "cli-tok", "tap", "500", "500"],
+        )
+        hid_client.main()
+        assert capsys.readouterr().out.strip() == "ok"
+        assert server.received_lines == ["hello cli-tok", "1 status", "2 tap 16384 16384"]
+    finally:
+        server.close()
+
+    def bad_handler(conn, reader, lines):
+        while raw := reader.readline():
+            line = raw.decode("utf-8").strip()
+            lines.append(line)
+            if line.startswith("hello "):
+                conn.sendall(b"ok hello\n")
+                continue
+            req_id, _, cmd = line.partition(" ")
+            conn.sendall(f'{req_id} ok {{"mode": "unknown"}}\n'.encode("utf-8"))
+
+    bad_server = FakeFirmwareServer(bad_handler)
+    try:
+        _run_cli(
+            monkeypatch,
+            ["--host", "127.0.0.1", "--port", str(bad_server.port), "--token", "cli-tok", "tap", "500", "500"],
+        )
+        with pytest.raises(SystemExit) as excinfo:
+            hid_client.main()
+        assert "无法识别的 HID 模式" in str(excinfo.value)
+    finally:
+        bad_server.close()
+
+    def list_handler(conn, reader, lines):
+        while raw := reader.readline():
+            line = raw.decode("utf-8").strip()
+            lines.append(line)
+            if line.startswith("hello "):
+                conn.sendall(b"ok hello\n")
+                continue
+            req_id, _, _ = line.partition(" ")
+            conn.sendall(f"{req_id} ok []\n".encode("utf-8"))
+
+    list_server = FakeFirmwareServer(list_handler)
+    try:
+        _run_cli(
+            monkeypatch,
+            ["--host", "127.0.0.1", "--port", str(list_server.port), "--token", "cli-tok", "tap", "500", "500"],
+        )
+        with pytest.raises(SystemExit) as excinfo:
+            hid_client.main()
+        assert "无法识别的 HID 模式" in str(excinfo.value)
+    finally:
+        list_server.close()
