@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 import argparse
 import json
+import logging
 import os
 import socket
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+logger = logging.getLogger(__name__)
 
 # Matches aifei::kMaxLineBytes in src/firmware/hid_bridge/protocol.h: the whole
 # "<id> <command>" request line, excluding the newline.
@@ -61,22 +63,38 @@ class HidBridge:
         self.close()
 
     def connect(self):
-        self.socket = socket.create_connection((self.host, self.port), timeout=self.timeout)
-        self.socket.settimeout(self.timeout)
-        self.reader = self.socket.makefile("rb")
-        self.socket.sendall(f"hello {self.token}\n".encode("utf-8"))
-        reply = self._readline()
-        if reply != "ok hello":
-            self.close()
-            raise BridgeError(f"鉴权失败: {reply}")
+        try:
+            self.socket = socket.create_connection((self.host, self.port), timeout=self.timeout)
+            self.socket.settimeout(self.timeout)
+            self.reader = self.socket.makefile("rb")
+            self.socket.sendall(f"hello {self.token}\n".encode("utf-8"))
+            reply = self._readline()
+            if reply != "ok hello":
+                raise BridgeError(f"鉴权失败: {reply}")
+        except Exception:
+            try:
+                self.close()
+            except Exception as cleanup_error:
+                logger.warning("清理 HID 连接失败: %s", cleanup_error)
+            raise
 
     def close(self):
-        if self.reader is not None:
-            self.reader.close()
-            self.reader = None
-        if self.socket is not None:
-            self.socket.close()
-            self.socket = None
+        reader, self.reader = self.reader, None
+        sock, self.socket = self.socket, None
+        error = None
+        if reader is not None:
+            try:
+                reader.close()
+            except Exception as close_error:
+                error = close_error
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception as close_error:
+                if error is None:
+                    error = close_error
+        if error is not None:
+            raise error
 
     def _readline(self):
         raw = self.reader.readline()

@@ -1,0 +1,15 @@
+{
+  "tid": "t027",
+  "attempt": 1,
+  "execution_id": "9cda41a7d58b4fc887164fc2a4f07d9e",
+  "status": "done",
+  "branch": "t027_agent_startup_resource_cleanup",
+  "base_sha": "2bd07e1575a334ea9ec47e5a4035cbc994c632e6",
+  "spec_source_sha": "2bd07e1575a334ea9ec47e5a4035cbc994c632e6",
+  "tests": "Python 语法通过；`pytest tests/unit` 283 项通过；两模块 Debug 构建与 lint 通过；模板契约 389 项通过（1 项跳过）；新增启动/清理与 HID 握手故障注入用例均先红后绿。",
+  "blackbox": "真机队列占用，本轮未运行；按用户指示以离线故障注入测试验收，AC-001 与 AC-002 均已覆盖，真机黑盒待补跑。",
+  "review": "代码与测试双审阅第 3 轮 PASS，零 finding；前两轮 3 条 minor 已修并复验，两条 AC 均独立复核通过。",
+  "review_scope": "816cc2223c7cf293",
+  "pending": [],
+  "findings": []
+}

@@ -1,6 +1,8 @@
 import json
 import subprocess
 import time
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -485,3 +487,251 @@ def test_mock_bridge_status_reports_absolute_mode():
     reply = MockBridge(adb).run("status")
     assert reply.startswith("ok ")
     assert json.loads(reply[3:])["mode"] == "abs"
+
+
+class _StartupAdb:
+    def __init__(self, stop_error=None):
+        self.stop_error = stop_error
+        self.calls = []
+
+    def require_device(self):
+        pass
+
+    def is_unlocked(self):
+        return True
+
+    def ensure_test_app(self):
+        pass
+
+    def ensure_accessibility(self):
+        pass
+
+    def _send_testapp_text(self, text):
+        return "ok"
+
+    def stop_sharing(self):
+        self.calls.append("stop_sharing")
+        if self.stop_error is not None:
+            raise self.stop_error
+
+
+class _StartupBridge:
+    def __init__(self, connect_error=None, close_error=None):
+        self.connect_error = connect_error
+        self.close_error = close_error
+        self.calls = []
+
+    def connect(self):
+        self.calls.append("connect")
+        if self.connect_error is not None:
+            raise self.connect_error
+
+    def status(self):
+        self.calls.append("status")
+        return {"mode": "abs"}
+
+    def type_text(self, text):
+        return "ok"
+
+    def send(self, command):
+        return "ok"
+
+    def close(self):
+        self.calls.append("close")
+        if self.close_error is not None:
+            raise self.close_error
+
+
+class _StartupReceiver:
+    def __init__(self, terminate_error=None, wait_error=None):
+        self.terminate_error = terminate_error
+        self.wait_error = wait_error
+        self.calls = []
+
+    def terminate(self):
+        self.calls.append("terminate")
+        if self.terminate_error is not None:
+            raise self.terminate_error
+
+    def wait(self, timeout=None):
+        self.calls.append(("wait", timeout))
+        if self.wait_error is not None:
+            raise self.wait_error
+
+
+def _startup_args(**overrides):
+    values = {
+        "goal": "打开测试 App",
+        "max_steps": 1,
+        "stuck_threshold": 3,
+        "max_recoveries": 1,
+        "vision_only": False,
+        "serial": None,
+        "state_dir": Path("state"),
+        "keep_current": True,
+        "keep_sharing": False,
+        "allow_risky": False,
+        "executor": "hid",
+        "hid_host": "127.0.0.1",
+        "hid_port": 1,
+        "hid_token": "tok",
+        "summary_json": None,
+    }
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def _install_startup_stubs(
+    monkeypatch,
+    *,
+    adb=None,
+    bridge=None,
+    receiver=None,
+    borrowed=False,
+    start_error=None,
+    wait_error=None,
+    ensure_error=None,
+):
+    import e2e_agent
+
+    adb = adb or _StartupAdb()
+    bridge = bridge or _StartupBridge()
+    receiver = receiver or _StartupReceiver()
+    starts = []
+
+    class _WorkBuddy:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def check(self):
+            pass
+
+    monkeypatch.setattr(e2e_agent, "Adb", lambda serial: adb)
+    monkeypatch.setattr(e2e_agent, "workbuddy_config", lambda: ("", "", ""))
+    monkeypatch.setattr(e2e_agent, "WorkBuddy", _WorkBuddy)
+    monkeypatch.setattr(e2e_agent, "pairing_config", lambda state_dir: {})
+    monkeypatch.setattr(e2e_agent, "receiver_running", lambda pairing: borrowed)
+    monkeypatch.setattr(e2e_agent, "hid_config", lambda args: ("127.0.0.1", 1, "tok"))
+    monkeypatch.setattr(e2e_agent, "HidBridge", lambda *args: bridge)
+
+    def start(state_dir):
+        starts.append(state_dir)
+        if start_error is not None:
+            raise start_error
+        return receiver
+
+    def wait(pairing):
+        if wait_error is not None:
+            raise wait_error
+
+    def frame_after_start(*args):
+        if ensure_error is not None:
+            raise ensure_error
+        return SimpleNamespace(sequence=0)
+
+    monkeypatch.setattr(e2e_agent, "start_receiver", start)
+    monkeypatch.setattr(e2e_agent, "wait_receiver", wait)
+    monkeypatch.setattr(e2e_agent, "ensure_frame_after_start", frame_after_start)
+    return SimpleNamespace(adb=adb, bridge=bridge, receiver=receiver, starts=starts)
+
+
+def test_receiver_ready_failure_releases_connected_hid_and_owned_receiver(monkeypatch):
+    import e2e_agent
+
+    harness = _install_startup_stubs(monkeypatch, wait_error=E2EError("接收端没有启动"))
+
+    with pytest.raises(E2EError, match="接收端没有启动"):
+        e2e_agent.execute_goal(_startup_args())
+
+    assert harness.bridge.calls == ["connect", "status", "close"]
+    assert harness.receiver.calls == ["terminate", ("wait", 5)]
+    assert harness.adb.calls == ["stop_sharing"]
+
+
+def test_receiver_spawn_failure_releases_connected_hid_without_touching_receiver(monkeypatch):
+    import e2e_agent
+
+    harness = _install_startup_stubs(monkeypatch, start_error=OSError("spawn failed"))
+
+    with pytest.raises(OSError, match="spawn failed"):
+        e2e_agent.execute_goal(_startup_args())
+
+    assert harness.starts == [Path("state")]
+    assert harness.bridge.calls == ["connect", "status", "close"]
+    assert harness.receiver.calls == []
+
+
+def test_hid_connection_failure_skips_receiver_and_closes_bridge(monkeypatch):
+    import e2e_agent
+
+    bridge = _StartupBridge(connect_error=BridgeError("鉴权失败: err auth"))
+    harness = _install_startup_stubs(monkeypatch, bridge=bridge)
+
+    with pytest.raises(BridgeError, match="鉴权失败"):
+        e2e_agent.execute_goal(_startup_args())
+
+    assert harness.starts == []
+    assert bridge.calls == ["connect", "close"]
+    assert harness.receiver.calls == []
+
+
+def test_borrowed_receiver_is_not_terminated_when_startup_fails(monkeypatch):
+    import e2e_agent
+
+    harness = _install_startup_stubs(
+        monkeypatch, borrowed=True, ensure_error=E2EError("没有收到新画面")
+    )
+
+    with pytest.raises(E2EError, match="没有收到新画面"):
+        e2e_agent.execute_goal(_startup_args())
+
+    assert harness.starts == []
+    assert harness.receiver.calls == []
+    assert harness.bridge.calls == ["connect", "status", "close"]
+
+
+def test_cleanup_failures_keep_original_error_and_attempt_every_resource(monkeypatch):
+    import e2e_agent
+
+    adb = _StartupAdb(stop_error=OSError("stop sharing failed"))
+    bridge = _StartupBridge(close_error=OSError("bridge close failed"))
+    receiver = _StartupReceiver(terminate_error=OSError("terminate failed"))
+    harness = _install_startup_stubs(
+        monkeypatch,
+        adb=adb,
+        bridge=bridge,
+        receiver=receiver,
+        wait_error=E2EError("接收端没有启动"),
+    )
+
+    with pytest.raises(E2EError, match="接收端没有启动"):
+        e2e_agent.execute_goal(_startup_args())
+
+    assert adb.calls == ["stop_sharing"]
+    assert bridge.calls == ["connect", "status", "close"]
+    assert receiver.calls == ["terminate", ("wait", 5)]
+    assert harness.starts == [Path("state")]
+
+
+def test_cleanup_failure_without_startup_error_is_visible_and_keeps_result(monkeypatch, capsys):
+    import e2e_agent
+
+    bridge = _StartupBridge(close_error=OSError("bridge close failed"))
+
+    class _Runtime:
+        def __init__(self, **kwargs):
+            pass
+
+        def run(self, goal, initial_frame=None):
+            return SimpleNamespace(status="finished", reply="完成")
+
+    harness = _install_startup_stubs(monkeypatch, bridge=bridge)
+    monkeypatch.setattr(e2e_agent, "AgentRuntime", _Runtime)
+
+    result = e2e_agent.execute_goal(_startup_args())
+
+    assert result.status == "finished"
+    assert "关闭 HID失败: bridge close failed" in capsys.readouterr().err
+    assert harness.bridge.calls == ["connect", "status", "close"]
+    assert harness.receiver.calls == ["terminate", ("wait", 5)]
+    assert harness.adb.calls == ["stop_sharing"]

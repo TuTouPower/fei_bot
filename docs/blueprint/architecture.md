@@ -36,3 +36,4 @@ fei_bot 是 Android 取屏 + Mac 决策 + ESP32 HID 执行的混合手机助手�
 - ESP32 固件的绝对 HID 坐标是否被 Android 接受，需真机验证；不可用时改用相对鼠标模式。
 - 取屏 Bitmap 通过 `CaptureSink` 交接：截图超时或共享停止时，回调已创建但未交付的 Bitmap 由 `onCancellation` 释放；同一实例重复交付不再释放，所有权只移交一次；不同实例各自释放一次。成功交付后所有权经 `withCapturedScreenshot` 的 `consume` 块交给编码逻辑，块结束（含异常）即回收。
 - HID 编排手势（`tap`/长按/`swipe`）依赖绝对坐标构建。执行器启动时读取 `status.mode`：`rel` 在发出任何手势前失败并提示改用绝对构建；未知模式直接报错拒绝启动，避免把相对移动当成绝对定位。
+- 编排启动按所有权清理：HID 连接与自启接收端由 `execute_goal` 拥有，任一启动或就绪阶段失败都回收；单项清理失败不阻断其余资源，原始失败保持可见，借用中已运行的接收端不终止。`HidBridge.connect` 在握手异常时关闭已创建的 socket 与 reader。
