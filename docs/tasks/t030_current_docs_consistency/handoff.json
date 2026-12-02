@@ -1,0 +1,15 @@
+{
+  "tid": "t030",
+  "attempt": 1,
+  "execution_id": "534a71e34122443a84b1d451d352f405",
+  "status": "done",
+  "branch": "t030_current_docs_consistency",
+  "base_sha": "2ba9a24b326f74c3c2796527029f3b12615ace94",
+  "spec_source_sha": "2ba9a24b326f74c3c2796527029f3b12615ace94",
+  "tests": "离线文档一致性 4 项通过，单元测试 292 项通过。Python 语法、Android Debug 构建和 lint 通过，模板契约 389 项通过、1 项按项目验证策略跳过。",
+  "blackbox": "真机黑盒另有队列在跑，本轮未执行，黑盒待补跑。按用户授权，以离线文档一致性测试验收 README 链接、handoff 固定 SHA 与状态区分。",
+  "review": "代码 Round 2 与测试 Round 2 均 PASS，Round 1 的 4 条 minor 全部已修，review scope 与最终交付内容一致（`review_code.md` / `review_test.md`）。",
+  "review_scope": "0c3dcafcd403c14a",
+  "pending": [],
+  "findings": []
+}

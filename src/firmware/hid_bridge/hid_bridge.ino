@@ -1,7 +1,7 @@
 // AI Fei HID bridge: ESP32-S3 USB HID mouse/keyboard for Android, with a Wi-Fi TCP command channel for the Mac.
 //
 // The board is the hands; the Mac is the brain. It executes numbered commands, reports status once per
-// second, and releases all inputs when the link drops. Build with ESP32 Arduino core 3.3.x.
+// second, and releases all inputs when the link drops. Build with ESP32 Arduino core 4.0.0.
 
 #include <Arduino.h>
 #include <WiFi.h>
