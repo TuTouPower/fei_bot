@@ -66,3 +66,7 @@ Round 1 零 finding。
 
 - 最新 App/测试 App 已安装并授予 `WRITE_SECURE_SETTINGS`；`am force-stop` 后 `enabled_accessibility_services` 清空，发送 NFC 主通道意图（`android.nfc.action.NDEF_DISCOVERED` + `aifei://wake`）后服务自动恢复绑定、前台通知出现、App 退回桌面；`screen_receiver.py serve` 后 `fetch` 获得 180540 字节 JPEG；熄屏 `Dozing`→解锁 `Awake` 正常。
 - 未完成：物理 NTAG215 贴卡与 USB 设备接入不可远程执行，shell 发送 `USB_DEVICE_ATTACHED` 被系统拒绝；通知停止广播未使通知消失，需 UI 点按复验。AC-004 继续挂 `p032`，不销账。
+
+## 真机补验记录（2026-12-03）
+
+- 模拟 NFC 后短暂出现前台通知 `id=1201`，通知栏未定位到停止按钮，配对接收端无近期帧。物理 NFC、USB 唤醒和通知停止继续挂 `p032`。

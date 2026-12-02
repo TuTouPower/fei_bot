@@ -81,3 +81,7 @@ Round 2 code/test 双轴 PASS，前轮 f001/f002/f003 已消除，4/4 AC 均 TIC
 
 - `DUAL_MODE=1` 单份固件重新编译并通过 `arduino-cli upload` 烧录到 N16R8（各段 Hash verified）；最新 App/测试 App 已安装，真机确定性回归 11/11 通过。
 - 未完成：OTG 插拔需物理线缆无法远程执行；已定位「不广播」根因为 NVS 旧配对状态，`erase_flash` 重刷后 `AI Fei Bluetooth HID` 已实测广播，但 Mac `BleakClient.connect()` 卡在需人工确认的配对弹窗、App GATT 客户端无 shell 入口，GATT 控制通道、断链释放与跨核并发压测仍未验。AC-004 仍按 `p033` 挂账，不销账。
+
+## 真机补验记录（2026-12-03）
+
+- `90bdcad` 修复私有服务注册、写特征权限、MTU 与双模 HID 初始化。魅族 20 App 直接连接 ESP32 后，错误 token 拒绝、正确 token 鉴权、重复建立 GATT 会话、串行编号指令 13/13 及连续 `ping` 50/50 均通过。OTG 插拔、断链/超时释放、跨核并发写入继续挂 `p033`。

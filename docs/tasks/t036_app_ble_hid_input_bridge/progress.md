@@ -97,3 +97,7 @@ Round 5 零 finding；code/test 双轴 PASS。
 
 - 最新 App/测试 App 已安装；确定性设备回归 11/11 通过，表单/画板/WebView 等页面可操作；手机保留 `AI Fei Bluetooth HID` 配对记录。
 - 未完成：USB 绝对与 BLE 相对落点对比需物理插拔 OTG；BLE 连接与 GATT 控制通道未建立；中文上屏三路路由、指针加速曲线与瞬态页补点属人工/硬件观察项，无法远程执行。AC-004 继续挂 `p036`，不销账。
+
+## 真机补验记录（2026-12-03）
+
+- `90bdcad` 恢复魅族 20 App 直连 ESP32 的 GATT 控制。`ble_rel` 连续 10 次 `home` 成功，`type BLE-OK` 经真实 HID 键盘写入测试 App 表单。`python3 tests/e2e/test_testapp.py` 11/11 通过。插拔与两模式指针定位、中文路由、截图和焦点契约仍挂 `p036`。

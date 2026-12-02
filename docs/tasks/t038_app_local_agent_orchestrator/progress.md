@@ -84,3 +84,7 @@ Round 2 code/test 双轴 PASS，前轮 8 条 finding 全部消除，4/4 AC 均 T
 
 - `t036`/`t037`/`t038` 代码已随 `:app:assembleDebug` 构建并安装到魅族 20；同一设备确定性回归 11/11 通过；NFC 意图模拟唤醒后可取得 180540 字节 JPEG。
 - 未完成：AC-004 要求断开 Mac 后由手机 + 外部供电 ESP32 + 硅麦完成 2 个语音发起的端到端闭环；本会话无物理麦克风、无外部供电双口操作、App 未配置 ASR/VLM Key、BLE GATT 未连接，`AgentStopHub` 真实 `HidControl` 未安装。继续挂 `p037`，不销账。
+
+## 真机补验记录（2026-12-03）
+
+- 手机通过 debug 入口直连 ESP32，基础 GATT 控制与 HID 键入见 `p036`。生产入口仍缺少 `LocalAgentController`、`VoiceBridge` 装配，也未通过 `AgentStopHub.installHid()` 接上真实执行器。语音闭环和硬急停继续挂 `p037`。
