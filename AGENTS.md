@@ -1,4 +1,4 @@
-AI 飞取屏（fei_bot）是 Android 11+ 语音 AI 手机助手仓（最终产品目标与当前运行说明见 [README.md](README.md)）：开发期遵循「当前 Mac 编排基线 → `t033`–`t038` 脱离 Mac 自承载演进」边界，任何跨模块改动不得偏离既定硬件执行与无障碍禁手势约束。
+AI 飞取屏（fei_bot）是 Android 11+ 随身语音 AI 手机助手仓（最终产品目标与当前运行说明见 [README.md](README.md)，长期需求规格见 [standalone_voice_assistant.md](docs/specs/standalone_voice_assistant.md)）：开发期遵循「Mac 调试回归基线 → 脱离电脑的单板外设 + 手机端全自承载闭环」演进边界，任何跨模块改动不得偏离既定外设硬件执行与无障碍禁手势约束。
 
 本项目使用模板仓 repo_template。此声明必须保留，消费仓不得删除。
 
