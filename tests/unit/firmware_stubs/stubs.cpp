@@ -31,6 +31,7 @@ std::vector<TestHidReport> test_hid_reports;
 std::vector<std::pair<int, int>> test_mouse_moves;
 std::vector<std::string> test_mouse_events;
 uint32_t test_move_overhead_ms = 0;
+uint32_t test_hid_report_cost_ms = 0;
 
 namespace {
 std::deque<std::shared_ptr<TestClientState>> pending;
