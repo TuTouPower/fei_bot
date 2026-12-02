@@ -65,9 +65,7 @@ class TestAdvancedListActivity : TestBaseActivity() {
             }, 800)
         }
         binding.btnSelectAll.setOnClickListener {
-            val check = adapter.selectedCount() < adapter.itemCount
-            adapter.selectAll(check)
-            binding.btnSelectAll.text = if (check) "取消全选" else "全选"
+            adapter.selectAll(!adapter.areAllVisibleSelected())
         }
         binding.btnAdvancedHome.setOnClickListener { finish() }
 
@@ -100,6 +98,7 @@ class TestAdvancedListActivity : TestBaseActivity() {
     }
 
     private fun updateStatus() {
+        binding.btnSelectAll.text = if (adapter.areAllVisibleSelected()) "取消全选" else "全选"
         binding.tvListStatus.text = "${adapter.selectedCount()} 项已选 / ${adapter.itemCount} 项可见"
     }
 
