@@ -48,6 +48,10 @@
                 android:resource="@xml/usb_device_filter" />
         </activity>
 
+        <activity
+            android:name=".ui.AgentSettingsActivity"
+            android:exported="false" />
+
         <service
             android:name=".service.AiFeiAccessibilityService"
             android:exported="true"

@@ -65,6 +65,9 @@ class MainActivity : AppCompatActivity() {
             runCatching { ReceiverPairing.fromJson(saved) }.getOrNull()
         }
         binding.btnImport.setOnClickListener { importFile.launch(arrayOf("*/*")) }
+        findViewById<View>(R.id.btnAgentSettings).setOnClickListener {
+            startActivity(Intent(this, AgentSettingsActivity::class.java))
+        }
         binding.btnAccessibility.setOnClickListener {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
