@@ -80,4 +80,4 @@ Round 2 code/test 双轴 PASS，前轮 f001/f002/f003 已消除，4/4 AC 均 TIC
 ## 真机补验记录（2026-12-02）
 
 - `DUAL_MODE=1` 单份固件重新编译并通过 `arduino-cli upload` 烧录到 N16R8（各段 Hash verified）；最新 App/测试 App 已安装，真机确定性回归 11/11 通过。
-- 未完成：OTG 插拔需物理线缆无法远程执行；烧录后 15 秒 BLE 扫描未发现 `AI Fei Bluetooth HID` 广播、串口无输出，GATT 控制通道、断链释放与跨核并发压测均未验。AC-004 仍按 `p033` 挂账，不销账。
+- 未完成：OTG 插拔需物理线缆无法远程执行；已定位「不广播」根因为 NVS 旧配对状态，`erase_flash` 重刷后 `AI Fei Bluetooth HID` 已实测广播，但 Mac `BleakClient.connect()` 卡在需人工确认的配对弹窗、App GATT 客户端无 shell 入口，GATT 控制通道、断链释放与跨核并发压测仍未验。AC-004 仍按 `p033` 挂账，不销账。
