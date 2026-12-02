@@ -10,9 +10,9 @@ review_limit: "5"
 verify_limit: "5"
 diff_anchor: ""
 spec_source_sha: ""
-depends_on: "t035,t036,t037"
+depends_on: "t035,t037"
 conflicts_with: ""
-note: "路线3脱离Mac改造：端侧Agent闭环与本地持久化"
+note: "路线3脱离Mac改造：端侧Agent闭环与本地持久化; 用户授权移除 t036 硬依赖：t036 仍在其它会话 active 且占用真机；本 task 只做离线部分，从 main 起步，接口对齐留待集成阶段核对"
 ---
 
 # Task 进展
@@ -25,7 +25,7 @@ front matter 只经 `task.py` 修改；reviewer 只写对应 `review_*.md`。
 
 创建期不预测实施步骤。只记有追溯价值的内容；无事项时写“无”。
 
-无
+- 2026-12-02T22:40:00+08:00：用户硬约束——魅族 20 与 ESP32 板被其它会话占用，本 task 只做离线部分；`[deploy] AC-004` 不上真机，按流程登记 pending。`run-begin` 因 `depends_on` 含 active 的 `t036` 无法从 main 起步；用户授权移除 `t036` 硬依赖，按 `t037` 先例从 main 起步，BLE/中文输入接口对齐留待集成阶段核对。
 
 ## Review 处置
 
