@@ -1,0 +1,17 @@
+{
+  "tid": "t033",
+  "attempt": 1,
+  "execution_id": "097a310ce26b4ff1a3e60a328841b30d",
+  "status": "done",
+  "branch": "t033_esp32_dual_hid_gatt_control",
+  "base_sha": "31548127dcfd2430ad09f47ca2334630c1ba4e78",
+  "spec_source_sha": "31548127dcfd2430ad09f47ca2334630c1ba4e78",
+  "tests": "固件双模 `./src/firmware/build.sh` 经 arduino-cli `esp32:esp32@4.0.0` 编译通过（flash 43% / RAM 26%）；`pytest tests/unit -q` 383 passed（含新增 31 项双模逻辑测试）；Gradle `:app`/`:testapp` Debug 构建、lint、JVM 单测与 release 清单合并 BUILD SUCCESSFUL；`pytest .repo_template/tests -q -m contract` 393 passed / 1 skipped；`git diff --check` 无输出。",
+  "blackbox": "`docs/blueprint/testing.md` 的 `blackbox_verify` 需解锁魅族 20 与 ADB，真机被其它会话占用，按用户约束不执行；AC-004 与 USB/BLE 同机枚举验收登记 `p033`，设备空闲后补验。离线替代验收为双模固件编译、native 路由/GATT 会话单测与既有协议边界测试全绿。",
+  "review": "full 双路；code Round 1 FAIL（f002 important + f001/f003 minor），修复后 Round 2 PASS（f004 minor 遗留 `p033`）；test Round 1 PASS 零 finding。两路 scope 对齐 `8312deaa2368f3d0`，4/4 AC 均 TICK-VALID。",
+  "review_scope": "8312deaa2368f3d0",
+  "pending": [
+    "p033"
+  ],
+  "findings": []
+}

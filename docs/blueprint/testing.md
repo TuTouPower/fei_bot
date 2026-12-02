@@ -10,7 +10,7 @@ project_configured
 
 固件协议改动另需本地 `secrets.h` 并用 `./src/firmware/build.sh` 编译两种鼠标模式（需 `arduino-cli`），该步不进日常 `test_cmd`。验证范围包括 Android 模块（`:app` 与 `:testapp`）的 Debug 构建、lint 与 JVM 单测、Python 语法和离线单测、HID 固件协议头的 host 端 native 测试（`g++`）以及模板 contract 测试。真机黑盒需要设备解锁和 ADB 授权。设备不可用时执行 `test_cmd`，其中离线设备回归测试用控件树替身检查网页弹窗、媒体播放完成和画廊换页断言。测试 App 的调试广播（`SET_TEXT`、`DUMP_UI`）只在 debug 变体声明并校验进程可调试。`tests/unit/test_testapp_broadcast_access.py` 断言 `main` 与 `release` 源集清单不含任何 receiver、`debug` 源集声明这两个入口；`:testapp:processReleaseMainManifest` 生成合并清单供核对。debug APK 是测试专用产物，同机应用也可向其发广播，不随发布分发。
 
-BLE HID 固件改动另用 `USE_BLE_HID=1 ./src/firmware/build.sh` 编译。真机验收由板子独立供电，手机配对 `AI Fei Bluetooth HID`，用 `scripts/hid_client.py` 验证光标移动、按键、滚动、打字及断开重连。黑盒测试只操作测试 App 和系统界面。
+BLE HID 固件改动另用 `USE_BLE_HID=1 ./src/firmware/build.sh` 编译。双模固件构建默认 `DUAL_MODE=1`，`./src/firmware/build.sh` 一次编译即同时包含 USB 绝对 HID、BLE 相对 HID 与 BLE GATT 控制服务；无需真机即可验证编译、模式路由与 GATT 会话逻辑（`pytest tests/unit/test_firmware_dual_mode.py`）。真机验收由板子独立供电，手机配对 `AI Fei Bluetooth HID`，用 `scripts/hid_client.py` 验证光标移动、按键、滚动、打字及断开重连。双模固件的 OTG 插拔与手机侧枚举需真机，当前设备占用时登记在 `docs/pending/p033_t033_dual_mode_device_verify.md`，不进 `test_cmd`。黑盒测试只操作测试 App 和系统界面。
 
 ## doctor_cmd
 
@@ -75,5 +75,6 @@ python3 tests/e2e/test_testapp.py
 |单元测试|`pytest tests/unit -q` 覆盖坐标换算、鉴权、动作解析与测试 App 清单变体；`./src/gradlew -p src :app:testDebugUnitTest :testapp:testDebugUnitTest` 覆盖取屏 App 的帧节流、重连退避、状态格式化等 JVM 用例（含 Robolectric 场景）与测试 App 行为；`pytest .repo_template/tests -q -m contract` 覆盖模板契约|
 |静态检查|`./src/gradlew -p src lintDebug` 与 `python3 -m py_compile`|
 |构建|`./src/gradlew -p src assembleDebug`|
-|固件构建（可选）|需本机 `arduino-cli`、`esp32:esp32` core 与临时 `secrets.h`：`USE_ABS_MOUSE=1 ./src/firmware/build.sh`、`USE_ABS_MOUSE=0 ./src/firmware/build.sh`|
+|固件构建（可选）|需本机 `arduino-cli`、`esp32:esp32` core 与临时 `secrets.h`：`./src/firmware/build.sh`（默认 `DUAL_MODE=1` 双模固件）、`USE_ABS_MOUSE=0 ./src/firmware/build.sh`、`USE_BLE_HID=1 ./src/firmware/build.sh`|
+|双模逻辑单测|`pytest tests/unit/test_firmware_dual_mode.py` 用 native probe 验证路径选择、绝对指令门控、GATT 会话鉴权/长度/参数校验与断链/超时/接管释放|
 |真机回归|`python3 tests/e2e/test_testapp.py`（确定性回归，覆盖范围见 `blackbox_verify`）与 `python3 tests/e2e/run_regression.py --mode all`（多步长任务/纯视觉，需解锁设备）|
