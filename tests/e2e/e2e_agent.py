@@ -32,6 +32,7 @@ from agent_runtime import (
     TEST_HOME,
     AgentRuntime,
     AgentRuntimeError,
+    ObservationHook,
     RuntimeConfig,
     UiObservation,
     WorkBuddyClient,
@@ -91,6 +92,9 @@ def parse_ui_elements(xml, width, height):
         elements.append(
             {
                 "label": label.replace("\n", " "),
+                "package": node.get("package", ""),
+                "resource_id": node.get("resource-id", ""),
+                "text": node.get("text", ""),
                 "class": simple_class,
                 "clickable": clickable,
                 "editable": editable,
@@ -538,7 +542,7 @@ def _print_step(record, max_steps):
         print(f"  模型: {record.thought[:160]}")
 
 
-def execute_goal(args):
+def execute_goal(args, *, on_observation: ObservationHook | None = None, finish_reply_only: bool = False):
     adb = Adb(args.serial)
     base, key, model = workbuddy_config()
     adb.require_device()
@@ -589,10 +593,19 @@ def execute_goal(args):
                 max_recoveries=args.max_recoveries,
                 vision_only=args.vision_only,
                 allow_risky=args.allow_risky,
+                finish_reply_only=finish_reply_only,
             ),
             on_step=_print_step,
+            on_observation=on_observation,
         )
         result = runtime.run(args.goal, initial_frame=frame)
+        if on_observation is not None and result.status == "finished":
+            # Sample the terminal page after the model has returned and before cleanup.
+            state = adb.ui_state()
+            elements = []
+            if state.unlocked and state.package == TEST_APP:
+                elements = adb.ui_elements(state.width, state.height)
+            on_observation(state, elements)
         if args.summary_json:
             Path(args.summary_json).write_text(
                 json.dumps(result.to_dict(), ensure_ascii=False, indent=2),

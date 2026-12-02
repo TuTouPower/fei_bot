@@ -45,6 +45,10 @@ adb get-state
 python3 tests/e2e/test_testapp.py
 ```
 
+多步模型回归使用 `python3 tests/e2e/run_regression.py --mode all`。模型显式结束后，汇总按测试 App 活动窗口的控件 ID 和文本核验结果。多页场景须依次观察到首页、列表页、返回首页和包含精确中文值「你好，测试」的表单页，再复查最终首页。纯视觉场景须观察到首页和列表页，结束后复查首页，并要求 `finish.reply` 精确填写观察到的页面标题。验收使用的控件证据仅在本地比对，纯视觉决策仍只接收截图和既有上下文。缺少证据时场景失败，汇总记录原因。
+
+手机锁屏时，`pytest tests/unit/test_e2e_regression.py -q` 可离线验收模型回归判据。测试模拟设备、截图与模型响应，执行真实编排与汇总流程。
+
 ## Schema / codegen 验证
 
 无 schema、migration 或 codegen。

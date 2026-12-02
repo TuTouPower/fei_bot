@@ -88,6 +88,9 @@ class UiObservation:
     height: int
 
 
+ObservationHook = Callable[[UiObservation, list[dict[str, Any]]], None]
+
+
 SYSTEM_UI_PACKAGES = frozenset(
     {
         "android",
@@ -473,6 +476,7 @@ class RuntimeConfig:
     post_action_delay: float = 1.0
     input_tap_delay: float = 0.3
     frame_timeout: float = 10.0
+    finish_reply_only: bool = False
 
 
 @dataclass
@@ -518,6 +522,7 @@ class AgentRuntime:
         actuator: Any,
         config: Optional[RuntimeConfig] = None,
         on_step: Optional[Any] = None,
+        on_observation: Optional[ObservationHook] = None,
     ):
         self.frame_source = frame_source
         self.observer = observer
@@ -525,6 +530,7 @@ class AgentRuntime:
         self.actuator = actuator
         self.config = config or RuntimeConfig()
         self.on_step = on_step
+        self.on_observation = on_observation
         self._last_observation: Optional[UiObservation] = None
 
     def _read_ui_state(self) -> UiObservation:
@@ -795,6 +801,9 @@ class AgentRuntime:
                 )
                 return record, frame, "blocked_risk", reason
 
+        if self.on_observation is not None:
+            self.on_observation(observed, elements)
+
         decision = normalize_decision(
             self.decider.decide(
                 goal,
@@ -814,7 +823,9 @@ class AgentRuntime:
             return record, frame, status, reason
 
         if decision["action"] in ("finish", "ask_user"):
-            detail = decision["reply"] or decision["thought"] or "完成"
+            detail = decision["reply"]
+            if not detail and (decision["action"] != "finish" or not self.config.finish_reply_only):
+                detail = decision["thought"] or "完成"
             record = StepRecord(
                 step=step_index + 1,
                 package=package,
