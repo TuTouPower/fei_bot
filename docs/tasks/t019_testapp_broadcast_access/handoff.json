@@ -1,0 +1,15 @@
+{
+  "tid": "t019",
+  "attempt": 1,
+  "execution_id": "446225d12dd24492a88898ea6046f3c6",
+  "status": "done",
+  "branch": "t019_testapp_broadcast_access",
+  "base_sha": "660bb1fca37d35af0d376fc8b437ccc80ed95dfe",
+  "spec_source_sha": "660bb1fca37d35af0d376fc8b437ccc80ed95dfe",
+  "tests": "`pytest tests/unit` 251 项（新增 2 项清单变体）、`:testapp:testDebugUnitTest` 6 项（新增 6 项广播授权）、`:app:testDebugUnitTest`、`:testapp:processReleaseMainManifest`、`assembleDebug`、`lintDebug`、模板契约 389 通过 / 1 跳过、Markdown 与 diff 检查通过。",
+  "blackbox": "真机 `tests/e2e/test_testapp.py` 未执行（ADB 无设备）；debug 广播通道由 Robolectric 授权用例与合并清单校验覆盖。",
+  "review": "独立代码与测试 review 待执行。",
+  "review_scope": "a3781f12e9497bea",
+  "pending": [],
+  "findings": []
+}
