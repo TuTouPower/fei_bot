@@ -32,6 +32,9 @@ inline std::array<std::function<void(BLECharacteristic&, const BLEConnInfo&, uin
 inline std::array<bool, 4> subscribed;
 inline uint8_t failReport = 0;
 inline size_t sent = 0;
+inline uint32_t min_notify_interval_ms = 0;
+inline uint32_t last_notify_ms = 0;
+inline size_t notify_failures = 0;
 }
 
 class BLEServer {
@@ -64,6 +67,12 @@ public:
     }
     bool notify(uint16_t handle, const uint8_t* data, size_t length) {
         if (!isSubscribed(handle) || id_ == ble_sdk::failReport) return false;
+        if (ble_sdk::min_notify_interval_ms &&
+            millis() - ble_sdk::last_notify_ms < ble_sdk::min_notify_interval_ms) {
+            ++ble_sdk::notify_failures;
+            return false;
+        }
+        ble_sdk::last_notify_ms = millis();
         ++ble_sdk::sent;
         if (id_ == 1 && length == 8) keyboard_pressed = std::any_of(data, data + length, [](uint8_t b) { return b; });
         if (id_ == 2 && length == 5) mouse_buttons = data[0];

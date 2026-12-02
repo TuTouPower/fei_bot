@@ -72,3 +72,8 @@ front matter 只经 `task.py` 修改；reviewer 只写对应 `review_*.md`。
 在 active spec 的 front matter `tasks` 清单中登记当前 tid（`task.py specs list --json`）；无长期 spec 变更时写 `- specs_index: not_applicable: 具体原因`。正式 spike 须有 report、现存 finding、采纳结论、后续 tid 或无需后续理由；finish 会检查这些引用。
 
 - specs_index: not_applicable: 本仓无已登记的长期 spec（`task.py specs list --json` 为空），交付契约记录在本 task；已更新架构、测试与语音固件指南。
+
+## 真机补验记录（2026-12-02）
+
+- 含音频接口的双模固件已重新编译并烧录；测试 App 媒体/音频确定性回归 11/11 通过，仅证明系统外放基线正常。
+- 未完成：INMP441 物理接入与语音输入无法远程提供，唤醒触发率、VAD、ADPCM 清晰度、吞吐、看门狗与并发占用均无量化数据。AC-004 继续挂 `p034`，不销账。

@@ -162,8 +162,17 @@ int main(int argc, char** argv) {
         clock_ms += 20;
         loop();
         checkReleased();
-    } else if (scenario == "ble_notify_failure") {
-        ble_sdk::failReport = BleHid::Mouse;
+    } else if (scenario == "ble_home_burst") {
+        ble_sdk::min_notify_interval_ms = 8;
+        clock_ms += 20;
+        for (int i = 1; i <= 10; ++i) previous->input += std::to_string(i) + " home\n";
+        loop();
+        for (int i = 1; i <= 10; ++i) {
+            const std::string expected = std::to_string(i) + " ok";
+            CHECK(previous->replied(expected.c_str()));
+        }
+        CHECK(ble_sdk::notify_failures == 0);
+    } else if (scenario == "ble_notify_failure") {        ble_sdk::failReport = BleHid::Mouse;
         previous->input += "1 reset\n";
         loop();
         CHECK(previous->replied("1 err phone ble release pending"));

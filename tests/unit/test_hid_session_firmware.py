@@ -56,7 +56,7 @@ SESSION_CASES = (
 USB_CASES = ("usb_suspended", "reset_while_suspended")
 BLE_CASES = (
     "ble_reconnect", "ble_unavailable_at_auth", "ble_partial_subscription", "ble_notify_failure",
-    "ble_owner_and_timeout",
+    "ble_owner_and_timeout", "ble_home_burst",
 )
 
 

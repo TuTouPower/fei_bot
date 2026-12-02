@@ -92,3 +92,8 @@ Round 5 零 finding；code/test 双轴 PASS。
 - `docs/blueprint/domain.md`：更新执行器/中文输入策略术语、手机角色与边界。
 - `docs/blueprint/testing.md`：新增「BLE 桥接与中文输入真机验收」节，明确设备占用时登记 pending 并离线侧覆盖。
 - specs_index: not_applicable: `task.md` 关联 spec 为无，无长期 spec 变更。
+
+## 真机补验记录（2026-12-02）
+
+- 最新 App/测试 App 已安装；确定性设备回归 11/11 通过，表单/画板/WebView 等页面可操作；手机保留 `AI Fei Bluetooth HID` 配对记录。
+- 未完成：USB 绝对与 BLE 相对落点对比需物理插拔 OTG；BLE 连接与 GATT 控制通道未建立；中文上屏三路路由、指针加速曲线与瞬态页补点属人工/硬件观察项，无法远程执行。AC-004 继续挂 `p036`，不销账。

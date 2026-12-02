@@ -76,3 +76,8 @@ Round 2 code/test 双轴 PASS，前轮 f001/f002/f003 已消除，4/4 AC 均 TIC
 ### 长期文档闭环
 
 - specs_index: not_applicable: 本仓无关联长期 spec（`task.py specs list --json` 为空）；已更新 `docs/blueprint/architecture.md`、`docs/blueprint/testing.md` 与 `src/firmware/hid_bridge/README.md`；无正式 spike，原 `UNVERIFIED-SPIKE` 已按离线结论改写并转 `p033`。
+
+## 真机补验记录（2026-12-02）
+
+- `DUAL_MODE=1` 单份固件重新编译并通过 `arduino-cli upload` 烧录到 N16R8（各段 Hash verified）；最新 App/测试 App 已安装，真机确定性回归 11/11 通过。
+- 未完成：OTG 插拔需物理线缆无法远程执行；烧录后 15 秒 BLE 扫描未发现 `AI Fei Bluetooth HID` 广播、串口无输出，GATT 控制通道、断链释放与跨核并发压测均未验。AC-004 仍按 `p033` 挂账，不销账。

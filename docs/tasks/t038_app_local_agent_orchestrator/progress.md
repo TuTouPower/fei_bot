@@ -79,3 +79,8 @@ Round 2 code/test 双轴 PASS，前轮 8 条 finding 全部消除，4/4 AC 均 T
 ### 长期文档闭环
 
 - specs_index: not_applicable: 本仓无关联长期 spec（`task.py specs list --json` 为空）；已更新 `docs/blueprint/architecture.md`、`docs/blueprint/domain.md`、`docs/blueprint/testing.md`；无正式 spike，集成接缝与真机验收转 `p037`。
+
+## 真机补验记录（2026-12-02）
+
+- `t036`/`t037`/`t038` 代码已随 `:app:assembleDebug` 构建并安装到魅族 20；同一设备确定性回归 11/11 通过；NFC 意图模拟唤醒后可取得 180540 字节 JPEG。
+- 未完成：AC-004 要求断开 Mac 后由手机 + 外部供电 ESP32 + 硅麦完成 2 个语音发起的端到端闭环；本会话无物理麦克风、无外部供电双口操作、App 未配置 ASR/VLM Key、BLE GATT 未连接，`AgentStopHub` 真实 `HidControl` 未安装。继续挂 `p037`，不销账。

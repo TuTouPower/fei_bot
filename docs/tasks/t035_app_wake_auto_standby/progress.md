@@ -61,3 +61,8 @@ Round 1 零 finding。
 - `docs/blueprint/architecture.md`：更新取屏 App 职责与「边界」中的唤醒自愈、自动待命授权语义和前台保活约束。
 - `docs/blueprint/testing.md`：新增 `WRITE_SECURE_SETTINGS` ADB 授权命令与「唤醒自愈真机验收」用例。
 - specs_index: not_applicable: `task.md` 关联 spec 为无，无长期 spec 变更。
+
+## 真机补验记录（2026-12-02）
+
+- 最新 App/测试 App 已安装并授予 `WRITE_SECURE_SETTINGS`；`am force-stop` 后 `enabled_accessibility_services` 清空，发送 NFC 主通道意图（`android.nfc.action.NDEF_DISCOVERED` + `aifei://wake`）后服务自动恢复绑定、前台通知出现、App 退回桌面；`screen_receiver.py serve` 后 `fetch` 获得 180540 字节 JPEG；熄屏 `Dozing`→解锁 `Awake` 正常。
+- 未完成：物理 NTAG215 贴卡与 USB 设备接入不可远程执行，shell 发送 `USB_DEVICE_ATTACHED` 被系统拒绝；通知停止广播未使通知消失，需 UI 点按复验。AC-004 继续挂 `p032`，不销账。

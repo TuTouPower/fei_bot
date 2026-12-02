@@ -60,3 +60,8 @@ Round 1 零 finding。
 - `docs/blueprint/architecture.md`：补充 App 语音接收、外部 ASR、本地离线 TTS 与半双工防自激链路及集成接缝说明。
 - `docs/blueprint/domain.md`：新增语音会话、音频帧、ASR 接口、半双工静音术语与边界。
 - specs_index: not_applicable: `task.md` 关联 spec 为无，无长期 spec 变更。
+
+## 真机补验记录（2026-12-02）
+
+- 最新 App/测试 App 已安装；系统媒体确定性回归 11/11 通过；手机保留 `AI Fei Bluetooth HID` 配对记录。
+- 未完成：10 轮唤醒-录音-ASR-TTS 需要 INMP441 物理输入与已配置的 ASR Key，本会话无法提供语音；离线中文 TTS 包、误唤醒与微信并发未测。AC-004 继续挂 `p035`，不销账。

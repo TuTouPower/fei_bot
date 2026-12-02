@@ -334,11 +334,11 @@ String runInputCommand(const aifei::Command &command) {
       } else {
         for (int i = 0; i < HOME_REPORTS; i++) {
           mouse.move(-127, 0);
-          delay(2);
+          delay(STEP_MS);
         }
         for (int i = 0; i < HOME_REPORTS; i++) {
           mouse.move(0, -127);
-          delay(2);
+          delay(STEP_MS);
         }
       }
 #elif USB_ABS_ENABLED
@@ -346,11 +346,11 @@ String runInputCommand(const aifei::Command &command) {
 #else
       for (int i = 0; i < HOME_REPORTS; i++) {
         mouse.move(-127, 0);
-        delay(2);
+        delay(STEP_MS);
       }
       for (int i = 0; i < HOME_REPORTS; i++) {
         mouse.move(0, -127);
-        delay(2);
+        delay(STEP_MS);
       }
 #endif
       return "ok";
