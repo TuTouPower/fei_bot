@@ -47,6 +47,42 @@ int main(int argc, char** argv) {
     CHECK(argc == 2);
     const std::string scenario = argv[1];
 #if DUAL_MODE
+    if (scenario == "dual_gatt_disconnect_releases_usb_hid") {
+        setup();
+        pairPhone(1);
+        loop();
+        const uint32_t link = bleHid.ownerLink();
+        CHECK(link != 0);
+        CHECK(runGattCommand(aifei::parseCommand("press").command, "1", link) == "ok");
+        CHECK(mouse_buttons != 0);
+        CHECK(BLEServer{}.disconnect(1));
+        loop();
+        checkReleased();
+        pairPhone(1);
+        loop();
+        CHECK(bleHid.ownerLink() != link);
+        return 0;
+    }
+    if (scenario == "dual_gatt_hold_disconnect_releases_usb_hid") {
+        setup();
+        pairPhone(1);
+        loop();
+        const uint32_t link = bleHid.ownerLink();
+        CHECK(link != 0);
+        bool disconnected = false;
+        on_delay = [&] {
+            if (!disconnected && mouse_buttons != 0) {
+                disconnected = true;
+                BLEServer{}.disconnect(1);
+            }
+        };
+        const String reply = runGattCommand(aifei::parseCommand("hold 100 100 100").command, "1", link);
+        on_delay = {};
+        CHECK(disconnected);
+        CHECK(reply == "err disconnected");
+        checkReleased();
+        return 0;
+    }
     if (scenario == "dual_ble_arms_after_subscription") {
         setup();
         usb_mounted = false;
@@ -66,7 +102,7 @@ int main(int argc, char** argv) {
         CHECK(ble_sdk::sent == 3);
         checkReleased();
         WiFi.state = 0;
-        CHECK(runGattCommand(aifei::parseCommand("type a").command, "1") == "ok");
+        CHECK(runGattCommand(aifei::parseCommand("type a").command, "1", bleHid.ownerLink()) == "ok");
         CHECK(ble_sdk::sent == 5);
         checkReleased();
         return 0;

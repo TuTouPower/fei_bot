@@ -8,8 +8,7 @@ fei_bot 是 Android 取屏 + Mac 决策 + ESP32 HID 执行的混合手机助手�
 |---|---|---|
 |取屏 App|`src/app`|无障碍服务截图，HTTPS 把 JPEG 发给配对的 Mac；NFC/USB 物理拉起后自检并自愈无障碍绑定，权限就绪时自动进入前台保活待命并交还屏幕；语音链路把 BLE 音频流重组解码为 WAV，交外部 ASR 转写并用系统离线 TTS 播报；端侧 Agent 在本地完成加密配置、任务记忆、第 0 层 Intent 直达、OpenAI 兼容多模态闭环与安全护栏|
 |测试 App|`src/testapp`|常见手机能力的回归靶场：列表、表单、上传、相机、标签页、弹窗、WebView、媒体、画板、输入检测|
-|ESP32 固件|`src/firmware/hid_bridge`|USB 或 BLE HID 鼠标/键盘/Consumer Control，Wi-Fi TCP 命令通道，状态心跳与安全释放|
-|ESP32 语音固件|`src/firmware/audio_bridge`|INMP441 I2S 采集、固定声学模板唤醒 + PTT 兜底、VAD 断句、ADPCM 压缩、BLE GATT 音频分包与半双工静音控制|
+|ESP32-S3 合一固件|`src/firmware/hid_bridge`|USB 绝对 HID、BLE 相对 HID、私有 BLE 控制与音频服务。核心 0 负责采音、WakeNet9、VAD 和 ADPCM，核心 1 负责 HID。Wi-Fi TCP 由开发开关启用|
 |Mac 编排|`scripts/`|画面接收端（`screen_receiver.py`）、HID 客户端（`hid_client.py`）、决策编排运行时（`agent_runtime.py`，观察复核、动作与回读、模型客户端分列 `agent_runtime_*.py`）与中文输入路由（`chinese_input.py`）|
 |测试|`tests/`|`unit/` 离线单测；`e2e/` 设备回归（`test_testapp.py`、`run_regression.py`）、兼容入口（`e2e_agent.py`）、模拟桥（`mock_hid_bridge.py`）|
 |模板工具链|`.repo_template/`|task 状态机、模板同步、hooks、契约测试|
@@ -39,12 +38,12 @@ fei_bot 是 Android 取屏 + Mac 决策 + ESP32 HID 执行的混合手机助手�
 - ESP32 仅在候选 TCP 会话完成认证后交接控制权。交接、活动 TCP 断开与 Wi-Fi 掉线均释放 HID 输入。USB 暂不可用时，恢复后先释放，再接受新控制端。
 - BLE 构建模拟普通相对鼠标和键盘，手机独立配对，板子独立供电。BLE 断开或报告不可用时拒绝输入，恢复后先发中性报告。Mac 可在 BLE 未就绪时查询状态。
 - ESP32 固件的绝对 HID 坐标是否被 Android 接受，需真机验证；不可用时改用相对鼠标模式。
-- 语音固件只做采集、压缩与 GATT 回传，不伪装 HFP/A2DP 耳机或 USB 声卡，避免抢占手机音频路由；I2S/PTT 引脚固定为 GPIO 4/5/6/7，避开 N16R8 的 GPIO 26~32 保留脚。唤醒采用固定声学包络模板并以物理 PTT 兜底，静音指令超时 15 秒自动恢复。BLE 断开即中止录音并清空缓冲；实机唤醒率、并发 CPU/RAM 与空中吞吐由 `p034` 跟踪补验。
+- 语音经已配对手机的加密 BLE GATT 连接回传，保留手机系统音频路由。GPIO 4/5/6/7 分别接 I2S 和 PTT。板载 `model` 分区（自定义 6 MiB 布局）保存多套预训练 WakeNet9（当前打包 13 套无品牌名中英文常用词），运行时只对当前词持续推理。BLE 控制协议通过 `wake_list` 查询和 `wake_set <word-id>` 切换，候选模型加载且 NVS 落盘后才切换。静音指令结束录音并暂停唤醒，恢复指令或 15 秒保护超时后恢复；BLE 断开立即丢弃录音。每条音频数据通知携带一个可独立解码的 IMA ADPCM 块。
 - 取屏 Bitmap 通过 `CaptureSink` 交接：截图超时或共享停止时，回调已创建但未交付的 Bitmap 由 `onCancellation` 释放；同一实例重复交付不再释放，所有权只移交一次；不同实例各自释放一次。成功交付后所有权经 `withCapturedScreenshot` 的 `consume` 块交给编码逻辑，块结束（含异常）即回收。
 - App BLE 执行桥（`com.aifei.agent.bridge` / `.executor` / `.input`）：`BleGattTransport` 负责发现/绑定记忆、GATT 写入与通知回复、超时有上限重传、断连回调；`BleHidClient` 负责 `hello` 鉴权、编号指令、待发队列上限与重连后 `reset` 释放；`PointerExecutor` 按 `status.mode` 分发 `usb_abs`/`ble_rel`，相对模式归零、分段步进并可选前后帧纠偏，步数/偏差越限即中止并释放；`TextInputRouter` 三层路由 ASCII→HID、节点直填、瞬态焦点页写剪贴板 + `key ctrl+v`。
 - 双模坐标统一 0..1000 归一化：绝对模式线性映射到 0..32767；相对模式按开环步距表换算为有界 `move` 序列，纠偏阅读器缺失时不进入闭环。
 - HID 编排手势与客户端（`tap`/长按/`swipe`）在启动时读取 `status.mode`：`abs` 直接下发绝对坐标手势；`rel` 通过 `RelativePointer` 自动换算为线性区相对移动序列（归零并追踪光标偏移）再执行点击、按住或拖动，以保留手机可见光标；未知或缺失模式直接报错拒绝启动。
-- 双模固件（构建默认 `DUAL_MODE=1`）在同一镜像内启用 USB 绝对 HID 与 BLE 相对 HID，按 OTG 挂载就绪态在运行时路由：`status.mode` 为 `usb_abs` 时绝对坐标指令走 USB，`ble_rel` 时拒绝绝对跳转，只执行相对移动与按键。BLE GATT 私有服务复用编号指令语义，强制 `hello <HID_TOKEN>` 加密会话、512 字节帧上限与参数校验，断链/超时/控制端切换即释放全部 HID 按键。Mac 编排使用的 `abs`/`rel` 单模构建由 `DUAL_MODE=0` 保留，避免旧执行器误判新状态字段。真机 USB/BLE 枚举与插拔不串扰仍待实机验收，见 `docs/pending/p033_t033_dual_mode_device_verify.md`。
+- 双模固件（构建默认 `DUAL_MODE=1`）在同一镜像内启用 USB 绝对 HID 与 BLE 相对 HID，按 OTG 挂载就绪态在运行时路由：`status.mode` 为 `usb_abs` 时绝对坐标指令走 USB，`ble_rel` 时拒绝绝对跳转，只执行相对移动与按键。BLE GATT 私有服务复用编号指令语义，强制 `hello <HID_TOKEN>` 加密会话、512 字节帧上限与参数校验，断链/超时/控制端切换即释放全部 HID 按键。Mac 编排使用的 `abs`/`rel` 单模构建由 `DUAL_MODE=0 ENABLE_WIFI_DEBUG=1` 启用，避免旧执行器误判新状态字段。真机 USB/BLE 枚举与插拔不串扰仍待实机验收，见 `docs/pending/p033_t033_dual_mode_device_verify.md`。
 - 编排启动按所有权清理：HID 连接与自启接收端由 `execute_goal` 拥有，任一启动或就绪阶段失败都回收；单项清理失败不阻断其余资源，原始失败保持可见，借用中已运行的接收端不终止。`HidBridge.connect` 在握手异常时关闭已创建的 socket 与 reader。
 
 ## 端侧自承载闭环

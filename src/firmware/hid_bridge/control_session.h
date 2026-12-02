@@ -42,7 +42,7 @@ class GattControlSession {
     // Any re-auth ends the current controller's session and forces a release.
     if (frame.rfind("hello", 0) == 0) {
       if (authenticated_) out.releaseRequired = true;
-      const bool ok = frame == "hello " + token_;
+      const bool ok = !token_.empty() && frame == "hello " + token_;
       authenticated_ = ok;
       last_activity_ = now_ms;
       ++epoch_;

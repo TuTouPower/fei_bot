@@ -12,7 +12,7 @@ Android 11+ 随身语音 AI 手机助手：由「带麦克风的单块外接小�
 |---|---|
 |`src/app`|取屏 App|
 |`src/testapp`|能力回归测试 App|
-|`src/firmware/hid_bridge`|ESP32-S3 HID 固件|
+|`src/firmware/hid_bridge`|ESP32-S3 合一固件，双模 HID 与蓝牙语音|
 |`scripts/`|Mac 接收端、WorkBuddy 编排、HID 客户端、回归脚本|
 |`docs/blueprint`|架构、领域、约定、测试门禁|
 |`docs/handoff.md`|当前交接快照|
@@ -119,25 +119,18 @@ python3 tests/e2e/e2e_agent.py run --executor hid --hid-host 127.0.0.1 --hid-por
 
 测试脚本只允许操作 `com.aifei.testapp` 和明确列出的系统界面包（桌面、状态栏、文件选择器、权限弹窗、系统设置），前缀相似的包会被拒绝；文字输入只对测试 App 放行，其它界面在点击前即拒绝。遇到微信、抖音等第三方应用会立即停止。测试 App 的文本通过专用广播写入当前输入框，避免中文输入法把 ADB 按键重排；实体 ESP32 仍需自行处理输入法。系统文件选择器没有测试 App 的控件树，上传回归当前使用「使用内置示例文件」；真实文件选择器还需要更强的系统 UI 识别。截图和日志只写入 `.gradle/e2e` 和 `.gradle/screen_receiver`，不会提交到仓库。
 
-## ESP32 HID 固件（实现）
+## ESP32 HID 固件与语音
+
+ESP32-S3 N16R8 接上 INMP441 和实体按键后，单板共用蓝牙连接回传语音并执行输入。默认关停 Wi-Fi，USB 插入时支持绝对坐标，独立供电时使用蓝牙相对鼠标。板载模型支持 13 套无品牌名唤醒词（默认「你好小智」，以及 Sophia、Hi Andy、Hi Jason、Hi Joy、Hi Telly、Hi Jolly、小宇同学、嗨小欧、嗨小象、Hi 小巫、Hi 小星、Hi 喵喵），通过蓝牙控制指令切换并掉电保留。
 
 ```bash
 brew install arduino-cli
 arduino-cli core install esp32:esp32@4.0.0
-cp src/firmware/hid_bridge/secrets.example.h src/firmware/hid_bridge/secrets.h
-# 填写 Wi-Fi、HID_TOKEN、端口
+./src/firmware/build.sh --download-models
 ./src/firmware/build.sh
 ```
 
-Mac 端在 `src/local.properties` 配置 `hid.host`、`hid.port`、`hid.token`，然后：
-
-```bash
-python3 scripts/hid_client.py ping
-python3 scripts/hid_client.py tap 500 500
-python3 scripts/hid_client.py swipe 500 800 500 300
-```
-
-固件已在 `esp32:esp32@4.0.0` 下用 `USE_ABS_MOUSE=1` 与 `USE_ABS_MOUSE=0` 完成离线双分支编译（见 t003 记录），但**尚未烧录到 N16R8 实机**；USB 枚举、绝对 HID 坐标支持和断链释放仍需实物验证。默认使用绝对 HID 坐标，Android 是否支持必须实测；不支持时可用 `USE_ABS_MOUSE=0` 或 `USE_BLE_HID=1` 构建相对鼠标版本：它不编译 `tap`/`hold`/`swipe`，`scripts/hid_client.py` 与 `tests/e2e/e2e_agent.py` 在读取到 `status.mode=rel` 时会自动换算为相对移动序列将可见光标移至目标后再点击、长按或滑动；未知模式仍直接报错拒绝。详细协议和安全行为见 [`src/firmware/hid_bridge/README.md`](src/firmware/hid_bridge/README.md)。
+首次下载模型后可离线构建。Mac 调试可选相对鼠标单模固件。它不编译 `tap`/`hold`/`swipe`，Mac 客户端读取 `status.mode=rel` 后自动把坐标手势换算成相对移动。N16R8 已验证 13 词合一镜像烧录、魅族 20 蓝牙切换与重启保留及同连接输入控制，接麦后的声学唤醒、收音清晰度和录音并发待 INMP441 到货后补验（见 `docs/pending/p034_t034_device_audio_verify.md`）。未烧录的控制板按 [固件说明](src/firmware/hid_bridge/README.md) 准备。
 
 ## 接收接口
 

@@ -1,11 +1,21 @@
-// AI Fei HID bridge: ESP32-S3 HID mouse/keyboard with a Wi-Fi TCP command channel.
+// AI Fei bridge: ESP32-S3 HID and voice with optional Wi-Fi TCP debugging.
 //
 // The board is the hands; the Mac is the brain. It executes numbered commands, reports status once per
 // second, and releases all inputs when the link drops. Build with ESP32 Arduino core 4.0.0.
 
 #include <Arduino.h>
+#ifndef ENABLE_WIFI_DEBUG
+#define ENABLE_WIFI_DEBUG 1
+#endif
+
+#ifndef ENABLE_VOICE
+#define ENABLE_VOICE 0
+#endif
+
+#if ENABLE_WIFI_DEBUG
 #include <WiFi.h>
 #include <ESPmDNS.h>
+#endif
 #include <esp_task_wdt.h>
 #include <USB.h>
 #include <USBHIDKeyboard.h>
@@ -35,10 +45,20 @@
 #include "routing.h"
 #include "control_session.h"
 
+#if ENABLE_VOICE
+#include "voice_service.h"
+static_assert(DUAL_MODE, "Voice requires the dual-mode BLE server");
+static_assert(ARDUINO_RUNNING_CORE == 1, "HID loop must use core 1");
+#endif
+
 #if __has_include("secrets.h")
 #include "secrets.h"
-#else
-#error "Copy secrets.example.h to secrets.h and fill in the Wi-Fi credentials and token."
+#elif ENABLE_WIFI_DEBUG
+#error "Wi-Fi debugging requires secrets.h"
+#endif
+
+#ifndef HID_TOKEN
+#define HID_TOKEN ""
 #endif
 
 #ifndef USE_ABS_MOUSE
@@ -55,7 +75,18 @@ static_assert(!USE_BLE_HID || !USE_ABS_MOUSE, "BLE HID supports a relative mouse
 #if DUAL_MODE
 static BleHid bleHid;
 static BleGattControl gatt;
-static bool bleWasReady = false;
+static uint32_t controlLink = 0;
+#if ENABLE_VOICE
+static VoiceService voice(bleHid);
+static bool voiceReady = false;
+struct PendingWakeReply {
+  String id;
+  uint16_t handle = 0;
+  uint32_t link = 0;
+  uint32_t session = 0;
+};
+static PendingWakeReply wakeReply;
+#endif
 static DualMouse mouse(bleHid);
 static DualKeyboard keyboard(bleHid);
 static DualConsumer consumer(bleHid);
@@ -85,24 +116,26 @@ static const uint32_t AUTH_TIMEOUT_MS = 3000;
 static const uint16_t AC_HOME = 0x0223;
 static const uint16_t AC_BACK = 0x0224;
 
+#if ENABLE_WIFI_DEBUG
 WiFiServer server(HID_PORT);
 WiFiClient client;
 WiFiClient candidate;
 aifei::LineAccumulator inputBuffer;
 aifei::LineAccumulator candidateBuffer;
 uint32_t candidateStarted = 0;
-uint32_t holdUntil = 0;
-uint32_t lastStatus = 0;
 uint32_t lastWifiTry = 0;
 bool authenticated = false;
+#endif
+uint32_t holdUntil = 0;
+uint32_t lastStatus = 0;
 bool releasePending = false;
 #if DUAL_MODE
 // Set while a BLE GATT command runs, so shared input helpers do not require a
 // Wi-Fi TCP client to be connected.
-static bool gattCommandActive = false;
+static uint32_t gattCommandLink = 0;
 struct GattCommandScope {
-  GattCommandScope() { gattCommandActive = true; }
-  ~GattCommandScope() { gattCommandActive = false; }
+  explicit GattCommandScope(uint32_t link) { gattCommandLink = link; }
+  ~GattCommandScope() { gattCommandLink = 0; }
 };
 #endif
 #if BLE_REL_ENABLED
@@ -162,9 +195,13 @@ bool hidReady() {
 
 bool controlConnected() {
 #if DUAL_MODE
-  if (gattCommandActive) return true;
+  if (gattCommandLink) return bleHid.ownerLink() == gattCommandLink;
 #endif
+#if ENABLE_WIFI_DEBUG
   return client.connected() && WiFi.status() == WL_CONNECTED;
+#else
+  return false;
+#endif
 }
 
 enum MoveResult { MOVE_OK, MOVE_ABORTED, MOVE_OVER_BUDGET };
@@ -296,8 +333,10 @@ String typeText(const String &text) {
 String statusJson() {
   String json = "{";
   json += "\"up\":" + String(millis());
+#if ENABLE_WIFI_DEBUG
   json += ",\"ip\":\"" + WiFi.localIP().toString() + "\"";
   json += ",\"rssi\":" + String(WiFi.RSSI());
+#endif
   json += ",\"heap\":" + String(ESP.getFreeHeap());
 #if DUAL_MODE
   json += ",\"mode\":\"" + String(aifei::pathName(activePath())) + "\"";
@@ -314,6 +353,23 @@ String statusJson() {
   json += "}";
   return json;
 }
+
+#if USB_ABS_ENABLED
+bool waitWhileControlling(uint32_t duration) {
+#if DUAL_MODE
+  if (gattCommandLink) {
+    const uint32_t start = millis();
+    for (uint32_t elapsed = 0; elapsed < duration; elapsed = millis() - start) {
+      if (!controlConnected()) return false;
+      delay(std::min<uint32_t>(10, duration - elapsed));
+    }
+    return controlConnected();
+  }
+#endif
+  delay(duration);
+  return true;
+}
+#endif
 
 String runInputCommand(const aifei::Command &command) {
   using aifei::Kind;
@@ -358,28 +414,29 @@ String runInputCommand(const aifei::Command &command) {
       mouse.moveTo(a, b);
       delay(60);
       return "ok";
-    case Kind::kTap:
+    case Kind::kTap: {
       mouse.moveTo(a, b);
-      delay(60);
+      if (!waitWhileControlling(60)) return "err disconnected";
       mouse.press(MOUSE_LEFT);
-      delay(40);
+      const bool connected = waitWhileControlling(40);
       mouse.release(MOUSE_LEFT);
-      return "ok";
+      return connected ? "ok" : "err disconnected";
+    }
     case Kind::kHold: {
       const long ms = command.count == 3 ? c : 650;
       mouse.moveTo(a, b);
-      delay(60);
+      if (!waitWhileControlling(60)) return "err disconnected";
       mouse.press(MOUSE_LEFT);
-      delay(ms);
+      const bool connected = waitWhileControlling(ms);
       mouse.release(MOUSE_LEFT);
-      return "ok";
+      return connected ? "ok" : "err disconnected";
     }
     case Kind::kSwipe: {
       const long x2 = c;
       const long y2 = command.values[3];
       const long duration = command.count == 5 ? command.values[4] : 350;
       mouse.moveTo(a, b);
-      delay(60);
+      if (!waitWhileControlling(60)) return "err disconnected";
       const uint32_t started = millis();
       mouse.press(MOUSE_LEFT);
       const long distance = max(labs(x2 - a), labs(y2 - b));
@@ -392,7 +449,10 @@ String runInputCommand(const aifei::Command &command) {
         mouse.moveTo(a + (x2 - a) * i / reports, b + (y2 - b) * i / reports);
         const uint32_t target = started + (uint32_t)(duration * i / reports);
         const int32_t remaining = (int32_t)(target - millis());
-        if (remaining > 0) delay((uint32_t)remaining);
+        if (!waitWhileControlling(std::max<int32_t>(0, remaining))) {
+          mouse.release(MOUSE_LEFT);
+          return "err disconnected";
+        }
       }
       mouse.release(MOUSE_LEFT);
       return "ok";
@@ -555,6 +615,7 @@ void flushSessionRelease() {
 #endif
 }
 
+#if ENABLE_WIFI_DEBUG
 void disconnectClient() {
   client.stop();
   authenticated = false;
@@ -651,12 +712,20 @@ void processLine(const std::string &line, bool overflow) {
   if (millis() - started > 1000) client.println("warn slow " + String(millis() - started));
 }
 
+#endif
+
 #if DUAL_MODE
 // BLE GATT commands share the Wi-Fi command semantics but are validated by the
 // GATT session state machine before they reach here.
-String runGattCommand(const aifei::Command &command, const String &request_id) {
-  GattCommandScope scope;
+String runGattCommand(const aifei::Command &command, const String &request_id, uint32_t link) {
+  GattCommandScope scope(link);
   String reply = runCommonCommand(command);
+#if ENABLE_VOICE
+  if (command.kind == aifei::Kind::kWakeList) {
+    reply = voiceReady && voice.initialized() ? "ok " + String(voice.selection().list().c_str())
+                                               : "err voice unavailable";
+  }
+#endif
   if (!reply.length()) {
     if (command.kind == aifei::Kind::kReset) {
       releaseAll();
@@ -671,6 +740,40 @@ String runGattCommand(const aifei::Command &command, const String &request_id) {
   if (command.kind != aifei::Kind::kResult) keepReply(request_id, reply);
   return reply;
 }
+
+#if ENABLE_VOICE
+String requestWakeChange(const aifei::Command &command, const String &id, uint16_t handle,
+                         uint32_t link) {
+  if (!voiceReady || !voice.initialized()) return "err voice unavailable";
+  const int index = aifei::audio::wakeIndex(command.text);
+  if (!voice.selection().available(index)) return "err unknown wake word";
+  if (wakeReply.id.length()) return "err wake switch busy";
+  wakeReply = {id, handle, link, gatt.session().epoch()};
+  voice.request(index);
+  return String();
+}
+
+void replyToWakeChange(uint32_t link) {
+  const int result = voice.takeResult();
+  if (result < 0) return;
+
+  if (wakeReply.link == link && wakeReply.session == gatt.session().epoch() &&
+      gatt.session().authenticated()) {
+    using aifei::audio::WakeChange;
+    String reply;
+    switch (static_cast<WakeChange>(result)) {
+      case WakeChange::kOk: reply = "ok"; break;
+      case WakeChange::kUnavailable: reply = "err unknown wake word"; break;
+      case WakeChange::kLoadFailed: reply = "err wake model load failed"; break;
+      case WakeChange::kSaveFailed: reply = "err wake choice save failed"; break;
+    }
+    keepReply(wakeReply.id, reply);
+    const String frame = wakeReply.id + " " + reply;
+    gatt.notifyReply(frame.c_str(), wakeReply.handle);
+  }
+  wakeReply = {};
+}
+#endif
 #endif
 
 #if USB_ABS_ENABLED
@@ -683,7 +786,12 @@ void setup() {
   Serial.begin(115200);
 #if DUAL_MODE
   if (!bleHid.begin([](BLEServer server) {
-        if (!gatt.begin(server, HID_TOKEN)) log_e("BLE GATT control init failed");
+        if (!gatt.begin(server, HID_TOKEN, [](const BLEConnInfo &peer) {
+              return bleHid.ownerLink(peer);
+            })) log_e("BLE GATT control init failed");
+#if ENABLE_VOICE
+        voiceReady = voice.begin(server);
+#endif
       })) log_e("BLE HID initialization failed");
   mouse.begin();
   keyboard.begin();
@@ -704,6 +812,13 @@ void setup() {
   esp_task_wdt_reconfigure(&wdt);
   esp_task_wdt_add(NULL);
 
+#if ENABLE_VOICE
+  if (!voiceReady || !voice.start()) {
+    voiceReady = false;
+    log_e("Voice service initialization failed");
+  }
+#endif
+#if ENABLE_WIFI_DEBUG
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
@@ -722,51 +837,84 @@ void setup() {
   }
   server.begin();
   server.setNoDelay(true);
+#endif
 }
 
 void loop() {
   esp_task_wdt_reset();
 #if DUAL_MODE
   bleHid.service();
-  {
-    const bool bleNow = bleHid.ready();
-    if (bleWasReady && !bleNow) gatt.onDisconnect();
-    bleWasReady = bleNow;
+  const uint32_t link = bleHid.ownerLink();
+  if (controlLink != link) {
+    if (controlLink) releaseAll();
+    gatt.onDisconnect();
+    controlLink = link;
   }
   if (gatt.session().timedOut(millis())) gatt.onDisconnect();
   if (gatt.session().consumeRelease()) releaseAll();
-  {
-    std::string frame;
-    uint16_t handle = 0;
-    while (gatt.takeFrame(&frame, &handle)) {
-      const aifei::GattFrameResult out = gatt.session().feed(frame, millis());
-      if (out.releaseRequired) releaseAll();
-      if (out.kind == aifei::GattFrameResult::Kind::kCommand) {
-        const String reply = String(out.request_id.c_str()) + " " +
-                             runGattCommand(out.command, String(out.request_id.c_str()));
-        gatt.notifyReply(std::string(reply.c_str()), handle);
-      } else {
-        gatt.notifyReply(out.reply, handle);
-      }
+
+  const aifei::ActivePath path = activePath();
+  mouse.setPath(path);
+  keyboard.setPath(path);
+  consumer.setPath(path);
+  flushSessionRelease();
+
+#if ENABLE_VOICE
+  replyToWakeChange(link);
+#endif
+  std::string frame;
+  uint16_t handle = 0;
+  uint32_t frameLink = 0;
+  while (gatt.takeFrame(&frame, &handle, &frameLink)) {
+    if (!link || frameLink != link || link != bleHid.ownerLink()) continue;
+    const aifei::GattFrameResult out = gatt.session().feed(frame, millis());
+    if (out.releaseRequired) releaseAll();
+    if (out.kind != aifei::GattFrameResult::Kind::kCommand) {
+      if (link == bleHid.ownerLink()) gatt.notifyReply(out.reply, handle);
+      continue;
     }
-  }
-  {
-    const aifei::ActivePath path = activePath();
-    mouse.setPath(path);
-    keyboard.setPath(path);
-    consumer.setPath(path);
+    const String id(out.request_id.c_str());
+    String reply;
+#if ENABLE_VOICE
+    if (out.command.kind == aifei::Kind::kWakeSet) {
+      reply = requestWakeChange(out.command, id, handle, link);
+      if (!reply.length()) continue;
+      keepReply(id, reply);
+    } else
+#endif
+    {
+      reply = runGattCommand(out.command, id, link);
+    }
+    if (link == bleHid.ownerLink()) {
+      const String numbered = id + " " + reply;
+      gatt.notifyReply(numbered.c_str(), handle);
+    } else {
+      releaseAll();
+      break;
+    }
   }
 #elif BLE_REL_ENABLED
   bleHid.service();
   if (!bleHid.ready() && !releasePending) releaseAll();
 #endif
+#if !DUAL_MODE
   flushSessionRelease();
+#endif
 
   if (holdUntil && (int32_t)(millis() - holdUntil) >= 0) {
     mouse.release(MOUSE_LEFT);
     holdUntil = 0;
   }
 
+#if DUAL_MODE
+  if (link && millis() - lastStatus >= 1000) {
+    lastStatus = millis();
+    const String json = statusJson();
+    gatt.notifyStatus(json.c_str());
+  }
+#endif
+
+#if ENABLE_WIFI_DEBUG
   if (WiFi.status() != WL_CONNECTED) {
     if (authenticated) disconnectClient();
     discardCandidate();
@@ -792,12 +940,12 @@ void loop() {
     inputBuffer.reset();
   }
 
-  if (millis() - lastStatus >= 1000) {
-    lastStatus = millis();
-    const String json = statusJson();
-    client.println("status " + json);
-#if DUAL_MODE
-    gatt.notifyStatus(std::string(json.c_str()));
-#endif
+  static uint32_t lastTcpStatus = 0;
+  if (millis() - lastTcpStatus >= 1000) {
+    lastTcpStatus = millis();
+    client.println("status " + statusJson());
   }
+#else
+  delay(1);
+#endif
 }

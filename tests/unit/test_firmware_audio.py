@@ -126,11 +126,6 @@ def test_vad_mute_auto_recovers_without_unmute_command(probe):
     assert rows[2]["event"] == "start"
 
 
-def test_wake_template_matches_envelope_and_rejects_silence(probe):
-    output = run_probe(probe, "wake", b"200 200 10 10\n0 0 0 200 200 10 10\n10 10 10 10\n")
-    assert output.splitlines() == ["DETECT", "NONE"]
-
-
 def test_abort_audio_session_clears_recording_buffer_and_framer(probe):
     output = run_probe(probe, "abort")
     fields = dict(field.split("=") for field in output.split())
