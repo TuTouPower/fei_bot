@@ -13,26 +13,26 @@
 |音频帧|BLE GATT 上传的压缩分包，含连续序号与 ADPCM 载荷；乱序、空段、溢出或超时整段丢弃，不污染下一次会话|
 |ASR 接口|OpenAI 兼容 `POST /v1/audio/transcriptions`，multipart 提交 WAV、模型与语言；配置缺失、非 2xx、超时、空文本映射为可区分错误|
 |半双工静音|TTS 播报前经 `MuteControl` 关闭 ESP32 麦克风，播报完成/失败/取消均保证恢复监听，异常路径不永久静音|
-|执行器|真正发出点击/滑动/输入的一端；当前是 ADB 或模拟桥，目标是 ESP32|
+|执行器|真正发出点击/滑动/输入的一端：开发期为 Mac 编排与 ADB/模拟桥；路线 3 由取屏 App 内的双模执行器直连 ESP32|
 |HID 桥|ESP32-S3 固件，作为 Android 的 USB 鼠标和键盘|
 |归一化坐标|0..1000 的相对坐标，执行端换算成像素或 HID 绝对坐标|
 |动作|模型输出的一步操作：tap、swipe、input_text、open_app、finish 等|
 |回读|动作执行后重新取帧，供模型确认效果|
 |测试 App|`src/testapp`，常见手机能力的回归靶场，不是业务 App|
 |能力回归|`tests/e2e/test_testapp.py` 验证网页弹窗、媒体实际播放完成、画廊换页、高级列表操作与首页入口可见性；相机与普通列表只检查首页入口可见。`tests/e2e/run_regression.py` 验证多步长任务与纯视觉模式|
-|中文输入策略|`scripts/chinese_input.py` 按字符集路由：纯 ASCII 走快速 `type` 路径；含中文或中文标点时按策略分段（`testapp_broadcast`、`segmented_ime` 或 `ime_pinyin` 拼音上屏），不再直接拒绝|
+|中文输入策略|Mac 侧 `scripts/chinese_input.py` 按字符集分段路由；App 侧三层路由：纯 ASCII 走 HID 键入，原生输入框优先无障碍节点 `ACTION_SET_TEXT`，WebView/自绘框兜底走瞬态焦点页写剪贴板 + 物理 `Ctrl+V`|
 
 ## 角色
 
 |角色|职责|
 |---|---|
-|手机|只负责采集与传输画面|
-|Mac|接收画面、调用 WorkBuddy、编排动作|
+|手机|采集与传输画面；路线 3 下经 BLE GATT 直连 ESP32，承担执行桥与中文输入路由|
+|Mac|接收画面、调用 WorkBuddy、编排动作（开发期基线）|
 |ESP32|执行点击、滑动、输入；不做决策|
 
 ## 边界
 
-- 手机不执行操作，操作能力已从取屏 App 移除。
+- 手机不申请无障碍手势能力，不直接操作触控层；开发期 Mac 编排仍由 Mac 决策，路线 3 由 App 按上层动作直连 ESP32 执行。
 - 语音反馈只用系统自带离线 TTS；外部云服务仅 OpenAI 兼容 ASR，不引入私有语音后端。
 - 语音会话期间本地音频仅按单次会话暂留，转写完成或丢弃后立即清理；不接管手机内置麦克风与蓝牙耳机 HFP/SCO。
 - 回归只碰测试 App 与系统界面，不碰第三方应用。
