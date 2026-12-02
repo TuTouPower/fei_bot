@@ -42,6 +42,8 @@ pytest .repo_template/tests -q -m contract
 
 `test_testapp.py --only <名称片段>` 按用例名称筛选。无匹配时在连接 ADB 前报告错误并以退出码 2 结束。有匹配时汇总选中、执行、通过和失败数量。用例启动失败也计入已执行及失败，有失败时退出码为 1，全部通过时为 0。
 
+`e2e_agent.py run` 的退出码：正常完成为 0；达到最大步数、被安全规则阻断或卡死停止为 1，达到最大步数时 `--summary-json` 仍写出未完成摘要；模型要求用户决定（`ask_user`）为 3。`--max-steps` 只接受正整数，零和负数在启动设备前按参数错误退出。
+
 ```bash
 adb get-state
 python3 tests/e2e/test_testapp.py

@@ -1,10 +1,12 @@
 import json
 import subprocess
 import time
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
+import e2e_agent
 from hid_client import BridgeError
 
 from e2e_agent import (
@@ -485,3 +487,177 @@ def test_mock_bridge_status_reports_absolute_mode():
     reply = MockBridge(adb).run("status")
     assert reply.startswith("ok ")
     assert json.loads(reply[3:])["mode"] == "abs"
+
+
+class _CliRuntimeApp:
+    """驱动 execute_goal 的最小离线设备替身。"""
+
+    def __init__(self):
+        self._sequence = 0
+
+    def ui_state(self):
+        return e2e_agent.UiObservation(e2e_agent.TEST_APP, True, 1000, 1000)
+
+    def ui_elements(self, width, height):
+        return [
+            {
+                "label": "当前页面：首页",
+                "package": e2e_agent.TEST_APP,
+                "resource_id": "",
+                "text": "当前页面：首页",
+                "class": "TextView",
+                "clickable": False,
+                "editable": False,
+                "checked": None,
+                "nx": 500,
+                "ny": 100,
+            }
+        ]
+
+    def capture(self, min_sequence=0, timeout=10, not_before=None):
+        self._sequence += 1
+        return SimpleNamespace(
+            sequence=max(self._sequence, min_sequence + 1),
+            width=1000,
+            height=1000,
+            jpeg=b"frame",
+        )
+
+    def is_unlocked(self):
+        return True
+
+    require_device = ensure_test_app = ensure_accessibility = home = start_test_app = stop_sharing = lambda self: None
+
+
+class _CliWorkBuddy(e2e_agent.WorkBuddy):
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def check(self):
+        pass
+
+    def complete(self, messages, max_tokens):
+        return json.dumps({"action": "wait", "ms": 0})
+
+
+@pytest.fixture
+def cli_runtime(monkeypatch):
+    app = _CliRuntimeApp()
+    monkeypatch.setattr(e2e_agent, "Adb", lambda serial: app)
+    monkeypatch.setattr(e2e_agent, "workbuddy_config", lambda: ("", "", ""))
+    monkeypatch.setattr(e2e_agent, "WorkBuddy", _CliWorkBuddy)
+    monkeypatch.setattr(e2e_agent, "pairing_config", lambda state_dir: {})
+    monkeypatch.setattr(e2e_agent, "receiver_running", lambda pairing: True)
+    monkeypatch.setattr(e2e_agent, "ensure_frame_after_start", lambda *args: app.capture())
+    monkeypatch.setattr(e2e_agent, "wait_frame", lambda *args, **kwargs: app.capture(**kwargs))
+    monkeypatch.setattr(e2e_agent, "ScreenFrameSource", lambda *args: app)
+    return app
+
+
+def _cli_args(state_dir, **overrides):
+    values = dict(
+        goal="等待一步",
+        max_steps=1,
+        stuck_threshold=3,
+        max_recoveries=2,
+        vision_only=False,
+        serial=None,
+        state_dir=state_dir,
+        keep_current=True,
+        keep_sharing=True,
+        allow_risky=False,
+        executor="adb",
+        hid_host=None,
+        hid_port=None,
+        hid_token=None,
+        summary_json=str(state_dir / "summary.json"),
+    )
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def test_execute_goal_max_steps_reports_incomplete_and_keeps_summary(
+    cli_runtime, tmp_path, capsys
+):
+    result = e2e_agent.execute_goal(_cli_args(tmp_path))
+
+    assert result.status == "max_steps"
+    summary = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))
+    assert summary["status"] == "max_steps"
+    assert summary["max_steps"] == 1
+    stdout = capsys.readouterr().out
+    assert "未完成" in stdout
+    assert "最大步数 1" in stdout
+
+
+def test_command_run_maps_terminal_status_to_exit_code(monkeypatch):
+    expectations = {"finished": 0, "max_steps": 1, "ask_user": 3}
+    for status, code in expectations.items():
+        monkeypatch.setattr(
+            e2e_agent,
+            "execute_goal",
+            lambda args, status=status: SimpleNamespace(status=status, reply=""),
+        )
+        assert e2e_agent.command_run(SimpleNamespace()) == code
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "-9"])
+def test_main_rejects_non_positive_max_steps_before_touching_device(monkeypatch, value):
+    calls = []
+    monkeypatch.setattr(e2e_agent, "execute_goal", lambda args: calls.append(args))
+
+    with pytest.raises(SystemExit) as exit_info:
+        e2e_agent.main(["run", "--goal", "目标", "--max-steps", value])
+
+    assert exit_info.value.code == 2
+    assert calls == []
+
+
+@pytest.mark.parametrize(("status", "code"), [("finished", 0), ("ask_user", 3)])
+def test_main_propagates_terminal_status_exit_code(monkeypatch, status, code):
+    monkeypatch.setattr(
+        e2e_agent,
+        "execute_goal",
+        lambda args: SimpleNamespace(status=status, reply="回复"),
+    )
+
+    with pytest.raises(SystemExit) as exit_info:
+        e2e_agent.main(["run", "--goal", "目标"])
+
+    assert exit_info.value.code == code
+
+
+def test_main_real_blocked_runtime_exits_one(cli_runtime, monkeypatch, tmp_path, capsys):
+    risk_elements = [
+        {
+            "label": "确认支付",
+            "package": e2e_agent.TEST_APP,
+            "resource_id": "",
+            "text": "确认支付",
+            "class": "Button",
+            "clickable": True,
+            "editable": False,
+            "checked": None,
+            "nx": 500,
+            "ny": 500,
+        }
+    ]
+    monkeypatch.setattr(cli_runtime, "ui_elements", lambda width, height: risk_elements)
+
+    with pytest.raises(SystemExit) as exit_info:
+        e2e_agent.main(
+            [
+                "run",
+                "--goal",
+                "确认支付",
+                "--max-steps",
+                "1",
+                "--keep-current",
+                "--keep-sharing",
+                "--state-dir",
+                str(tmp_path),
+            ]
+        )
+
+    assert exit_info.value.code == 1
+    assert "高风险" in capsys.readouterr().err
