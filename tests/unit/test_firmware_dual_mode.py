@@ -112,6 +112,11 @@ def test_unauthenticated_input_command_is_rejected_without_command(probe):
     )
 
 
+def test_authentication_failure_does_not_echo_the_frame(probe):
+    reply = session_lines(probe, [(100, "hello wrong-token")])
+    assert f"reply={b'err auth'.hex()} " in reply
+
+
 def test_wrong_then_correct_hello_authenticates(probe):
     out = session_lines(
         probe,

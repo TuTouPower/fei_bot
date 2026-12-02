@@ -31,7 +31,7 @@ void checkReleased() {
     CHECK(!consumer_pressed);
 }
 
-#if USE_BLE_HID
+#if USE_BLE_HID || DUAL_MODE
 const char* phone = "12:34:56:78:9a:bc";
 
 void pairPhone(uint16_t handle) {
@@ -46,6 +46,32 @@ void pairPhone(uint16_t handle) {
 int main(int argc, char** argv) {
     CHECK(argc == 2);
     const std::string scenario = argv[1];
+#if DUAL_MODE
+    if (scenario == "dual_ble_arms_after_subscription") {
+        setup();
+        usb_mounted = false;
+        ble_sdk::connect(1, phone);
+        CHECK(ble_sdk::securityRequest(ble_sdk::peer));
+        ble_sdk::approve();
+        ble_sdk::subscribe(BleHid::Keyboard, true);
+        ble_sdk::subscribe(BleHid::Mouse, true);
+        clock_ms += 20;
+        loop();
+        CHECK(!hidReady());
+        CHECK(ble_sdk::sent == 0);
+        ble_sdk::subscribe(BleHid::Consumer, true);
+        clock_ms += 20;
+        loop();
+        CHECK(hidReady());
+        CHECK(ble_sdk::sent == 3);
+        checkReleased();
+        WiFi.state = 0;
+        CHECK(runGattCommand(aifei::parseCommand("type a").command, "1") == "ok");
+        CHECK(ble_sdk::sent == 5);
+        checkReleased();
+        return 0;
+    }
+#endif
 #if USE_BLE_HID
     setup();
     pairPhone(1);

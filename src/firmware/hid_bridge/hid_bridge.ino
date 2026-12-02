@@ -163,10 +163,8 @@ bool hidReady() {
 bool controlConnected() {
 #if DUAL_MODE
   if (gattCommandActive) return true;
-  return client.connected() && WiFi.status() == WL_CONNECTED;
-#else
-  return client.connected();
 #endif
+  return client.connected() && WiFi.status() == WL_CONNECTED;
 }
 
 enum MoveResult { MOVE_OK, MOVE_ABORTED, MOVE_OVER_BUDGET };
@@ -275,7 +273,7 @@ String typeText(const String &text) {
       return "err typed " + String(typed) + " of " + String(total) + ": budget";
     }
 #if BLE_REL_ENABLED
-    if (!hidReady() || !controlConnected() || WiFi.status() != WL_CONNECTED) {
+    if (!hidReady() || !controlConnected()) {
       releaseAll();
       return "err typed " + String(typed) + " of " + String(total) + ": disconnected";
     }
@@ -340,6 +338,7 @@ String runInputCommand(const aifei::Command &command) {
           mouse.move(0, -127);
           delay(STEP_MS);
         }
+        if (!bleHid.ready()) return "err phone ble unavailable";
       }
 #elif USB_ABS_ENABLED
       mouse.moveTo(0, 0);
@@ -528,17 +527,20 @@ String runCommand(const aifei::Command &command) {
 }
 
 void flushSessionRelease() {
-  if (!releasePending) return;
 #if DUAL_MODE
-  // No BLE link means there is nothing to release over the air; stop retrying.
-  if (!bleHid.ready()) {
+  // The first neutral reports must be sent before ready() can become true.
+  if (!bleHid.canRelease()) {
     releasePending = false;
     return;
   }
-  if (millis() - lastBleRelease >= 20) releaseAll();
+  if ((!bleHid.ready() || releasePending) && millis() - lastBleRelease >= 20) {
+    lastBleRelease = millis();
+    releasePending = !bleHid.release();
+  }
 #elif BLE_REL_ENABLED
-  if (millis() - lastBleRelease >= 20) releaseAll();
+  if (releasePending && millis() - lastBleRelease >= 20) releaseAll();
 #else
+  if (!releasePending) return;
   if (!tud_hid_n_ready(0)) {
     // USB 挂起时无法发出释报；请求主机唤醒，待总线恢复后由下一轮完成释放。
     if (tud_suspended()) tud_remote_wakeup();
@@ -680,8 +682,9 @@ static_assert(aifei::kRelativeMax == AbsMouse::MAX_MOVE,
 void setup() {
   Serial.begin(115200);
 #if DUAL_MODE
-  if (!bleHid.begin()) log_e("BLE HID initialization failed");
-  if (!gatt.begin(BLE.createServer(), HID_TOKEN)) log_e("BLE GATT control init failed");
+  if (!bleHid.begin([](BLEServer server) {
+        if (!gatt.begin(server, HID_TOKEN)) log_e("BLE GATT control init failed");
+      })) log_e("BLE HID initialization failed");
   mouse.begin();
   keyboard.begin();
   consumer.begin();

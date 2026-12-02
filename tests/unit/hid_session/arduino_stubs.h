@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -134,7 +135,8 @@ inline struct {
     void begin() {}
 } USB;
 
-inline bool tud_mounted() { return true; }
+inline bool usb_mounted = true;
+inline bool tud_mounted() { return usb_mounted; }
 inline bool tud_suspended() { return !usb_ready; }
 inline bool tud_hid_n_ready(uint8_t) { return usb_ready; }
 inline int usb_wakeups = 0;
@@ -150,7 +152,7 @@ inline constexpr uint8_t KEY_RETURN = 0xb0, KEY_ESC = 2, KEY_TAB = 3, KEY_BACKSP
 inline constexpr uint8_t KEY_UP_ARROW = 5, KEY_DOWN_ARROW = 6, KEY_LEFT_ARROW = 7, KEY_RIGHT_ARROW = 8;
 inline constexpr uint8_t KEY_LEFT_CTRL = 9, KEY_LEFT_ALT = 10, KEY_LEFT_SHIFT = 11, KEY_LEFT_GUI = 12;
 
-#if USE_BLE_HID
+#if USE_BLE_HID || DUAL_MODE
 #define HID_REPORT_ID(id) id
 #define TUD_HID_REPORT_DESC_KEYBOARD(id) id
 #define TUD_HID_REPORT_DESC_MOUSE(id) id
@@ -158,7 +160,11 @@ inline constexpr uint8_t KEY_LEFT_CTRL = 9, KEY_LEFT_ALT = 10, KEY_LEFT_SHIFT = 
 struct hid_mouse_report_t { uint8_t buttons; int8_t x, y, wheel, pan; };
 struct hid_keyboard_report_t { uint8_t modifier, reserved, keycode[6]; };
 inline constexpr uint8_t SHIFT = 0x80, KEYBOARD_MODIFIER_LEFTSHIFT = 2;
-inline constexpr uint8_t KeyboardLayout_en_US[128] = {};
+inline constexpr auto KeyboardLayout_en_US = [] {
+    std::array<uint8_t, 128> layout{};
+    layout['a'] = 0x04;
+    return layout;
+}();
 inline void log_e(const char*) {}
 struct Preferences {
     bool begin(const char*, bool) { return true; }

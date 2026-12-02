@@ -38,7 +38,7 @@ class BleHidClient(
         }
         val reply = transport.write("hello $token").trim()
         if (reply != "ok hello") {
-            throw HidLinkException("鉴权失败: $reply")
+            throw HidLinkException("BLE 鉴权失败")
         }
         authenticated = true
         if (resetOnReconnect) {

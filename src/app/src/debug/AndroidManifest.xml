@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 仅 debug 变体：通过 ADB 广播驱动 BLE GATT 控制通道，供真机验收使用。 -->
+    <application>
+        <receiver
+            android:name=".bridge.BleHidDebugReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="com.aifei.agent.action.BLE_HID_COMMAND" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

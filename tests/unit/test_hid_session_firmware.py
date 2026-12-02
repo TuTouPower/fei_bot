@@ -18,12 +18,21 @@ def session_probe(tmp_path_factory, request):
     directory = tmp_path_factory.mktemp("hid_session")
     for filename in ("hid_bridge.ino", "abs_mouse.h", "protocol.h", "routing.h", "control_session.h"):
         shutil.copyfile(FIRMWARE / filename, directory / filename)
-    flags = ["-DUSE_BLE_HID=1"] if request.param == "ble" else [f"-DUSE_ABS_MOUSE={request.param}"]
-    if request.param == "ble":
+    flags = {
+        "ble": ["-DUSE_BLE_HID=1"],
+        "dual": ["-DDUAL_MODE=1"],
+    }.get(request.param, [f"-DUSE_ABS_MOUSE={request.param}"])
+    if request.param in ("ble", "dual"):
         shutil.copyfile(FIRMWARE / "ble_hid.h", directory / "ble_hid.h")
         (directory / "keyboardLayout").mkdir()
         for header in ("Preferences.h", "keyboardLayout/KeyboardLayout.h"):
             (directory / header).write_text('#include "arduino_stubs.h"\n')
+    if request.param == "dual":
+        for filename in ("dual_hid.h", "gatt_control.h"):
+            shutil.copyfile(FIRMWARE / filename, directory / filename)
+        (directory / "freertos").mkdir()
+        for header in ("FreeRTOS.h", "portmacro.h"):
+            (directory / "freertos" / header).write_text('#include "arduino_stubs.h"\n')
     for header in (
         "Arduino.h", "WiFi.h", "ESPmDNS.h", "esp_task_wdt.h", "USB.h", "USBHID.h",
         "USBHIDKeyboard.h", "USBHIDMouse.h", "USBHIDConsumerControl.h", "tusb.h",
@@ -63,7 +72,8 @@ BLE_CASES = (
 @pytest.mark.parametrize(
     ("session_probe", "scenario"),
     [(mode, case) for mode in (0, 1) for case in SESSION_CASES + USB_CASES]
-    + [("ble", case) for case in SESSION_CASES + BLE_CASES],
+    + [("ble", case) for case in SESSION_CASES + BLE_CASES]
+    + [("dual", "dual_ble_arms_after_subscription")],
     indirect=["session_probe"],
 )
 def test_firmware_input_session(session_probe, scenario):

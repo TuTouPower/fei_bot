@@ -24,13 +24,15 @@ class BleGattControl {
   static constexpr const char *kStatusUuid = "a1fe0002-5a1e-4c1f-9a20-3d0b1c2e4f01";
 
   bool begin(BLEServer server, const std::string &token) {
+    // A full protocol frame must fit in a single ATT value.
+    if (!BLE.setMTU(517)) return false;
     session_ = aifei::GattControlSession(token);
     BLEService service = server.createService(BLEUUID(kServiceUuid), 12);
     if (!service) return false;
     control_ = service.createCharacteristic(
         BLEUUID(kControlUuid),
         BLEProperty::Write | BLEProperty::WriteNR | BLEProperty::Notify,
-        BLEPermission::ReadWriteEncrypted);
+        BLEPermission::WriteEncrypted);
     status_ = service.createCharacteristic(
         BLEUUID(kStatusUuid), BLEProperty::Read | BLEProperty::Notify,
         BLEPermission::ReadEncrypted);
@@ -44,7 +46,6 @@ class BleGattControl {
       // oversized frames instead of silently accepting a truncated command.
       enqueue(data, length, conn.getHandle());
     });
-    server.start();
     return true;
   }
 

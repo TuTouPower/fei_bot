@@ -22,6 +22,14 @@ struct BLEConnInfo {
 
 class BLEServer;
 class BLECharacteristic;
+class BLEService;
+struct BLEUUID { explicit BLEUUID(const char*) {} };
+enum BLEProperty { Read = 1, Write = 2, WriteNR = 4, Notify = 8 };
+enum class BLEPermission { ReadEncrypted, WriteEncrypted };
+using portMUX_TYPE = int;
+inline constexpr portMUX_TYPE portMUX_INITIALIZER_UNLOCKED = 0;
+inline void taskENTER_CRITICAL(portMUX_TYPE*) {}
+inline void taskEXIT_CRITICAL(portMUX_TYPE*) {}
 namespace ble_sdk {
 inline BLEConnInfo peer;
 inline std::function<void(BLEServer, const BLEConnInfo&)> connected;
@@ -53,11 +61,16 @@ public:
         return true;
     }
     void start() {}
+    BLEService createService(BLEUUID, uint16_t);
 };
 
 class BLECharacteristic {
 public:
     explicit BLECharacteristic(uint8_t id = 0) : id_(id) {}
+    explicit operator bool() const { return true; }
+    void onWrite(const std::function<void(BLECharacteristic&, const BLEConnInfo&)>&) {}
+    const uint8_t* getValue(size_t* length) const { *length = 0; return nullptr; }
+    bool notify(const uint8_t*, size_t) { return true; }
     void setValue(const uint8_t*, size_t) {}
     void onSubscribe(const decltype(ble_sdk::subscription)::value_type& callback) {
         ble_sdk::subscription[id_] = callback;
@@ -83,6 +96,14 @@ public:
 private:
     uint8_t id_;
 };
+
+class BLEService {
+public:
+    explicit operator bool() const { return true; }
+    BLECharacteristic createCharacteristic(BLEUUID, int, BLEPermission) { return BLECharacteristic(); }
+};
+
+inline BLEService BLEServer::createService(BLEUUID, uint16_t) { return {}; }
 
 enum class BLEIOCapability { NoInputNoOutput };
 inline constexpr int BLE_APPEARANCE_HID_GENERIC = 0;
@@ -113,6 +134,7 @@ struct BLEHIDDevice {
 
 inline struct {
     bool begin(const char*) { return true; }
+    bool setMTU(uint16_t) { return true; }
     BLESecurity getSecurity() { return {}; }
     BLEServer createServer() { return {}; }
     BLEAdvertising getAdvertising() { return {}; }

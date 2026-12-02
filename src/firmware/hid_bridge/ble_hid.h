@@ -4,6 +4,7 @@
 #include <Preferences.h>
 #include <USBHIDKeyboard.h>
 #include <atomic>
+#include <functional>
 #include <keyboardLayout/KeyboardLayout.h>
 #include <tusb.h>
 
@@ -11,7 +12,7 @@ class BleHid {
 public:
   enum Report : uint8_t { Keyboard = 1, Mouse, Consumer };
 
-  bool begin() {
+  bool begin(const std::function<void(BLEServer)> &configureServer = {}) {
     if (!preferences_.begin("ble_hid", false) || !BLE.begin("AI Fei Bluetooth HID")) return false;
     owner_ = preferences_.getString("phone");
     auto security = BLE.getSecurity();
@@ -71,6 +72,8 @@ public:
     initReport(Keyboard, sizeof(hid_keyboard_report_t));
     initReport(Mouse, sizeof(hid_mouse_report_t));
     initReport(Consumer, sizeof(uint16_t));
+    // 额外服务必须在 server.start() 之前注册，才能出现在 GATT 表中。
+    if (configureServer) configureServer(server_);
     server_.start();
 
     auto advertising = BLE.getAdvertising();
@@ -92,6 +95,8 @@ public:
     const uint32_t handle = peer_.load();
     return armedEpoch_ == epoch_.load() && linkReady(handle);
   }
+
+  bool canRelease() const { return linkReady(peer_.load()); }
 
   bool release() {
     armedEpoch_ = 0;
