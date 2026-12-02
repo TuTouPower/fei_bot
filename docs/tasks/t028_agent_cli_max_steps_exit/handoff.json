@@ -1,0 +1,15 @@
+{
+  "tid": "t028",
+  "attempt": 1,
+  "execution_id": "bfc770d0ae5d4676932f984f0387733e",
+  "status": "done",
+  "branch": "t028_agent_cli_max_steps_exit",
+  "base_sha": "2ba9a24b326f74c3c2796527029f3b12615ace94",
+  "spec_source_sha": "2ba9a24b326f74c3c2796527029f3b12615ace94",
+  "tests": "`tests/unit/test_e2e_agent.py` 53 项通过；全量 `test_cmd` 退出 0（Python 单测 296 通过、Gradle 构建/lint/双模块单测 BUILD SUCCESSFUL、contract 389 通过 1 跳过）；`e2e_agent.py run --max-steps 0` 实测在参数解析阶段退出 2，未触达设备。",
+  "blackbox": "未执行（本轮按用户安排用离线测试验收，真机黑盒另有队列在跑）；按 `testing.md` 未接真机约定以离线 CLI 替身与 `test_cmd` 验收，`tests/e2e/test_testapp.py` 与 `run_regression.py --mode all` 待真机队列补跑。",
+  "review": "full 双审阅（code/test）两轮均 PASS；Round 1 各 1 条 minor 已修，Round 2 零 finding，reviewed_scope `73ad2d11fd3a64d5`。",
+  "review_scope": "73ad2d11fd3a64d5",
+  "pending": [],
+  "findings": []
+}

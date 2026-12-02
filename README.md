@@ -93,7 +93,7 @@ Gradle 工程在 `src/`，根目录用 `./src/gradlew -p src <task>` 调用；�
     python3 tests/e2e/e2e_agent.py run --goal "回到桌面，然后下拉打开通知状态栏，再向上滑动收起"
     ```
 
-常用参数：`--max-steps` 限制步数，`--keep-current` 保留当前界面，`--allow-risky` 放行模型标记的高风险动作，`--serial` 指定 ADB 设备。
+常用参数：`--max-steps` 限制步数，`--keep-current` 保留当前界面，`--allow-risky` 放行模型标记的高风险动作，`--serial` 指定 ADB 设备。`--max-steps` 只接受正整数，零和负数在启动设备前按参数错误退出。模型正常完成为退出码 0；达到最大步数、被安全规则阻断或卡死停止为 1（未完成，`--summary-json` 仍会写出）；模型要求用户决定（`ask_user`）为 3。
 
 不依赖模型的确定性回归：
 

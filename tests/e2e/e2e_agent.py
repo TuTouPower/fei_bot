@@ -57,6 +57,10 @@ E2E_DIR = ROOT / ".gradle" / "e2e"
 E2EError = AgentRuntimeError
 WorkBuddy = WorkBuddyClient
 
+EXIT_FINISHED = 0
+EXIT_INCOMPLETE = 1
+EXIT_ASK_USER = 3
+
 
 class E2EAbort(E2EError):
     """携带结构化运行结果的编排中止，供回归汇总保留状态与步数。"""
@@ -662,10 +666,12 @@ def execute_goal(args, *, on_observation: ObservationHook | None = None, finish_
             )
         if result.status in ("blocked_risk", "blocked_package", "blocked_stale", "stopped_stuck"):
             raise E2EAbort(result)
-        if result.status in ("finished", "ask_user"):
+        if result.status == "finished":
             print(f"结果: {result.reply or '完成'}")
+        elif result.status == "ask_user":
+            print(f"等待用户处理: {result.reply or '需要用户确认'}")
         elif result.status == "max_steps":
-            print(f"达到最大步数 {args.max_steps}，停止")
+            print(f"未完成：达到最大步数 {args.max_steps}，停止")
         return result
     finally:
         _release_execution_resources(
@@ -673,8 +679,22 @@ def execute_goal(args, *, on_observation: ObservationHook | None = None, finish_
         )
 
 
+def positive_int(value):
+    try:
+        number = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"需要整数: {value}") from error
+    if number <= 0:
+        raise argparse.ArgumentTypeError("步数必须为正整数")
+    return number
+
+
 def command_run(args):
-    execute_goal(args)
+    result = execute_goal(args)
+    return {
+        "finished": EXIT_FINISHED,
+        "ask_user": EXIT_ASK_USER,
+    }.get(result.status, EXIT_INCOMPLETE)
 
 
 def build_parser():
@@ -688,7 +708,7 @@ def build_parser():
 
     run = sub.add_parser("run", help="执行模型决策与 ADB 操作的完整循环")
     run.add_argument("--goal", required=True)
-    run.add_argument("--max-steps", type=int, default=8)
+    run.add_argument("--max-steps", type=positive_int, default=8)
     run.add_argument("--stuck-threshold", type=int, default=3)
     run.add_argument("--max-recoveries", type=int, default=2)
     run.add_argument("--vision-only", action="store_true", help="纯视觉模式，不注入控件树提示")
@@ -706,15 +726,16 @@ def build_parser():
     return parser
 
 
-def main():
+def main(argv=None):
     parser = build_parser()
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
-        args.func(args)
+        code = args.func(args)
     except (E2EError, BridgeError, OSError, subprocess.TimeoutExpired) as error:
         parser.exit(1, f"{common_fault_message(error)}\n")
     except KeyboardInterrupt:
         parser.exit(130, "已中断\n")
+    parser.exit(code if code is not None else EXIT_FINISHED)
 
 
 if __name__ == "__main__":
