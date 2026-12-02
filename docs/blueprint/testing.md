@@ -1,6 +1,6 @@
 # 测试
 
-本项目是 Android + Python 工具链项目，门禁覆盖 Gradle 构建与 lint、Python 脚本语法、模板契约测试，以及真机能力回归。章节名 `verification_policy` / `verification_notes` / `doctor_cmd` / `test_cmd` / `blackbox_verify` 是机械锚点，不得改名；每个门禁章节只允许一个 bash 代码块。
+本项目是 Android + Python 工具链项目，门禁覆盖 Gradle 构建与 lint、取屏 App JVM 单测、Python 脚本语法、模板契约测试，以及真机能力回归。章节名 `verification_policy` / `verification_notes` / `doctor_cmd` / `test_cmd` / `blackbox_verify` 是机械锚点，不得改名；每个门禁章节只允许一个 bash 代码块。
 
 ## verification_policy
 
@@ -8,7 +8,7 @@ project_configured
 
 ## verification_notes
 
-固件协议改动另需本地 `secrets.h` 并用 `./src/firmware/build.sh` 编译两种鼠标模式（需 `arduino-cli`），该步不进日常 `test_cmd`。验证范围：Android 模块（`:app` 与 `:testapp`）的 Debug 构建与 lint；`scripts/` 下 Python 脚本的可编译性；HID 固件协议头的 host 端 native 测试（`g++`）；模板自带的 contract 测试；解锁状态下魅族 20 的 `tests/e2e/test_testapp.py` 真机能力回归。黑盒验证需要真机与 ADB 授权，不作为普通日常门禁；未接真机时用 `test_cmd` 的静态与构建检查作为验收。
+固件协议改动另需本地 `secrets.h` 并用 `./src/firmware/build.sh` 编译两种鼠标模式（需 `arduino-cli`），该步不进日常 `test_cmd`。验证范围：Android 模块（`:app` 与 `:testapp`）的 Debug 构建与 lint；取屏 App（`:app`）的 JVM 单测；`scripts/` 下 Python 脚本的可编译性；HID 固件协议头的 host 端 native 测试（`g++`）；模板自带的 contract 测试；解锁状态下魅族 20 的 `tests/e2e/test_testapp.py` 真机能力回归。黑盒验证需要真机与 ADB 授权，不作为普通日常门禁；未接真机时用 `test_cmd` 的静态与构建检查作为验收。
 
 ## doctor_cmd
 
@@ -25,12 +25,14 @@ command -v g++
 
 ## test_cmd
 
-日常门禁：Python 语法、Gradle 构建与 lint、模板契约测试。
+日常门禁：Python 语法、Gradle 构建与 lint、取屏 App JVM 单测、模板契约测试。
+
+JVM 单测失败令 Gradle 返回非零并中断后续命令，门禁失败；构建、lint 与其余门禁仍保留在同一入口。
 
 ```bash
-python3 -m py_compile scripts/*.py tests/e2e/*.py
-pytest tests/unit -q
-JAVA_HOME="/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home" ANDROID_HOME="/opt/homebrew/share/android-commandlinetools" ./src/gradlew -p src assembleDebug lintDebug --console=plain
+python3 -m py_compile scripts/*.py tests/e2e/*.py &&
+pytest tests/unit -q &&
+JAVA_HOME="/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home" ANDROID_HOME="/opt/homebrew/share/android-commandlinetools" ./src/gradlew -p src assembleDebug lintDebug :app:testDebugUnitTest --console=plain &&
 pytest .repo_template/tests -q -m contract
 ```
 
@@ -57,7 +59,7 @@ python3 tests/e2e/test_testapp.py
 
 |类别|本项目覆盖|
 |---|---|
-|单元测试|`pytest tests/unit -q` 覆盖坐标换算、鉴权与动作解析；`pytest .repo_template/tests -q -m contract` 覆盖模板契约|
+|单元测试|`pytest tests/unit -q` 覆盖坐标换算、鉴权与动作解析；`:app:testDebugUnitTest` 覆盖取屏 App 的帧节流、重连退避与状态格式化等 JVM 用例（含 Robolectric 场景）；`pytest .repo_template/tests -q -m contract` 覆盖模板契约|
 |静态检查|`./src/gradlew -p src lintDebug` 与 `python3 -m py_compile`|
 |构建|`./src/gradlew -p src assembleDebug`|
 |固件构建（可选）|需本机 `arduino-cli`、`esp32:esp32` core 与临时 `secrets.h`：`USE_ABS_MOUSE=1 ./src/firmware/build.sh`、`USE_ABS_MOUSE=0 ./src/firmware/build.sh`|

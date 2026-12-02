@@ -1,0 +1,15 @@
+{
+  "tid": "t025",
+  "attempt": 1,
+  "execution_id": "da4e7d8cbb0c452783c3fc057446c9f5",
+  "status": "done",
+  "branch": "t025_android_unit_test_gate",
+  "base_sha": "663d76f581eb7bff805dd2b6f1aacc07c4fe1f35",
+  "spec_source_sha": "663d76f581eb7bff805dd2b6f1aacc07c4fe1f35",
+  "tests": "按更新后的 `test_cmd` 全量执行退出码 0：`py_compile` 通过、`pytest tests/unit` 274 项通过、Gradle `assembleDebug lintDebug :app:testDebugUnitTest` BUILD SUCCESSFUL（`src/app/build/test-results/testDebugUnitTest/` 9 个 testsuite、33 项 0 失败 0 跳过，含 `FrameThrottlePolicyTest` 5、`ReconnectBackoffPolicyTest` 3、`SharingStatusFormatterTest` 2）、contract 389 通过 1 跳过；`--rerun-tasks` 强制重跑通过。",
+  "blackbox": "未执行（本轮按用户安排用离线测试验收，真机黑盒另有队列在跑）；按 `testing.md` 未接真机约定以 `test_cmd` 静态与构建检查验收，`tests/e2e/test_testapp.py` 与 `run_regression.py --mode all` 待真机队列补跑。",
+  "review": "full 双审阅（code/test）两轮均 PASS；Round 1 两条 minor 已修，Round 2 零 finding，reviewed_scope `160ad0df0cb4a000`。",
+  "review_scope": "160ad0df0cb4a000",
+  "pending": [],
+  "findings": []
+}
