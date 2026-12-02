@@ -1,0 +1,15 @@
+{
+  "tid": "t014",
+  "attempt": 1,
+  "execution_id": "1020f1b11ace472fbf2740231e741eab",
+  "status": "done",
+  "branch": "t014_hid_swipe_duration",
+  "base_sha": "fb01e04c6b6f81a19af659d756cc88dd220e1057",
+  "spec_source_sha": "fb01e04c6b6f81a19af659d756cc88dd220e1057",
+  "tests": "224 项 Python 单测（新增 10 项绝对 swipe 时长/终点用例）、Python 语法、两种鼠标模式固件编译、Android Debug 构建与 lint、模板契约 389 通过 / 1 跳过、Markdown 与 diff 检查通过。",
+  "blackbox": "真机 `tests/e2e/test_testapp.py` 未执行（ADB 无设备）；swipe 时长与终点由 host 端真实 `.ino` 报告时间轴覆盖。",
+  "review": "共 5 轮。第 1–4 轮各有 minor/important 被发现并修复；第 5 轮代码与测试均 PASS（`fdce3d540ef841c4`），零新增 finding，AC 全部 TICK-VALID。",
+  "review_scope": "fdce3d540ef841c4",
+  "pending": [],
+  "findings": []
+}

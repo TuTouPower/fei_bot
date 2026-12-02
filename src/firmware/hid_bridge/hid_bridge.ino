@@ -37,6 +37,7 @@ USBHIDConsumerControl consumer;
 static const int STEP = 10;
 static const int STEP_MS = 8;
 static const uint32_t REL_MOVE_BUDGET_MS = 1500;
+static const long SWIPE_REPORT_FLOOR_MS = 2;
 static const int HOME_REPORTS = 25;
 static const uint32_t WATCHDOG_MS = 8000;
 static const uint32_t TYPE_BUDGET_MS = 4000;
@@ -240,10 +241,20 @@ String runCommand(const aifei::Command &command) {
       const long duration = command.count == 5 ? command.values[4] : 350;
       mouse.moveTo(a, b);
       delay(60);
+      const uint32_t started = millis();
       mouse.press(MOUSE_LEFT);
-      long distance = max(labs(x2 - a), labs(y2 - b));
-      int step = max(AbsMouse::MIN_STEP, (int)(distance * STEP_MS / duration));
-      mouse.glideTo(x2, y2, step, STEP_MS);
+      const long distance = max(labs(x2 - a), labs(y2 - b));
+      long reports = 1;
+      if (distance > 0) {
+        reports = min(moveReports(x2 - a, y2 - b, AbsMouse::MIN_STEP), AbsMouse::MAX_REPORTS);
+        reports = min(reports, max(1L, duration / SWIPE_REPORT_FLOOR_MS));
+      }
+      for (long i = 1; i <= reports; i++) {
+        mouse.moveTo(a + (x2 - a) * i / reports, b + (y2 - b) * i / reports);
+        const uint32_t target = started + (uint32_t)(duration * i / reports);
+        const int32_t remaining = (int32_t)(target - millis());
+        if (remaining > 0) delay((uint32_t)remaining);
+      }
       mouse.release(MOUSE_LEFT);
       return "ok";
     }

@@ -13,16 +13,20 @@ class USBHIDDevice {
 struct TestHidReport {
   int id;
   std::vector<uint8_t> data;
+  uint32_t at_ms;
 };
 
 extern std::vector<TestHidReport> test_hid_reports;
+extern uint32_t test_hid_report_cost_ms;
 
 class USBHID {
  public:
   void addDevice(USBHIDDevice *, std::size_t) {}
   void begin() {}
   bool SendReport(int id, const uint8_t *data, std::size_t length) {
-    test_hid_reports.push_back({id, std::vector<uint8_t>(data, data + length)});
+    test_hid_reports.push_back(
+        {id, std::vector<uint8_t>(data, data + length), firmware_test::clock_ms});
+    firmware_test::clock_ms += test_hid_report_cost_ms;
     return true;
   }
 };

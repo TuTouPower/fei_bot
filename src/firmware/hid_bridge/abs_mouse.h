@@ -22,17 +22,6 @@ public:
 
   static const int MIN_STEP = 64;
   static const long MAX_REPORTS = 250;
-  void glideTo(long x, long y, int step, int ms) {
-    step = max(step, MIN_STEP);
-    x = constrain(x, 0, FULL);
-    y = constrain(y, 0, FULL);
-    long x0 = x_, y0 = y_;
-    long n = min(max(labs(x - x0), labs(y - y0)) / step + 1, MAX_REPORTS);
-    for (long i = 1; i <= n; i++) {
-      moveTo(x0 + (x - x0) * i / n, y0 + (y - y0) * i / n);
-      delay(ms);
-    }
-  }
 
   void move(int dx, int dy, int8_t wheel = 0, int8_t = 0) {
     if (dx || dy) moveTo(x_ + dx * MOVE_SCALE, y_ + dy * MOVE_SCALE);
