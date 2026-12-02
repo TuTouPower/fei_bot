@@ -1,0 +1,15 @@
+{
+  "tid": "t021",
+  "attempt": 1,
+  "execution_id": "50be547aa71c4a8e8b90ff4ec92b8d86",
+  "status": "done",
+  "branch": "t021_canvas_gesture_finalization",
+  "base_sha": "660bb1fca37d35af0d376fc8b437ccc80ed95dfe",
+  "spec_source_sha": "660bb1fca37d35af0d376fc8b437ccc80ed95dfe",
+  "tests": "画板 Robolectric 8 项、取屏 App Android JVM 单测、两模块 Debug 构建与 lint、Python 语法及 249 项单测、模板契约 389 项通过（1 项跳过）。",
+  "blackbox": "手机锁屏，未运行真机黑盒。用户授权以离线 Robolectric 触摸序列验收，AC-001 和 AC-002 均已覆盖。",
+  "review": "代码、测试双审阅第 2 轮均 PASS。首轮两项 important 已修复，两条 AC 均独立复验通过。",
+  "review_scope": "e0adb5d924f2ea14",
+  "pending": [],
+  "findings": []
+}

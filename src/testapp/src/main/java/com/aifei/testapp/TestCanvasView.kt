@@ -5,11 +5,13 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PointF
 import android.util.AttributeSet
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import android.view.ViewConfiguration
 
 class TestCanvasView @JvmOverloads constructor(
     context: Context,
@@ -23,7 +25,10 @@ class TestCanvasView @JvmOverloads constructor(
         strokeJoin = Paint.Join.ROUND
     }
     private val paths = mutableListOf<Path>()
+    private val touchSlopSquared = ViewConfiguration.get(context).scaledTouchSlop.let { it * it }
     private var current: Path? = null
+    private var canStartStroke = false
+    private var doubleTapStart: PointF? = null
     private var onGesture: (String) -> Unit = {}
 
     private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
@@ -34,13 +39,36 @@ class TestCanvasView @JvmOverloads constructor(
             return true
         }
 
-        override fun onDoubleTap(event: MotionEvent): Boolean {
-            onGesture("双击")
+        override fun onDoubleTapEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> doubleTapStart = PointF(event.x, event.y)
+                MotionEvent.ACTION_MOVE -> {
+                    // GestureDetector skips onScroll while the second tap is in progress.
+                    val start = doubleTapStart
+                    if (canStartStroke && start != null) {
+                        val dx = event.x - start.x
+                        val dy = event.y - start.y
+                        if (dx * dx + dy * dy > touchSlopSquared) startStroke(start.x, start.y)
+                    }
+                }
+            }
             return true
         }
 
         override fun onLongPress(event: MotionEvent) {
+            if (!canStartStroke) return
+            resetTouch()
             onGesture("长按")
+        }
+
+        override fun onScroll(
+            down: MotionEvent?,
+            event: MotionEvent,
+            distanceX: Float,
+            distanceY: Float
+        ): Boolean {
+            if (canStartStroke && down != null) startStroke(down.x, down.y)
+            return current != null
         }
     })
 
@@ -57,7 +85,7 @@ class TestCanvasView @JvmOverloads constructor(
 
     fun clear() {
         paths.clear()
-        current = null
+        resetTouch()
         invalidate()
     }
 
@@ -69,31 +97,52 @@ class TestCanvasView @JvmOverloads constructor(
     fun pathCount() = paths.size
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_DOWN) {
+            resetTouch()
+            canStartStroke = true
+        }
         gestures.onTouchEvent(event)
         scale.onTouchEvent(event)
         if (event.pointerCount > 1 || scale.isInProgress) {
-            current = null
+            resetTouch()
             return true
         }
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                current = Path().apply { moveTo(event.x, event.y) }
-                invalidate()
-            }
-            MotionEvent.ACTION_MOVE -> {
-                current?.lineTo(event.x, event.y)
+        when (action) {
+            MotionEvent.ACTION_MOVE -> current?.let {
+                it.lineTo(event.x, event.y)
                 invalidate()
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                current?.let {
-                    paths.add(it)
-                    onGesture("画线")
+                val finished = current
+                val doubleTap = doubleTapStart != null
+                resetTouch()
+                if (action == MotionEvent.ACTION_UP) {
+                    if (finished != null) {
+                        paths.add(finished)
+                        onGesture("画线")
+                    } else if (doubleTap) {
+                        onGesture("双击")
+                    }
                 }
-                current = null
-                invalidate()
             }
         }
         return true
+    }
+
+    private fun startStroke(x: Float, y: Float) {
+        current = Path().apply { moveTo(x, y) }
+        canStartStroke = false
+        doubleTapStart = null
+    }
+
+    private fun resetTouch() {
+        canStartStroke = false
+        doubleTapStart = null
+        if (current != null) {
+            current = null
+            invalidate()
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
