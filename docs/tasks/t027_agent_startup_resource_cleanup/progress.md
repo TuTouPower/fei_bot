@@ -63,7 +63,7 @@ front matter 只经 `task.py` 修改；reviewer 只写对应 `review_*.md`。
 - 结果：全部满足
 - 测试：Python 语法通过；`pytest tests/unit` 283 项通过；两模块 Debug 构建与 lint 通过；模板契约 389 项通过（1 项跳过）；新增启动/清理与 HID 握手故障注入用例均先红后绿。
 - 黑盒：真机队列占用，本轮未运行；按用户指示以离线故障注入测试验收，AC-001 与 AC-002 均已覆盖，真机黑盒待补跑。
-- 黑盒补跑尝试（2026-12-02，魅族 20 / Awake / commit `008fcfd`）：`e2e_agent.py run --goal ... --max-steps 1 --executor adb` 在启动共享阶段失败（`无法点击「开始共享画面」`），与 t022 同一根因（`uiautomator dump` 拆除并重绑无障碍服务），按用户决定同口径记录。
+- 黑盒补跑尝试（2026-12-02，魅族 20 / Awake / commit `008fcfd`）：`e2e_agent.py run --goal ... --max-steps 1 --executor adb` 在启动共享阶段失败（`无法点击「开始共享画面」`），与 t022 同一根因（`uiautomator dump` 拆除并重绑无障碍服务），按巡检决断同口径记录。
 - review：代码与测试双审阅第 3 轮 PASS，零 finding；前两轮 3 条 minor 已修并复验，两条 AC 均独立复核通过。
 - AC 判定：见 `task.md` 行内打勾
 
