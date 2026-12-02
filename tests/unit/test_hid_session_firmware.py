@@ -21,22 +21,27 @@ def session_probe(tmp_path_factory, request):
     flags = {
         "ble": ["-DUSE_BLE_HID=1"],
         "dual": ["-DDUAL_MODE=1"],
+        "dual_kbd": ["-DDUAL_MODE=1", "-DENABLE_KEYBOARD=1"],
     }.get(request.param, [f"-DUSE_ABS_MOUSE={request.param}"])
-    if request.param in ("ble", "dual"):
+    if request.param in ("ble", "dual", "dual_kbd"):
         shutil.copyfile(FIRMWARE / "ble_hid.h", directory / "ble_hid.h")
+        (directory / "Preferences.h").write_text('#include "arduino_stubs.h"\n')
+    if request.param in ("ble", "dual_kbd"):
         (directory / "keyboardLayout").mkdir()
-        for header in ("Preferences.h", "keyboardLayout/KeyboardLayout.h"):
-            (directory / header).write_text('#include "arduino_stubs.h"\n')
-    if request.param == "dual":
+        (directory / "keyboardLayout/KeyboardLayout.h").write_text('#include "arduino_stubs.h"\n')
+    if request.param in ("dual", "dual_kbd"):
         for filename in ("dual_hid.h", "gatt_control.h"):
             shutil.copyfile(FIRMWARE / filename, directory / filename)
         (directory / "freertos").mkdir()
         for header in ("FreeRTOS.h", "portmacro.h"):
             (directory / "freertos" / header).write_text('#include "arduino_stubs.h"\n')
-    for header in (
+    headers = [
         "Arduino.h", "WiFi.h", "ESPmDNS.h", "esp_task_wdt.h", "USB.h", "USBHID.h",
-        "USBHIDKeyboard.h", "USBHIDMouse.h", "USBHIDConsumerControl.h", "tusb.h",
-    ):
+        "USBHIDMouse.h", "USBHIDConsumerControl.h", "tusb.h",
+    ]
+    if request.param != "dual":
+        headers.append("USBHIDKeyboard.h")
+    for header in headers:
         (directory / header).write_text('#include "arduino_stubs.h"\n')
     # The harness never opens a socket. These definitions only satisfy sketch compilation.
     (directory / "secrets.h").write_text(
@@ -74,9 +79,13 @@ BLE_CASES = (
     [(mode, case) for mode in (0, 1) for case in SESSION_CASES + USB_CASES]
     + [("ble", case) for case in SESSION_CASES + BLE_CASES]
     + [
-        ("dual", "dual_ble_arms_after_subscription"),
+        ("dual", "dual_mouse_only_no_keyboard_descriptor"),
+        ("dual", "dual_mouse_only_rejects_keyboard_when_hid_unavailable"),
         ("dual", "dual_gatt_disconnect_releases_usb_hid"),
         ("dual", "dual_gatt_hold_disconnect_releases_usb_hid"),
+        ("dual_kbd", "dual_ble_arms_after_subscription"),
+        ("dual_kbd", "dual_gatt_disconnect_releases_usb_hid"),
+        ("dual_kbd", "dual_gatt_hold_disconnect_releases_usb_hid"),
     ],
     indirect=["session_probe"],
 )

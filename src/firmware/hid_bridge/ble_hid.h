@@ -2,11 +2,22 @@
 
 #include <BLE.h>
 #include <Preferences.h>
-#include <USBHIDKeyboard.h>
 #include <atomic>
 #include <functional>
-#include <keyboardLayout/KeyboardLayout.h>
 #include <tusb.h>
+
+#ifndef DUAL_MODE
+#define DUAL_MODE 0
+#endif
+
+#ifndef ENABLE_KEYBOARD
+#define ENABLE_KEYBOARD (!DUAL_MODE)
+#endif
+
+#if ENABLE_KEYBOARD
+#include <USBHIDKeyboard.h>
+#include <keyboardLayout/KeyboardLayout.h>
+#endif
 
 class BleHid {
 public:
@@ -56,7 +67,9 @@ public:
     });
 
     static constexpr uint8_t reportMap[] = {
+#if ENABLE_KEYBOARD
       TUD_HID_REPORT_DESC_KEYBOARD(HID_REPORT_ID(Keyboard)),
+#endif
       TUD_HID_REPORT_DESC_MOUSE(HID_REPORT_ID(Mouse)),
       TUD_HID_REPORT_DESC_CONSUMER(HID_REPORT_ID(Consumer)),
     };
@@ -65,13 +78,17 @@ public:
     hid.hidInfo(0, 0x02);
     hid.reportMap(reportMap, sizeof(reportMap));
     hid.setBatteryLevel(100);
+#if ENABLE_KEYBOARD
     reports_[Keyboard] = hid.inputReport(Keyboard);
     auto keyboardLeds = hid.outputReport(Keyboard);
     uint8_t leds = 0;
     keyboardLeds.setValue(&leds, sizeof(leds));
+#endif
     reports_[Mouse] = hid.inputReport(Mouse);
     reports_[Consumer] = hid.inputReport(Consumer);
+#if ENABLE_KEYBOARD
     initReport(Keyboard, sizeof(hid_keyboard_report_t));
+#endif
     initReport(Mouse, sizeof(hid_mouse_report_t));
     initReport(Consumer, sizeof(uint16_t));
     // 额外服务必须在 server.start() 之前注册，才能出现在 GATT 表中。
@@ -79,7 +96,11 @@ public:
     server_.start();
 
     auto advertising = BLE.getAdvertising();
+#if ENABLE_KEYBOARD
     advertising.setAppearance(BLE_APPEARANCE_HID_GENERIC);
+#else
+    advertising.setAppearance(BLE_APPEARANCE_HID_MOUSE);
+#endif
     advertising.setScanResponse(true);
     return static_cast<bool>(advertising.start());
   }
@@ -125,9 +146,13 @@ public:
     const uint32_t epoch = epoch_.load();
     const uint32_t handle = peer_.load();
     if (!encryptedOwner(handle)) return false;
-    const uint8_t neutral[sizeof(hid_keyboard_report_t)] = {};
+    const uint8_t neutral[kMaxReportBytes] = {};
     const bool mouseReleased = neutralize(Mouse, handle, neutral, sizeof(hid_mouse_report_t));
+#if ENABLE_KEYBOARD
     const bool keyboardReleased = neutralize(Keyboard, handle, neutral, sizeof(hid_keyboard_report_t));
+#else
+    const bool keyboardReleased = true;
+#endif
     const bool consumerReleased = neutralize(Consumer, handle, neutral, sizeof(uint16_t));
     if (!mouseReleased || !keyboardReleased || !consumerReleased || epoch != epoch_.load()) {
       return false;
@@ -148,6 +173,12 @@ public:
 
 private:
   static constexpr uint32_t NO_PEER = 0x10000;
+#if ENABLE_KEYBOARD
+  static constexpr size_t kMaxReportBytes = sizeof(hid_keyboard_report_t);
+#else
+  static constexpr size_t kMaxReportBytes =
+      sizeof(hid_mouse_report_t) > sizeof(uint16_t) ? sizeof(hid_mouse_report_t) : sizeof(uint16_t);
+#endif
   Preferences preferences_;
   String owner_;
   BLEServer server_;
@@ -160,7 +191,7 @@ private:
   uint32_t armedEpoch_ = 0;
 
   void initReport(Report report, size_t size) {
-    uint8_t zeros[sizeof(hid_keyboard_report_t)] = {};
+    uint8_t zeros[kMaxReportBytes] = {};
     reports_[report].setValue(zeros, size);
     reports_[report].onSubscribe([this](BLECharacteristic &, const BLEConnInfo &peer, uint16_t flags) {
       if (!(flags & 1) && peer.getHandle() == peer_.load()) ++epoch_;
@@ -178,7 +209,10 @@ private:
 
   bool linkReady(uint32_t handle) const {
     return encryptedOwner(handle) &&
-           reports_[Mouse].isSubscribed(handle) && reports_[Keyboard].isSubscribed(handle) &&
+           reports_[Mouse].isSubscribed(handle) &&
+#if ENABLE_KEYBOARD
+           reports_[Keyboard].isSubscribed(handle) &&
+#endif
            reports_[Consumer].isSubscribed(handle);
   }
 
@@ -204,6 +238,7 @@ private:
   uint8_t buttons_ = 0;
 };
 
+#if ENABLE_KEYBOARD
 class BleKeyboard {
 public:
   explicit BleKeyboard(BleHid &hid) : hid_(hid) {}
@@ -247,6 +282,7 @@ private:
   hid_keyboard_report_t report_{};
   bool send() { return hid_.send(BleHid::Keyboard, &report_, sizeof(report_)); }
 };
+#endif
 
 class BleConsumer {
 public:

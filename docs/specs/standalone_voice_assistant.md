@@ -1,7 +1,7 @@
 ---
 slug: standalone_voice_assistant
 status: active
-tasks: [t033, t034, t035, t036, t037, t038, t039]
+tasks: [t033, t034, t035, t036, t037, t038, t039, t043]
 ---
 
 # 脱离电脑独立运行的随身语音 AI 手机助手

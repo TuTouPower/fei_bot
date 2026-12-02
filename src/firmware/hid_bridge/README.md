@@ -1,6 +1,6 @@
 # AI Fei ESP32-S3 firmware
 
-One ESP32-S3-DevKitC-1 N16R8 provides USB absolute HID, Bluetooth relative HID and microphone capture. Pair the phone with `AI Fei Bluetooth HID`. The same encrypted BLE connection carries numbered input commands and private voice notifications. Android retains its usual microphone, media and call audio routing.
+One ESP32-S3-DevKitC-1 N16R8 provides USB absolute pointer, Bluetooth relative mouse, Android Home/Back consumer keys, and microphone capture. Default unified builds (`ENABLE_KEYBOARD=0`) omit the USB and BLE keyboard descriptors and advertise `BLE_APPEARANCE_HID_MOUSE` (`0x03C2`) so Android keeps the on-screen soft keyboard available while the device stays connected. Pair the phone with `AI Fei Bluetooth HID` (remove any prior bond first when upgrading from an older keyboard-enabled build so Android refreshes the cached HID descriptor). The same encrypted BLE connection carries numbered input commands and private voice notifications. Android retains its usual microphone, media and call audio routing.
 
 ## Wiring and power
 
@@ -45,11 +45,11 @@ esptool --chip esp32s3 --port <serial-port> --baud 460800 \
   0x9F0000 src/firmware/hid_bridge/build/unified/srmodels.bin
 ```
 
-Use `ENABLE_WIFI_DEBUG=1` to enable the Mac's trusted-LAN TCP channel. Set the local Wi-Fi and port fields when enabling it. For the Mac client's single-mode HID builds, use `DUAL_MODE=0 ENABLE_WIFI_DEBUG=1` and optionally `USE_ABS_MOUSE=0` or `USE_BLE_HID=1`.
+Use `ENABLE_WIFI_DEBUG=1` to enable the Mac's trusted-LAN TCP channel. Set the local Wi-Fi and port fields when enabling it. Pass `ENABLE_KEYBOARD=1` only when building an optional keyboard-enabled test image. For the Mac client's single-mode HID builds, use `DUAL_MODE=0 ENABLE_WIFI_DEBUG=1` and optionally `USE_ABS_MOUSE=0` or `USE_BLE_HID=1`.
 
 ## BLE control and voice
 
-- The numbered control service UUID is `a1fe0000-5a1e-4c1f-9a20-3d0b1c2e4f01`. Subscribe to control replies, then send `hello <HID_TOKEN>` on the encrypted connection. `status.mode` reports `usb_abs` with native USB mounted and ready, or `ble_rel` with Bluetooth HID ready. Re-authentication, a 10-second idle control session or BLE disconnection releases held inputs.
+- The numbered control service UUID is `a1fe0000-5a1e-4c1f-9a20-3d0b1c2e4f01`. Subscribe to control replies, then send `hello <HID_TOKEN>` on the encrypted connection. `status.mode` reports `usb_abs` with native USB mounted and ready, or `ble_rel` with Bluetooth HID ready; `status.keyboard` reports `false` in the default mouse-only build (`type` and `key` immediately reply `err keyboard disabled`). Re-authentication, a 10-second idle control session or BLE disconnection releases held inputs.
 - Send `<id> wake_list` for `<id> ok {"active":"nihaoxiaozhi","words":["nihaoxiaozhi","sophia","hiandy","hijason","hijoy","hitelly","hijolly","xiaoyutongxue","haixiaoou","haixiaoxiang","haixiaowu","hixiaoxing","himiaomiao"]}` when all models are flashed. The IDs map to 你好小智, Sophia, Hi Andy, Hi Jason, Hi Joy, Hi Telly, Hi Jolly, 小宇同学, 嗨小欧, 嗨小象, Hi 小巫, Hi 小星 and Hi 喵喵. An empty model partition yields `active: null` and an empty list. Push-to-talk remains available.
 - Send `<id> wake_set <word-id>` to select a model. An `ok` reply confirms it was loaded and saved in NVS. Unknown or missing IDs, loading errors and storage failures preserve the active choice. After power loss the firmware loads the last saved choice.
 - Discover voice service `e6e2f001-5c8a-4a0e-9a3d-2f1b0c7d8e11`. Subscribe to the `e6e2f002` audio characteristic and negotiate ATT MTU of at least 143 bytes. Frames start with `AF`, version 1, flags, little-endian sequence and payload length. Flags 1 and 2 mark start and end. Each data frame (flag 0) contains one independently decodable high-nibble-first IMA ADPCM block at 16 kHz mono.
@@ -93,8 +93,8 @@ Commands:
 |`press` / `release` / `click`|mouse buttons|
 |`press_for MS`|hold left button, auto-release after 1–60000 ms|
 |`scroll V H`|wheel; see the support matrix below|
-|`type TEXT`|type ASCII one byte at a time, 4 s budget|
-|`key COMBO`|e.g. `enter`, `esc`, `ctrl+a`|
+|`type TEXT`|type ASCII one byte at a time, 4 s budget (only when `ENABLE_KEYBOARD=1`; default build returns `err keyboard disabled`)|
+|`key COMBO`|e.g. `enter`, `esc`, `ctrl+a` (only when `ENABLE_KEYBOARD=1`; default build returns `err keyboard disabled`)|
 |`homescreen` / `back`|Android Home / Back via Consumer Control|
 
 Scroll support by build:

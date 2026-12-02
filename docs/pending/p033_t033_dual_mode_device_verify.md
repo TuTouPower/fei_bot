@@ -10,5 +10,6 @@ status: "todo"
 - 2026-12-02 真机记录：`DUAL_MODE=1` 双模固件重新编译并通过 `arduino-cli upload` 烧录至 N16R8（14 段写入全部 Hash verified）。安装最新 App 与测试 App 后，`python3 tests/e2e/test_testapp.py` 真机 11/11 通过。手机已与 `AI Fei Bluetooth HID` 保持配对记录。
 - 2026-12-03T01:05:37+08:00 真机复验：`90bdcad` 对齐 App/固件 UUID、GATT 服务注册、MTU 和回复订阅。魅族 20 上系统 HID profile 已连接，App 通过 BLE 直连 N16R8，错误 token 被拒绝，正确 token 鉴权通过。多次关闭并重新建立 App GATT 会话后无须重配对。`ping`、`status` 与 10 条 `home` 共 13/13 条编号指令通过，固件报告 `ble_rel`、`usb=asleep`、`ble=ok`。
 - 2026-12-03T01:12:37+08:00 真机复验：同一链路再次建立 App GATT 会话，连续 50 条串行编号 `ping` 全部返回 `ok`。
-- 未完成：物理 OTG 插拔、USB 绝对 HID 枚举、断链/超时后的实机释放，以及跨核并发写入压力测试。当前编号回归为串行请求，继续挂账。
+- 2026-12-03T04:19:00+08:00 t043 纯鼠标默认模式补记：ESP32-S3 已刷入 `ENABLE_KEYBOARD=0` 默认纯鼠标固件并在魅族 20 清除旧配对重连且「输入设备」常开；BLE 路径实测 `0x000580`、`HOGP state=2`、`-keyb/v/h`、`status.keyboard=false`、`type`/`key` 返回 `err keyboard disabled`、移动/长按拖动/点击/滚轮/返回/回桌面均正常且系统搜索框搜狗软键盘正常弹出（`d002`）。本条目同步承接 `t043` AC-003 的物理 USB OTG 插线到魅族 20 后的有线纯鼠标枚举、绝对点击/拖动/返回及有线常连搜狗软键盘弹出实测（当前板子经 UART 连 Mac，未接 OTG 线到手机）。
+- 未完成：物理 OTG 插拔、USB 绝对纯鼠标 HID 枚举与有线常连搜狗软键盘实测、断链/超时后的实机释放，以及跨核并发写入压力测试。当前编号回归为串行请求，继续挂账。
 - 处理：未开；仅完成构建/烧录与真机回归基线，五项验收均未通过。

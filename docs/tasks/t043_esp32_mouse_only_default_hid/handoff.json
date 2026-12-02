@@ -1,0 +1,17 @@
+{
+  "tid": "t043",
+  "attempt": 1,
+  "execution_id": "cdcbdc2653cc4a83bc379a295f1fd6c9",
+  "status": "done",
+  "branch": "t043_esp32_mouse_only_default_hid",
+  "base_sha": "72fc0324077b71eb6f26b0c175df44361e7a9243",
+  "spec_source_sha": "72fc0324077b71eb6f26b0c175df44361e7a9243",
+  "tests": "无 Wi-Fi 离线构建默认纯鼠标（`ENABLE_KEYBOARD=0`，应用 1,180,064 B / RAM 80,012 B / 13 模型 3,783,697 B）与可选键盘构建（`ENABLE_KEYBOARD=1`，应用 1,184,172 B）均通过；Python 语法与 418 项单测通过（含新增 `dual` 默认纯鼠标无键盘描述符/外观/拒绝/断连释放用例及保留的 `dual_kbd` 用例）；Android JVM、Debug 构建、lint、release 清单合并通过；模板契约 393 通过 / 1 跳过。",
+  "blackbox": "魅族 20 测试 App 回归 11/11 通过；ESP32-S3 刷入正式 `t043` 固件并经 ADB 在魅族 20 清除旧配对重连且保持「输入设备」开启后，实测蓝牙类 `0x000580`、`HOGP state=2`、`KeyboardType: 1`、`-keyb/v/h`、`status.keyboard=false`、`type`/`key` 返回 `err keyboard disabled`、移动/长按拖动/点击/滚轮/返回/回桌面全部实际生效且系统搜索框搜狗完整软键盘正常弹出（`d002`）。",
+  "review": "code 与 test 双路 Round 2 均 PASS（Round 1 共 5 条 finding 全部实证修复，Round 2 零新 finding，`reviewed_scope=af872d72b2952590`，3/3 AC 均为 `TICK-VALID`，AC-001/002 `re_verified`，`[deploy]` AC-003 蓝牙与系统搜索框实证 `d002`，物理 OTG 与第三方输入框挂账 `p033`/`p036` 并以 `trust_prior` 披露）。",
+  "review_scope": "af872d72b2952590",
+  "pending": [],
+  "findings": [
+    "d002"
+  ]
+}
