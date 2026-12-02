@@ -12,6 +12,8 @@ project_configured
 
 BLE HID 固件改动另用 `USE_BLE_HID=1 ./src/firmware/build.sh` 编译。真机验收由板子独立供电，手机配对 `AI Fei Bluetooth HID`，用 `scripts/hid_client.py` 验证光标移动、按键、滚动、打字及断开重连。黑盒测试只操作测试 App 和系统界面。
 
+唤醒自愈真机验收前置：一次性通过 `adb shell pm grant com.aifei.agent android.permission.WRITE_SECURE_SETTINGS` 授权（重装机需重授）。该权限只用于刷新 `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES` 重绑 `AiFeiAccessibilityService`，不授予手势能力。真机用例见「唤醒自愈真机验收」。
+
 ## doctor_cmd
 
 环境前置检查：JDK 17、Android SDK、Python 3.14.7、pytest 与 C++20 编译器（`g++`/`c++`）可用。
@@ -55,6 +57,15 @@ python3 tests/e2e/test_testapp.py
 多步模型回归使用 `python3 tests/e2e/run_regression.py --mode all`。模型显式结束后，汇总按测试 App 活动窗口的控件 ID 和文本核验结果。多页场景须依次观察到首页、列表页、返回首页和包含精确中文值「你好，测试」的表单页，再复查最终首页。纯视觉场景须观察到首页和列表页，结束后复查首页，并要求 `finish.reply` 精确填写观察到的页面标题。验收使用的控件证据仅在本地比对，纯视觉决策仍只接收截图和既有上下文。缺少证据时场景失败，汇总记录原因。
 
 手机锁屏时，`pytest tests/unit/test_e2e_regression.py -q` 可离线验收模型回归判据。测试模拟设备、截图与模型响应，执行真实编排与汇总流程。
+
+## 唤醒自愈真机验收
+
+设备占用时本用例不跑，登记 pending，待设备空闲后补验；离线侧以 `:app:testDebugUnitTest` 覆盖 Intent 路由、自愈判定与通知停止状态机。
+
+1. `adb shell pm grant com.aifei.agent android.permission.WRITE_SECURE_SETTINGS`，确认无障碍服务已开启并完成 Mac 配对。
+2. 将 App 从最近任务划掉或执行 `adb shell am force-stop com.aifei.agent`，贴近 `NTAG215` 标签拉起；`adb shell dumpsys accessibility` 应显示 `AiFeiAccessibilityService` 已绑定，App 自动进入待命并退回桌面，测试组件可立即取得最新帧。
+3. 重复清理后插拔 ESP32 USB 设备（VID `12346`）拉起，核验同样的自愈绑定与后台待命；若 Flyme「强行停止」态屏蔽 USB 广播，按 NFC 主通道回退并记录。
+4. 熄屏/锁屏后确认取帧暂停但共享未停止，解锁后恢复上送；点按通知「暂停/停止待命」确认会话释放、前台通知消失。
 
 ## 场景失败与退出语义
 

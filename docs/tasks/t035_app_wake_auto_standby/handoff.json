@@ -1,0 +1,17 @@
+{
+  "tid": "t035",
+  "attempt": 1,
+  "execution_id": "3661f339e48049f5b143dc2829706b15",
+  "status": "done",
+  "branch": "t035_app_wake_auto_standby",
+  "base_sha": "31548127dcfd2430ad09f47ca2334630c1ba4e78",
+  "spec_source_sha": "31548127dcfd2430ad09f47ca2334630c1ba4e78",
+  "tests": "`python3 -m py_compile scripts/*.py tests/e2e/*.py` 通过；`pytest tests/unit -q` 352 passed；`:app:testDebugUnitTest` 50 tests、`:testapp:testDebugUnitTest`、`assembleDebug`、`lintDebug` 通过；`pytest .repo_template/tests -q -m contract` 393 passed / 1 skipped",
+  "blackbox": "`docs/blueprint/testing.md` 的确定性设备回归需魅族 20 且需解锁，设备被其他会话占用，按用户硬约束未执行；AC-004 真机补验登记 `p032`，离线侧以 Robolectric 覆盖 Intent 路由、自愈判定、异步绑定续接与通知停止状态机",
+  "review": "Round 1 独立 code/test 双轴审查 PASS（零 finding，`reviewed_scope` `575ef3f3183b689e`）；AC-001/003 为 `re_verified`，AC-002/004 为 `trust_prior`（部署态真机行为待 `p032` 补验）",
+  "review_scope": "575ef3f3183b689e",
+  "pending": [
+    "p032"
+  ],
+  "findings": []
+}

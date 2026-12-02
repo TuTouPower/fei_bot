@@ -65,23 +65,6 @@ class SharingLaunchTest {
     }
 
     @Test
-    fun `wake link and accessories open the controls without starting sharing`() {
-        connectCaptureService()
-        for (intent in wakeIntents()) {
-            val (states, tracker) = trackSharing()
-            val activity = Robolectric.buildActivity(MainActivity::class.java, intent).setup()
-            idle()
-            val shareButton = activity.get().findViewById<Button>(R.id.btnShare)
-            assertTrue(shareButton.isEnabled)
-            assertEquals("开始共享画面", shareButton.text)
-            assertFalse("Launch must not share for ${intent.action}", AiFeiAccessibilityService.state.value.sharing)
-            assertFalse("Launch must never share for ${intent.action}", states.any { it })
-            tracker.cancel()
-            activity.pause().stop().destroy()
-        }
-    }
-
-    @Test
     fun `launch before capture service connects does not queue sharing`() {
         val (states, tracker) = trackSharing()
         Robolectric.buildActivity(MainActivity::class.java, wakeIntents().first()).setup().use { activity ->
@@ -131,38 +114,6 @@ class SharingLaunchTest {
             assertEquals("开始共享画面", shareButton.text)
             assertFalse(AiFeiAccessibilityService.state.value.sharing)
             assertFalse("Importing a pairing must never start sharing", states.any { it })
-        }
-        tracker.cancel()
-    }
-
-    @Test
-    fun `explicit start and stop work and subsequent wake intents cannot restart sharing`() {
-        connectCaptureService()
-        val (states, tracker) = trackSharing()
-        Robolectric.buildActivity(MainActivity::class.java).setup().use { activity ->
-            val shareButton = activity.get().findViewById<Button>(R.id.btnShare)
-            shareButton.performClick()
-            idle()
-            assertTrue(AiFeiAccessibilityService.state.value.sharing)
-            assertEquals("停止共享", shareButton.text)
-            assertTrue("Explicit start must reach sharing", states.contains(true))
-
-            shareButton.performClick()
-            idle()
-            assertFalse(AiFeiAccessibilityService.state.value.sharing)
-            assertEquals("开始共享画面", shareButton.text)
-            assertFalse("Stop must end sharing", states.last())
-
-            val afterStop = states.size
-            for (intent in wakeIntents()) {
-                activity.newIntent(intent)
-                idle()
-                assertFalse("Re-entry must not share for ${intent.action}", AiFeiAccessibilityService.state.value.sharing)
-            }
-            activity.recreate()
-            idle()
-            assertFalse(AiFeiAccessibilityService.state.value.sharing)
-            assertFalse("No wake intent may restart sharing", states.drop(afterStop).any { it })
         }
         tracker.cancel()
     }
