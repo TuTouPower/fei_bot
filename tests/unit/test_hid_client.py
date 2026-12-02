@@ -3,6 +3,7 @@ import re
 import socket
 import sys
 import threading
+from unittest.mock import Mock
 
 import pytest
 
@@ -376,3 +377,73 @@ def test_firmware_readme_raw_example_parses_with_cli():
     args = hid_client.build_parser().parse_args(["raw", body])
     assert args.command == "raw"
     assert args.raw_text == body
+
+
+def test_connection_closed_during_hello_raises_and_closes():
+    def handler(conn, reader, lines):
+        lines.append(reader.readline().decode("utf-8").strip())
+
+    server = FakeFirmwareServer(handler)
+    try:
+        bridge = HidBridge("127.0.0.1", server.port, "tok", timeout=2)
+        with pytest.raises(BridgeError, match="连接已断开"):
+            bridge.connect()
+        assert server.received_lines == ["hello tok"]
+        assert bridge.socket is None
+        assert bridge.reader is None
+        bridge.close()
+        assert bridge.socket is None
+        assert bridge.reader is None
+    finally:
+        server.close()
+
+
+def test_connect_cleanup_failure_keeps_original_error_and_resets_members(monkeypatch, caplog):
+    class _FailingReader:
+        def readline(self):
+            return b""
+
+        def close(self):
+            raise OSError("reader close failed")
+
+    class _FailingSocket:
+        def settimeout(self, timeout):
+            pass
+
+        def makefile(self, mode):
+            return _FailingReader()
+
+        def sendall(self, payload):
+            pass
+
+        def close(self):
+            raise OSError("socket close failed")
+
+    monkeypatch.setattr(hid_client.socket, "create_connection", lambda *args, **kwargs: _FailingSocket())
+    bridge = HidBridge("127.0.0.1", 1, "tok")
+
+    with pytest.raises(BridgeError, match="连接已断开"):
+        bridge.connect()
+
+    assert bridge.reader is None
+    assert bridge.socket is None
+    assert "清理 HID 连接失败: reader close failed" in caplog.text
+
+
+def test_close_releases_socket_when_reader_close_fails():
+    bridge = HidBridge("127.0.0.1", 1, "tok")
+    reader = Mock()
+    reader.close.side_effect = OSError("reader close failed")
+    sock = Mock()
+    bridge.reader = reader
+    bridge.socket = sock
+
+    with pytest.raises(OSError, match="reader close failed"):
+        bridge.close()
+
+    sock.close.assert_called_once_with()
+    assert bridge.reader is None
+    assert bridge.socket is None
+
+    bridge.close()
+    sock.close.assert_called_once_with()

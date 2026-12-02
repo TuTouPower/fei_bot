@@ -542,6 +542,33 @@ def _print_step(record, max_steps):
         print(f"  模型: {record.thought[:160]}")
 
 
+def _release_execution_resources(adb, bridge, receiver, *, keep_sharing):
+    failures = []
+    if not keep_sharing:
+        try:
+            adb.stop_sharing()
+            print("已停止共享")
+        except Exception as error:
+            failures.append(("停止共享", error))
+    if bridge is not None:
+        try:
+            bridge.close()
+        except Exception as error:
+            failures.append(("关闭 HID", error))
+    if receiver is not None:
+        try:
+            receiver.terminate()
+        except Exception as error:
+            failures.append(("终止接收端", error))
+        try:
+            receiver.wait(timeout=5)
+        except Exception as error:
+            failures.append(("等待接收端退出", error))
+    for label, error in failures:
+        print(f"{label}失败: {error}", file=sys.stderr)
+    return failures
+
+
 def execute_goal(args, *, on_observation: ObservationHook | None = None, finish_reply_only: bool = False):
     adb = Adb(args.serial)
     base, key, model = workbuddy_config()
@@ -555,25 +582,25 @@ def execute_goal(args, *, on_observation: ObservationHook | None = None, finish_
     buddy.check()
 
     bridge = None
-    if args.executor == "hid":
-        host, port, token = hid_config(args)
-        bridge = HidBridge(host, port, token)
-        bridge.connect()
-        gestures = HidGestures(adb, bridge)
-        print(f"执行器: HID {host}:{port}（{gestures.mode} 模式）")
-    else:
-        gestures = adb
-        print("执行器: ADB")
-
     receiver = None
-    if not receiver_running(pairing):
-        print("启动 Mac 接收端……")
-        receiver = start_receiver(args.state_dir)
-        wait_receiver(pairing)
-    else:
-        print("接收端已在运行")
-
     try:
+        if args.executor == "hid":
+            host, port, token = hid_config(args)
+            bridge = HidBridge(host, port, token)
+            bridge.connect()
+            gestures = HidGestures(adb, bridge)
+            print(f"执行器: HID {host}:{port}（{gestures.mode} 模式）")
+        else:
+            gestures = adb
+            print("执行器: ADB")
+
+        if not receiver_running(pairing):
+            print("启动 Mac 接收端……")
+            receiver = start_receiver(args.state_dir)
+            wait_receiver(pairing)
+        else:
+            print("接收端已在运行")
+
         frame = ensure_frame_after_start(adb, args.state_dir, pairing)
         if not args.keep_current:
             adb.home()
@@ -619,17 +646,9 @@ def execute_goal(args, *, on_observation: ObservationHook | None = None, finish_
             print(f"达到最大步数 {args.max_steps}，停止")
         return result
     finally:
-        if not args.keep_sharing:
-            try:
-                adb.stop_sharing()
-                print("已停止共享")
-            except E2EError as error:
-                print(f"停止共享失败: {error}", file=sys.stderr)
-        if bridge is not None:
-            bridge.close()
-        if receiver is not None:
-            receiver.terminate()
-            receiver.wait(timeout=5)
+        _release_execution_resources(
+            adb, bridge, receiver, keep_sharing=args.keep_sharing
+        )
 
 
 def command_run(args):
