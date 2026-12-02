@@ -1,0 +1,15 @@
+{
+  "tid": "t018",
+  "attempt": 1,
+  "execution_id": "80f9ac6f868145989bb1b5c12d0ba766",
+  "status": "done",
+  "branch": "t018_capture_bitmap_cancellation",
+  "base_sha": "a3fbd09b567602fc703281aa083e4af35cfe635c",
+  "spec_source_sha": "a3fbd09b567602fc703281aa083e4af35cfe635c",
+  "tests": "Android `:app:testDebugUnitTest` 33 项（含 7 项交接语义 + 2 项 Bitmap 交接 + 3 项回调 + 6 项截图接线/consume）、249 项 Python 单测、Python 语法、Android 构建与 lint、模板契约 389 通过 / 1 跳过、Markdown 与 diff 检查通过。",
+  "blackbox": "真机 `tests/e2e/test_testapp.py` 未执行（ADB 无设备）；Bitmap 生命周期由 Robolectric 与资源计数覆盖。",
+  "review": "代码轴与测试轴各 5 轮，最终均 PASS；累积 6 条 finding（1 important + 5 minor）全部闭环，`review_scope` 与当前交付一致。",
+  "review_scope": "84368bfe397b7872",
+  "pending": [],
+  "findings": []
+}
