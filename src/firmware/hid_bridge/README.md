@@ -103,6 +103,6 @@ python3 scripts/hid_client.py type hello
 python3 scripts/hid_client.py homescreen
 ```
 
-Coordinates are normalized 0–1000. The client converts them to 0–32767. Use `--raw "..."` for untouched board commands.
+Coordinates are normalized 0–1000. The client converts them to 0–32767. Use `python3 scripts/hid_client.py raw "..."` for untouched board commands, for example `python3 scripts/hid_client.py raw "hold 500 500 650"`. The body is sent exactly once without being parsed as another subcommand.
 
 `type` is ASCII-only here. Chinese text still needs an Android input method; the test app uses its own text injection for E2E.

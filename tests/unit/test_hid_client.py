@@ -1,4 +1,5 @@
 import json
+import re
 import socket
 import sys
 import threading
@@ -301,3 +302,77 @@ def test_send_rejects_embedded_carriage_return():
     with pytest.raises(BridgeError, match="换行"):
         bridge.send("ping\rreset")
     assert bridge.socket is None
+
+
+def _run_cli(monkeypatch, argv):
+    monkeypatch.setattr(sys, "argv", ["hid_client.py", *argv])
+
+
+def test_cli_raw_body_with_spaces_is_sent_verbatim_once(monkeypatch, capsys):
+    server = FakeFirmwareServer(_recording_handler)
+    try:
+        _run_cli(
+            monkeypatch,
+            [
+                "--host", "127.0.0.1", "--port", str(server.port), "--token", "cli-tok",
+                "raw", "tap 500 500",
+            ],
+        )
+        hid_client.main()
+        captured = capsys.readouterr()
+        assert captured.out.strip() == "ok"
+        assert server.received_lines == ["hello cli-tok", "1 tap 500 500"]
+    finally:
+        server.close()
+
+
+def test_cli_raw_body_matching_subcommand_is_not_dispatched(monkeypatch, capsys):
+    server = FakeFirmwareServer(_recording_handler)
+    try:
+        _run_cli(
+            monkeypatch,
+            [
+                "--host", "127.0.0.1", "--port", str(server.port), "--token", "cli-tok",
+                "raw", "status",
+            ],
+        )
+        hid_client.main()
+        captured = capsys.readouterr()
+        assert captured.out.strip() == "ok"
+        assert server.received_lines == ["hello cli-tok", "1 status"]
+    finally:
+        server.close()
+
+
+def test_cli_raw_body_keeps_internal_whitespace(monkeypatch, capsys):
+    server = FakeFirmwareServer(_recording_handler)
+    try:
+        _run_cli(
+            monkeypatch,
+            [
+                "--host", "127.0.0.1", "--port", str(server.port), "--token", "cli-tok",
+                "raw", "type  two  spaces ",
+            ],
+        )
+        hid_client.main()
+        captured = capsys.readouterr()
+        assert captured.out.strip() == "ok"
+        assert server.received_lines == ["hello cli-tok", "1 type  two  spaces "]
+    finally:
+        server.close()
+
+
+def test_firmware_readme_raw_example_parses_with_cli():
+    text = (hid_client.ROOT / "src" / "firmware" / "hid_bridge" / "README.md").read_text(
+        encoding="utf-8"
+    )
+    assert '--raw' not in text
+    assert 'python3 scripts/hid_client.py raw "..."' in text
+
+    examples = re.findall(r'python3 scripts/hid_client\.py raw "([^"]+)"', text)
+    concrete = [body for body in examples if body != "..." and " " in body]
+    assert concrete, "README 缺少可复制的 raw 正文示例"
+    body = concrete[0]
+    args = hid_client.build_parser().parse_args(["raw", body])
+    assert args.command == "raw"
+    assert args.raw_text == body
