@@ -1,0 +1,17 @@
+{
+  "tid": "t034",
+  "attempt": 1,
+  "execution_id": "08517721c9844ec5a734e5b629151e74",
+  "status": "done",
+  "branch": "t034_esp32_mic_wake_ble_audio",
+  "base_sha": "3cb68bcc81051086d98daf8307266aaf082d2ac7",
+  "spec_source_sha": "3cb68bcc81051086d98daf8307266aaf082d2ac7",
+  "tests": "`./src/firmware/build_audio.sh` 离线编译通过（Flash 23%/RAM 19%）；`pytest tests/unit -q` 374 通过（新增 12 项音频单测）；Gradle JVM 单测、Debug 构建、lint、release 清单合并通过；模板契约 393 通过 / 1 跳过。",
+  "blackbox": "未执行（魅族 20 与 ESP32 板被其它会话占用，AC-004 按用户硬约束不上真机）；按 `testing.md`「设备不可用时执行 test_cmd」以离线门禁替代，`test_testapp.py`、`run_regression.py --mode all` 与 N16R8 语音实测登记 `p034` 待设备空闲补跑。",
+  "review": "code 与 test 双路 Round 2 均 PASS（Round 1 的 4 条 finding 全部实证修复，Round 2 零新 finding，4/4 AC 复验方式齐全，`review_scope=ok`）；AC-004 按 `[deploy]` 以 `trust_prior` 披露，仅确认离线实现完成。",
+  "review_scope": "6e64727a26a502b3",
+  "pending": [
+    "p034"
+  ],
+  "findings": []
+}

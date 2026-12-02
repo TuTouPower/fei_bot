@@ -12,6 +12,8 @@ project_configured
 
 BLE HID 固件改动另用 `USE_BLE_HID=1 ./src/firmware/build.sh` 编译。双模固件构建默认 `DUAL_MODE=1`，`./src/firmware/build.sh` 一次编译即同时包含 USB 绝对 HID、BLE 相对 HID 与 BLE GATT 控制服务；无需真机即可验证编译、模式路由与 GATT 会话逻辑（`pytest tests/unit/test_firmware_dual_mode.py`）。真机验收由板子独立供电，手机配对 `AI Fei Bluetooth HID`，用 `scripts/hid_client.py` 验证光标移动、按键、滚动、打字及断开重连。双模固件的 OTG 插拔与手机侧枚举需真机，当前设备占用时登记在 `docs/pending/p033_t033_dual_mode_device_verify.md`，不进 `test_cmd`。黑盒测试只操作测试 App 和系统界面。
 
+语音固件改动另用 `./src/firmware/build_audio.sh` 编译（无需 `secrets.h`）；`tests/unit/test_firmware_audio.py` 用 g++ 探针在 host 上覆盖生产 `audio.h` 的 ADPCM 往返、环形缓冲、VAD 断句、静音超时和分包边界，不需要板子。
+
 唤醒自愈真机验收前置：一次性通过 `adb shell pm grant com.aifei.agent android.permission.WRITE_SECURE_SETTINGS` 授权（重装机需重授）。该权限只用于刷新 `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES` 重绑 `AiFeiAccessibilityService`，不授予手势能力。真机用例见「唤醒自愈真机验收」。
 
 ## doctor_cmd
@@ -98,4 +100,5 @@ python3 tests/e2e/test_testapp.py
 |构建|`./src/gradlew -p src assembleDebug`|
 |固件构建（可选）|需本机 `arduino-cli`、`esp32:esp32` core 与临时 `secrets.h`：`./src/firmware/build.sh`（默认 `DUAL_MODE=1` 双模固件）、`USE_ABS_MOUSE=0 ./src/firmware/build.sh`、`USE_BLE_HID=1 ./src/firmware/build.sh`|
 |双模逻辑单测|`pytest tests/unit/test_firmware_dual_mode.py` 用 native probe 验证路径选择、绝对指令门控、GATT 会话鉴权/长度/参数校验与断链/超时/接管释放|
+|语音固件构建|`./src/firmware/build_audio.sh`（需 `arduino-cli` 与 `esp32:esp32@4.0.0`，无需 `secrets.h`）；音频逻辑 host 单测 `pytest tests/unit/test_firmware_audio.py -q`|
 |真机回归|`python3 tests/e2e/test_testapp.py`（确定性回归，覆盖范围见 `blackbox_verify`）与 `python3 tests/e2e/run_regression.py --mode all`（多步长任务/纯视觉，需解锁设备）|
