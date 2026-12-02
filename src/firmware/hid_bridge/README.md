@@ -83,6 +83,8 @@ The relative build (`USE_ABS_MOUSE=0`) omits `tap`/`hold`/`swipe`; those command
 
 Safety behavior: `reset` releases everything; a lost TCP client releases everything; `press_for` cannot leave the button held; `type` keeps feeding the 8-second watchdog; only idempotent commands should be retried after a lost reply.
 
+The bridge keeps the active controller while a separate connection authenticates. A candidate has up to 3 seconds to authenticate. A successful handover releases all inputs before acknowledging the new controller. Losing the active TCP connection or Wi-Fi also releases all inputs. If USB is temporarily unavailable, the bridge defers release until USB is ready and rejects handover with `err usb release pending` until then.
+
 ## Mac client
 
 Add the bridge to `local.properties` (ignored by git):

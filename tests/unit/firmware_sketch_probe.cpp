@@ -13,6 +13,7 @@
 #include "secrets.h"
 
 extern WiFiClient client;
+extern WiFiClient candidate;
 extern void loop();
 
 namespace {
@@ -54,7 +55,7 @@ void pump() {
 }
 
 void printReplies() {
-  std::string output = client.testOutput();
+  std::string output = client.testOutput() + candidate.testOutput();
   std::size_t begin = 0;
   while (begin < output.size()) {
     const std::size_t end = output.find('\n', begin);

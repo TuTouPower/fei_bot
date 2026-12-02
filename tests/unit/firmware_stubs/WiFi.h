@@ -77,6 +77,7 @@ class WiFiServer {
   void begin() {}
   void setNoDelay(bool) {}
   WiFiClient available();
+  WiFiClient accept() { return available(); }
 };
 
 class WiFiStub {

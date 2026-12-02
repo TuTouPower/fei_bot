@@ -41,16 +41,21 @@ static const long SWIPE_REPORT_FLOOR_MS = 2;
 static const int HOME_REPORTS = 25;
 static const uint32_t WATCHDOG_MS = 8000;
 static const uint32_t TYPE_BUDGET_MS = 4000;
+static const uint32_t AUTH_TIMEOUT_MS = 3000;
 static const uint16_t AC_HOME = 0x0223;
 static const uint16_t AC_BACK = 0x0224;
 
 WiFiServer server(HID_PORT);
 WiFiClient client;
+WiFiClient candidate;
 aifei::LineAccumulator inputBuffer;
+aifei::LineAccumulator candidateBuffer;
+uint32_t candidateStarted = 0;
 uint32_t holdUntil = 0;
 uint32_t lastStatus = 0;
 uint32_t lastWifiTry = 0;
 bool authenticated = false;
+bool releasePending = false;
 
 struct RecentReply {
   String id;
@@ -342,26 +347,85 @@ String runCommand(const aifei::Command &command) {
   }
 }
 
+void flushSessionRelease() {
+  if (!releasePending) return;
+  if (!tud_hid_n_ready(0)) {
+    // USB 挂起时无法发出释报；请求主机唤醒，待总线恢复后由下一轮完成释放。
+    if (tud_suspended()) tud_remote_wakeup();
+    return;
+  }
+  releaseAll();
+#if !USE_ABS_MOUSE
+  // The relative library sends a release only when its local button state changes.
+  mouse.move(0, 0);
+#endif
+  releasePending = !tud_hid_n_ready(0);
+}
+
 void disconnectClient() {
-  if (client) client.stop();
+  client.stop();
   authenticated = false;
   inputBuffer.reset();
-  releaseAll();
+  releasePending = true;
+  flushSessionRelease();
+}
+
+void discardCandidate() {
+  candidate.stop();
+  candidateBuffer.reset();
+}
+
+void serviceCandidate() {
+  if (!candidate.connected() || millis() - candidateStarted >= AUTH_TIMEOUT_MS) {
+    discardCandidate();
+  }
+
+  WiFiClient incoming = server.accept();
+  if (incoming) {
+    if (candidate.connected()) {
+      incoming.stop();
+    } else {
+      candidate = incoming;
+      candidate.setNoDelay(true);
+      candidateStarted = millis();
+    }
+  }
+
+  while (candidate.available()) {
+    int ch = candidate.read();
+    if (ch < 0) return;
+    const aifei::LineAccumulator::Status status = candidateBuffer.feed(static_cast<char>(ch));
+    if (status == aifei::LineAccumulator::Status::kPending) continue;
+    const std::string hello = candidateBuffer.line();
+    candidateBuffer.reset();
+    const std::string expected = std::string("hello ") + HID_TOKEN;
+    if (status == aifei::LineAccumulator::Status::kOverflow || hello != expected) {
+      candidate.println("err auth");
+      discardCandidate();
+      // 无活动会话时的防御性释放保持既有行为；有会话时不得改动旧输入状态。
+      if (!authenticated) releaseAll();
+      return;
+    }
+
+    // Only an authenticated peer may replace the current owner.
+    if (authenticated) disconnectClient();
+    if (releasePending) {
+      candidate.println("err usb release pending");
+      discardCandidate();
+      return;
+    }
+    client = candidate;
+    candidate = WiFiClient();
+    inputBuffer.reset();
+    authenticated = true;
+    client.println("ok hello");
+    Serial.println("client authenticated");
+    return;
+  }
 }
 
 void processLine(const std::string &line, bool overflow) {
   if (line.empty() && !overflow) return;
-  if (!authenticated) {
-    String expected = String("hello ") + HID_TOKEN;
-    if (line == expected.c_str()) {
-      authenticated = true;
-      client.println("ok hello");
-    } else {
-      client.println("err auth");
-      disconnectClient();
-    }
-    return;
-  }
   if (overflow) {
     std::string id;
     std::string rest;
@@ -428,6 +492,7 @@ void setup() {
 
 void loop() {
   esp_task_wdt_reset();
+  flushSessionRelease();
 
   if (holdUntil && (int32_t)(millis() - holdUntil) >= 0) {
     mouse.release(MOUSE_LEFT);
@@ -435,27 +500,19 @@ void loop() {
   }
 
   if (WiFi.status() != WL_CONNECTED) {
-    if (!client && millis() - lastWifiTry > 5000) {
+    if (authenticated) disconnectClient();
+    discardCandidate();
+    if (millis() - lastWifiTry > 5000) {
       lastWifiTry = millis();
       WiFi.reconnect();
     }
-    if (client) disconnectClient();
     delay(50);
     return;
   }
 
-  WiFiClient incoming = server.available();
-  if (incoming) {
-    if (client) client.stop();
-    client = incoming;
-    client.setNoDelay(true);
-    authenticated = false;
-    inputBuffer.reset();
-    Serial.println("client connected");
-  }
-
-  if (!client || !client.connected()) {
-    if (client) disconnectClient();
+  if (authenticated && !client.connected()) disconnectClient();
+  serviceCandidate();
+  if (!authenticated) {
     delay(20);
     return;
   }
@@ -469,6 +526,6 @@ void loop() {
 
   if (millis() - lastStatus >= 1000) {
     lastStatus = millis();
-    if (authenticated) client.println("status " + statusJson());
+    client.println("status " + statusJson());
   }
 }
