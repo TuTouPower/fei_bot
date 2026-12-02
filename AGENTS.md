@@ -1,4 +1,4 @@
-AI 飞取屏（fei_bot）是 Android 取屏客户端与 ESP32-S3 HID 执行器的混合手机助手：手机负责采集并传输画面到 Mac，Mac 用 WorkBuddy 决策，ESP32 以 USB HID 执行点击、输入和滑动。
+AI 飞取屏（fei_bot）是 Android 11+ 语音 AI 手机助手仓（最终产品目标与当前运行说明见 [README.md](README.md)）：开发期遵循「当前 Mac 编排基线 → `t033`–`t038` 脱离 Mac 自承载演进」边界，任何跨模块改动不得偏离既定硬件执行与无障碍禁手势约束。
 
 本项目使用模板仓 repo_template。此声明必须保留，消费仓不得删除。
 
