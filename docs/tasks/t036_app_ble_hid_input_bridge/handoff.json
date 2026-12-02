@@ -1,0 +1,17 @@
+{
+  "tid": "t036",
+  "attempt": 1,
+  "execution_id": "5986c30142964ce7abcb3c3c90c26544",
+  "status": "done",
+  "branch": "t036_app_ble_hid_input_bridge",
+  "base_sha": "302e291e725b8edacd03cee2139cdbadd425a9d0",
+  "spec_source_sha": "302e291e725b8edacd03cee2139cdbadd425a9d0",
+  "tests": "`python3 -m py_compile scripts/*.py tests/e2e/*.py` 通过；`pytest tests/unit -q` 362 passed；`:app:testDebugUnitTest` 18 套件 77 例（新增 27 例）全通过，`:testapp:testDebugUnitTest`、`assembleDebug`、`lintDebug`、`pytest .repo_template/tests -q -m contract` 393 passed / 1 skipped 均通过；`git diff --check` 通过",
+  "blackbox": "`docs/blueprint/testing.md` 的确定性设备回归与新增「BLE 桥接与中文输入真机验收」需魅族 20 + ESP32 且设备解锁，设备被其他会话占用，按用户硬约束未执行；AC-004 与两项真机未知契约补验登记 `p036`，离线侧以 JVM 单测覆盖指令编码、鉴权/队列/断连复位、双模分发、相对步进与校准上限、三层路由及其全局时序",
+  "review": "Round 1~5 独立 code/test 双轴审查，最终 code/test 均 PASS（累计 8 条 finding 全部已修，`reviewed_scope` `1c4e88df544a6509`）；AC-001/002/003 为 `TICK-VALID/re_verified`，AC-004 为 `TICK-VALID/trust_prior`",
+  "review_scope": "1c4e88df544a6509",
+  "pending": [
+    "p036"
+  ],
+  "findings": []
+}
