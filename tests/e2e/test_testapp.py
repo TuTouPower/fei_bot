@@ -165,11 +165,9 @@ class Suite:
         self.ui = Ui(self.adb)
         self.ui.wait_text("AI 飞测试 App", timeout=5)
 
-    def run(self, only=None):
+    def run(self, cases):
         failures = []
-        for name, function in TESTS:
-            if only and only not in name:
-                continue
+        for name, function in cases:
             try:
                 self.start()
                 function(self)
@@ -383,23 +381,28 @@ def main():
     parser = argparse.ArgumentParser(description="测试 App 常见能力回归")
     parser.add_argument("--only", help="只跑名称包含该字符串的测试")
     args = parser.parse_args()
+    cases = [(name, function) for name, function in TESTS if args.only is None or args.only in name]
+    if not cases:
+        parser.error("没有已注册的测试" if args.only is None else f"--only {args.only!r} 未匹配任何测试")
+
     adb = Adb()
     adb.require_device()
     adb.shell("pm grant com.aifei.testapp android.permission.POST_NOTIFICATIONS", check=False)
     suite = Suite(adb)
-    failures = []
     try:
-        failures = suite.run(args.only)
+        failures = suite.run(cases)
     finally:
         try:
             adb.ensure_accessibility()
         except Exception:
             pass
         adb.shell("am force-stop com.aifei.testapp", check=False)
-    if failures:
-        print(f"\n{len(failures)} 项失败")
+    count = len(cases)
+    failed = len(failures)
+    print(f"\n选中 {count} 项，执行 {count} 项，通过 {count - failed} 项，失败 {failed} 项")
+    if failed:
         sys.exit(1)
-    print("\n全部通过")
+    print("全部通过")
 
 
 if __name__ == "__main__":
