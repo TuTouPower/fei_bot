@@ -87,6 +87,9 @@ void run(const std::string &input, uint32_t close_at_ms = 0) {
   for (const auto &event : test_mouse_events) {
     std::printf("event=%s\n", event.c_str());
   }
+  for (const auto &wheel : test_mouse_wheels) {
+    std::printf("wheel=%d,%d\n", wheel.first, wheel.second);
+  }
   for (const TestHidReport &report : test_hid_reports) {
     std::printf("report=%s\n", hex(report.data).c_str());
     std::printf("report_time=%u\n", report.at_ms);
@@ -118,6 +121,14 @@ int main(int argc, char **argv) {
     run(auth() + "1 type " + std::string(505, 'y') + "\n" + "2 ping\n");
   } else if (scenario == "boundary_513") {
     run(auth() + "1 type " + std::string(506, 'y') + "\n" + "2 ping\n");
+  } else if (scenario == "scroll_vertical") {
+    run(auth() + "1 scroll -5 0\n");
+  } else if (scenario == "scroll_horizontal") {
+    run(auth() + "1 scroll 0 3\n");
+  } else if (scenario == "scroll_mixed") {
+    run(auth() + "1 scroll -5 3\n");
+  } else if (scenario == "scroll_zero") {
+    run(auth() + "1 scroll 0 0\n");
   } else if (scenario == "swipe_long_slow") {
     run(auth() + "1 swipe 0 0 1000 0 2000\n");
   } else if (scenario == "swipe_zero_distance") {
