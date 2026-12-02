@@ -1,0 +1,17 @@
+{
+  "tid": "t029",
+  "attempt": 1,
+  "execution_id": "c0765f4ac70f4652a39a20571350d536",
+  "status": "done",
+  "branch": "t029_template_cleanup_pyd",
+  "base_sha": "82c8b73391be6d84bdcd44bd579f9ee1746a8318",
+  "spec_source_sha": "82c8b73391be6d84bdcd44bd579f9ee1746a8318",
+  "tests": "`pytest .repo_template/tests/test_repo_cleanup.py -q` → 31 passed；`.scratch/t029_probe_pyo.py` → probe OK（`.pyd` 不分类，`.pyc`/`.pyo` 仍为 pycache）",
+  "blackbox": "不适用（无设备侧与用户交互路径改动）；替代验收为上述清理器行为测试与分类探针",
+  "review": "full 级 code + test 双审阅，见 `review_code.md` / `review_test.md`（PASS）",
+  "review_scope": "00725e8ad3636252",
+  "pending": [
+    "p029"
+  ],
+  "findings": []
+}
