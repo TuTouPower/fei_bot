@@ -16,18 +16,24 @@
 #include <WiFi.h>
 #include <ESPmDNS.h>
 #endif
+#ifndef DUAL_MODE
+#define DUAL_MODE 0
+#endif
+
+#ifndef ENABLE_KEYBOARD
+#define ENABLE_KEYBOARD (!DUAL_MODE)
+#endif
+
 #include <esp_task_wdt.h>
 #include <USB.h>
+#if ENABLE_KEYBOARD
 #include <USBHIDKeyboard.h>
+#endif
 #include <USBHIDMouse.h>
 #include <USBHIDConsumerControl.h>
 #include <tusb.h>
 #include "abs_mouse.h"
 #include "protocol.h"
-
-#ifndef DUAL_MODE
-#define DUAL_MODE 0
-#endif
 
 #ifndef USE_BLE_HID
 #define USE_BLE_HID 0
@@ -88,12 +94,16 @@ struct PendingWakeReply {
 static PendingWakeReply wakeReply;
 #endif
 static DualMouse mouse(bleHid);
+#if ENABLE_KEYBOARD
 static DualKeyboard keyboard(bleHid);
+#endif
 static DualConsumer consumer(bleHid);
 #elif BLE_REL_ENABLED
 static BleHid bleHid;
 static BleMouse mouse(bleHid);
+#if ENABLE_KEYBOARD
 static BleKeyboard keyboard(bleHid);
+#endif
 static BleConsumer consumer(bleHid);
 #else
 #if USB_ABS_ENABLED
@@ -101,7 +111,9 @@ AbsMouse mouse;
 #else
 USBHIDMouse mouse;
 #endif
+#if ENABLE_KEYBOARD
 USBHIDKeyboard keyboard;
+#endif
 USBHIDConsumerControl consumer;
 #endif
 
@@ -238,23 +250,30 @@ void releaseAll() {
 #if DUAL_MODE
   // Clear both backends: a path switch must never leave a button or media key held.
   mouse.clear();
+#if ENABLE_KEYBOARD
   keyboard.clear();
+#endif
   consumer.release();
   lastBleRelease = millis();
   releasePending = !bleHid.release();
 #elif BLE_REL_ENABLED
   mouse.clear();
+#if ENABLE_KEYBOARD
   keyboard.clear();
+#endif
   lastBleRelease = millis();
   releasePending = !bleHid.release();
 #else
   mouse.release(0xff);
+#if ENABLE_KEYBOARD
   keyboard.releaseAll();
+#endif
   consumer.release();
 #endif
   holdUntil = 0;
 }
 
+#if ENABLE_KEYBOARD
 uint8_t keyCode(const String &k) {
   if (k == "enter") return KEY_RETURN;
   if (k == "esc") return KEY_ESC;
@@ -329,6 +348,7 @@ String typeText(const String &text) {
   }
   return "ok";
 }
+#endif
 
 String statusJson() {
   String json = "{";
@@ -350,6 +370,8 @@ String statusJson() {
   json += ",\"usb\":\"" + String(hidReady() ? "ok" : "asleep") + "\"";
 #endif
 #endif
+  json += ",\"keyboard\":";
+  json += ENABLE_KEYBOARD ? "true" : "false";
   json += "}";
   return json;
 }
@@ -528,9 +550,17 @@ String runInputCommand(const aifei::Command &command) {
 #endif
       return "ok";
     case Kind::kType:
+#if ENABLE_KEYBOARD
       return typeText(String(command.text.c_str()));
+#else
+      return "err keyboard disabled";
+#endif
     case Kind::kKey:
+#if ENABLE_KEYBOARD
       return pressCombo(String(command.text.c_str())) ? "ok" : "err unknown key";
+#else
+      return "err keyboard disabled";
+#endif
     case Kind::kHomescreen:
       consumer.press(AC_HOME);
       delay(40);
@@ -553,6 +583,9 @@ String runCommonCommand(const aifei::Command &command) {
   if (command.kind == Kind::kPing) return "ok";
   if (command.kind == Kind::kResult) return recentReply(String(command.text.c_str()));
   if (command.kind == Kind::kStatus) return "ok " + statusJson();
+#if !ENABLE_KEYBOARD
+  if (command.kind == Kind::kType || command.kind == Kind::kKey) return "err keyboard disabled";
+#endif
   return String();
 }
 
@@ -794,7 +827,9 @@ void setup() {
 #endif
       })) log_e("BLE HID initialization failed");
   mouse.begin();
+#if ENABLE_KEYBOARD
   keyboard.begin();
+#endif
   consumer.begin();
   USB.productName("AI Fei HID");
   USB.begin();
@@ -802,7 +837,9 @@ void setup() {
   if (!bleHid.begin()) log_e("BLE HID initialization failed");
 #else
   mouse.begin();
+#if ENABLE_KEYBOARD
   keyboard.begin();
+#endif
   consumer.begin();
   USB.productName("AI Fei HID");
   USB.begin();
@@ -855,7 +892,9 @@ void loop() {
 
   const aifei::ActivePath path = activePath();
   mouse.setPath(path);
+#if ENABLE_KEYBOARD
   keyboard.setPath(path);
+#endif
   consumer.setPath(path);
   flushSessionRelease();
 

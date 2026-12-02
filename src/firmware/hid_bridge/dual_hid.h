@@ -5,8 +5,18 @@
 // depending on the active execution path.
 #pragma once
 
+#ifndef DUAL_MODE
+#define DUAL_MODE 1
+#endif
+
+#ifndef ENABLE_KEYBOARD
+#define ENABLE_KEYBOARD (!DUAL_MODE)
+#endif
+
 #include <USBHIDConsumerControl.h>
+#if ENABLE_KEYBOARD
 #include <USBHIDKeyboard.h>
+#endif
 
 #include "abs_mouse.h"
 #include "ble_hid.h"
@@ -52,6 +62,7 @@ class DualMouse {
   aifei::ActivePath path_ = aifei::ActivePath::kUsbAbs;
 };
 
+#if ENABLE_KEYBOARD
 class DualKeyboard {
  public:
   explicit DualKeyboard(BleHid &hid) : ble_(hid) {}
@@ -88,6 +99,7 @@ class DualKeyboard {
   BleKeyboard ble_;
   aifei::ActivePath path_ = aifei::ActivePath::kUsbAbs;
 };
+#endif
 
 class DualConsumer {
  public:

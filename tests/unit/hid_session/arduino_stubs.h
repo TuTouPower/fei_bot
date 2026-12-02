@@ -201,8 +201,9 @@ private:
         move(0, 0);
     }
 };
+inline bool usb_keyboard_begun = false;
 struct USBHIDKeyboard {
-    void begin() {}
+    void begin() { usb_keyboard_begun = true; }
     void press(uint8_t) { keyboard_pressed = true; }
     void releaseAll() { if (usb_ready) keyboard_pressed = false; }
     void write(uint8_t) {}

@@ -33,6 +33,7 @@ fi
 FQBN_BASE=esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=cdc,FlashSize=16M,PSRAM=opi
 if [[ "$DUAL_MODE" == 1 ]]; then
   ENABLE_VOICE=1
+  ENABLE_KEYBOARD="${ENABLE_KEYBOARD:-0}"
   FQBN="${FQBN:-$FQBN_BASE,PartitionScheme=custom}"
   output=build/unified
 else
@@ -41,12 +42,13 @@ else
     exit 2
   fi
   ENABLE_VOICE=0
+  ENABLE_KEYBOARD="${ENABLE_KEYBOARD:-1}"
   FQBN="${FQBN:-$FQBN_BASE,PartitionScheme=app3M_fat9M_16MB}"
   output=build/hid_only
 fi
 
 DEFS="-DDUAL_MODE=$DUAL_MODE -DUSE_BLE_HID=$USE_BLE_HID -DUSE_ABS_MOUSE=${USE_ABS_MOUSE:-$DEFAULT_ABS_MOUSE}"
-DEFS+=" -DENABLE_WIFI_DEBUG=$ENABLE_WIFI_DEBUG -DENABLE_VOICE=$ENABLE_VOICE"
+DEFS+=" -DENABLE_WIFI_DEBUG=$ENABLE_WIFI_DEBUG -DENABLE_VOICE=$ENABLE_VOICE -DENABLE_KEYBOARD=$ENABLE_KEYBOARD"
 arduino-cli compile -b "$FQBN" --build-property "compiler.cpp.extra_flags=$DEFS" \
   --output-dir "$output" .
 

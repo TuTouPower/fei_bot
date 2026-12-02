@@ -121,7 +121,7 @@ python3 tests/e2e/e2e_agent.py run --executor hid --hid-host 127.0.0.1 --hid-por
 
 ## ESP32 HID 固件与语音
 
-ESP32-S3 N16R8 接上 INMP441 和实体按键后，单板共用蓝牙连接回传语音并执行输入。默认关停 Wi-Fi，USB 插入时支持绝对坐标，独立供电时使用蓝牙相对鼠标。板载模型支持 13 套无品牌名唤醒词（默认「你好小智」，以及 Sophia、Hi Andy、Hi Jason、Hi Joy、Hi Telly、Hi Jolly、小宇同学、嗨小欧、嗨小象、Hi 小巫、Hi 小星、Hi 喵喵），通过蓝牙控制指令切换并掉电保留。
+ESP32-S3 N16R8 接上 INMP441 和实体按键后，单板共用蓝牙连接回传语音并执行输入。默认关停 Wi-Fi，默认只以纯鼠标 + 返回/回桌面功能键身份连接手机（不注册实体键盘，常连时不压制搜狗等屏幕软键盘），USB 插入时支持绝对坐标，独立供电时使用蓝牙相对鼠标。板载模型支持 13 套无品牌名唤醒词（默认「你好小智」，以及 Sophia、Hi Andy、Hi Jason、Hi Joy、Hi Telly、Hi Jolly、小宇同学、嗨小欧、嗨小象、Hi 小巫、Hi 小星、Hi 喵喵），通过蓝牙控制指令切换并掉电保留。
 
 ```bash
 brew install arduino-cli

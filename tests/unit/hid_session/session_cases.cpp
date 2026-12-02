@@ -20,7 +20,9 @@ std::shared_ptr<Connection> openAuthenticatedSession() {
     auto connection = connect(std::string("hello ") + HID_TOKEN + "\n");
     CHECK(connection->replied("ok hello"));
     mouse.press(MOUSE_LEFT);
+#if ENABLE_KEYBOARD
     keyboard.press(KEY_RETURN);
+#endif
     consumer.press(AC_HOME);
     return connection;
 }
@@ -38,7 +40,11 @@ void pairPhone(uint16_t handle) {
     ble_sdk::connect(handle, phone);
     CHECK(ble_sdk::securityRequest(ble_sdk::peer));
     ble_sdk::approve();
-    for (uint8_t id = BleHid::Keyboard; id <= BleHid::Consumer; ++id) ble_sdk::subscribe(id, true);
+#if ENABLE_KEYBOARD
+    ble_sdk::subscribe(BleHid::Keyboard, true);
+#endif
+    ble_sdk::subscribe(BleHid::Mouse, true);
+    ble_sdk::subscribe(BleHid::Consumer, true);
     clock_ms += 20;
 }
 #endif
@@ -47,6 +53,123 @@ int main(int argc, char** argv) {
     CHECK(argc == 2);
     const std::string scenario = argv[1];
 #if DUAL_MODE
+#if !ENABLE_KEYBOARD
+    if (scenario == "dual_mouse_only_no_keyboard_descriptor") {
+        setup();
+        CHECK(!usb_keyboard_begun);
+        CHECK(ble_sdk::appearance == BLE_APPEARANCE_HID_MOUSE);
+        CHECK(!ble_sdk::created_input_reports[BleHid::Keyboard]);
+        CHECK(!ble_sdk::created_output_reports[BleHid::Keyboard]);
+        CHECK(ble_sdk::created_input_reports[BleHid::Mouse]);
+        CHECK(ble_sdk::created_input_reports[BleHid::Consumer]);
+        CHECK(ble_sdk::report_map_bytes.size() == 2);
+        CHECK(ble_sdk::report_map_bytes[0] == BleHid::Mouse);
+        CHECK(ble_sdk::report_map_bytes[1] == BleHid::Consumer);
+
+        usb_mounted = false;
+        ble_sdk::connect(1, phone);
+        CHECK(ble_sdk::securityRequest(ble_sdk::peer));
+        ble_sdk::approve();
+        ble_sdk::subscribe(BleHid::Mouse, true);
+        clock_ms += 20;
+        loop();
+        CHECK(!hidReady());
+        CHECK(ble_sdk::sent == 0);
+        ble_sdk::subscribe(BleHid::Consumer, true);
+        clock_ms += 20;
+        loop();
+        CHECK(hidReady());
+        CHECK(ble_sdk::sent == 2);
+        checkReleased();
+
+        const uint32_t link = bleHid.ownerLink();
+        const String status = runGattCommand(aifei::parseCommand("status").command, "1", link);
+        CHECK(std::string(status.c_str()).find("\"keyboard\":false") != std::string::npos);
+        CHECK(std::string(status.c_str()).find("\"ble\":\"ok\"") != std::string::npos);
+
+        const size_t beforeReject = ble_sdk::sent;
+        CHECK(runGattCommand(aifei::parseCommand("type hello").command, "2", link) ==
+              "err keyboard disabled");
+        CHECK(runGattCommand(aifei::parseCommand("key ctrl+v").command, "3", link) ==
+              "err keyboard disabled");
+        CHECK(ble_sdk::sent == beforeReject);
+
+        // Pointer, long press + drag, scroll, back and homescreen all emit real reports.
+        const size_t beforeMove = ble_sdk::sent;
+        CHECK(runGattCommand(aifei::parseCommand("move 12 -8").command, "4", link) == "ok");
+        CHECK(ble_sdk::sent > beforeMove);
+        const size_t beforeDrag = ble_sdk::sent;
+        CHECK(runGattCommand(aifei::parseCommand("press").command, "5", link) == "ok");
+        CHECK(mouse_buttons == MOUSE_LEFT);
+        CHECK(runGattCommand(aifei::parseCommand("move 10 5").command, "6", link) == "ok");
+        CHECK(runGattCommand(aifei::parseCommand("release").command, "7", link) == "ok");
+        CHECK(mouse_buttons == 0 && ble_sdk::sent >= beforeDrag + 3);
+        const size_t beforeClick = ble_sdk::sent;
+        CHECK(runGattCommand(aifei::parseCommand("click").command, "8", link) == "ok");
+        CHECK(runGattCommand(aifei::parseCommand("scroll -2 0").command, "9", link) == "ok");
+        CHECK(runGattCommand(aifei::parseCommand("back").command, "10", link) == "ok");
+        CHECK(runGattCommand(aifei::parseCommand("homescreen").command, "11", link) == "ok");
+        CHECK(ble_sdk::sent > beforeClick + 4);
+
+        // Emergency reset while holding mouse button releases held state cleanly.
+        CHECK(runGattCommand(aifei::parseCommand("press").command, "12", link) == "ok");
+        CHECK(mouse_buttons == MOUSE_LEFT);
+        const size_t beforeResetMouse = ble_sdk::sent_by_id[BleHid::Mouse];
+        const size_t beforeResetConsumer = ble_sdk::sent_by_id[BleHid::Consumer];
+        CHECK(runGattCommand(aifei::parseCommand("reset").command, "13", link) == "ok");
+        CHECK(ble_sdk::sent_by_id[BleHid::Mouse] == beforeResetMouse + 1);
+        CHECK(ble_sdk::sent_by_id[BleHid::Consumer] > beforeResetConsumer);
+        CHECK(ble_sdk::sent_by_id[BleHid::Keyboard] == 0);
+        checkReleased();
+
+        // BLE disconnect while holding mouse button releases held state cleanly.
+        CHECK(runGattCommand(aifei::parseCommand("press").command, "14", link) == "ok");
+        CHECK(mouse_buttons == MOUSE_LEFT);
+        CHECK(BLEServer{}.disconnect(1));
+        loop();
+        checkReleased();
+
+        // USB path also reports keyboard=false, rejects keyboard commands, and handles gestures + reset.
+        usb_mounted = true;
+        pairPhone(1);
+        loop();
+        const uint32_t usbLink = bleHid.ownerLink();
+        const String usbStatus = runGattCommand(aifei::parseCommand("status").command, "15", usbLink);
+        CHECK(std::string(usbStatus.c_str()).find("\"mode\":\"usb_abs\"") != std::string::npos);
+        CHECK(std::string(usbStatus.c_str()).find("\"keyboard\":false") != std::string::npos);
+        CHECK(runGattCommand(aifei::parseCommand("type hello").command, "16", usbLink) ==
+              "err keyboard disabled");
+        CHECK(runGattCommand(aifei::parseCommand("key ctrl+v").command, "17", usbLink) ==
+              "err keyboard disabled");
+        CHECK(runGattCommand(aifei::parseCommand("tap 100 100").command, "18", usbLink) == "ok");
+        CHECK(runGattCommand(aifei::parseCommand("hold 100 100 100").command, "19", usbLink) == "ok");
+        CHECK(runGattCommand(aifei::parseCommand("swipe 100 100 200 200 100").command, "20", usbLink) ==
+              "ok");
+        CHECK(runGattCommand(aifei::parseCommand("scroll -2 0").command, "21", usbLink) == "ok");
+        CHECK(runGattCommand(aifei::parseCommand("back").command, "22", usbLink) == "ok");
+        CHECK(runGattCommand(aifei::parseCommand("homescreen").command, "23", usbLink) == "ok");
+        CHECK(runGattCommand(aifei::parseCommand("press").command, "24", usbLink) == "ok");
+        CHECK(mouse_buttons == MOUSE_LEFT);
+        CHECK(runGattCommand(aifei::parseCommand("reset").command, "25", usbLink) == "ok");
+        checkReleased();
+        return 0;
+    }
+    if (scenario == "dual_mouse_only_rejects_keyboard_when_hid_unavailable") {
+        setup();
+        usb_mounted = false;
+        ble_sdk::connect(1, phone);
+        CHECK(ble_sdk::securityRequest(ble_sdk::peer));
+        ble_sdk::approve();
+        loop();
+        CHECK(!hidReady());
+        const uint32_t link = bleHid.ownerLink();
+        CHECK(runGattCommand(aifei::parseCommand("type abc").command, "1", link) ==
+              "err keyboard disabled");
+        CHECK(runGattCommand(aifei::parseCommand("key enter").command, "2", link) ==
+              "err keyboard disabled");
+        return 0;
+    }
+#endif
     if (scenario == "dual_gatt_disconnect_releases_usb_hid") {
         setup();
         pairPhone(1);
@@ -83,6 +206,7 @@ int main(int argc, char** argv) {
         checkReleased();
         return 0;
     }
+#if ENABLE_KEYBOARD
     if (scenario == "dual_ble_arms_after_subscription") {
         setup();
         usb_mounted = false;
@@ -107,6 +231,7 @@ int main(int argc, char** argv) {
         checkReleased();
         return 0;
     }
+#endif
 #endif
 #if USE_BLE_HID
     setup();
