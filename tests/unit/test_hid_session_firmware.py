@@ -16,7 +16,7 @@ def session_probe(tmp_path_factory, request):
     assert compiler is not None, "firmware host tests require a C++20 compiler"
 
     directory = tmp_path_factory.mktemp("hid_session")
-    for filename in ("hid_bridge.ino", "abs_mouse.h", "protocol.h"):
+    for filename in ("hid_bridge.ino", "abs_mouse.h", "protocol.h", "routing.h", "control_session.h"):
         shutil.copyfile(FIRMWARE / filename, directory / filename)
     flags = ["-DUSE_BLE_HID=1"] if request.param == "ble" else [f"-DUSE_ABS_MOUSE={request.param}"]
     if request.param == "ble":

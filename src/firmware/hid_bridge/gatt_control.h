@@ -1,0 +1,108 @@
+// BLE GATT private control/status service for the dual-mode HID bridge.
+//
+// Frames arrive on the write characteristic and are queued for the main loop, so
+// HID reports and command execution never run inside the BLE stack callback.
+#pragma once
+
+#include <BLE.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/portmacro.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <string>
+
+#include "control_session.h"
+
+class BleGattControl {
+ public:
+  // Private 128-bit UUIDs; the control characteristic carries <id> <command>
+  // frames and replies, the status characteristic carries status JSON.
+  static constexpr const char *kServiceUuid = "a1fe0000-5a1e-4c1f-9a20-3d0b1c2e4f01";
+  static constexpr const char *kControlUuid = "a1fe0001-5a1e-4c1f-9a20-3d0b1c2e4f01";
+  static constexpr const char *kStatusUuid = "a1fe0002-5a1e-4c1f-9a20-3d0b1c2e4f01";
+
+  bool begin(BLEServer server, const std::string &token) {
+    session_ = aifei::GattControlSession(token);
+    BLEService service = server.createService(BLEUUID(kServiceUuid), 12);
+    if (!service) return false;
+    control_ = service.createCharacteristic(
+        BLEUUID(kControlUuid),
+        BLEProperty::Write | BLEProperty::WriteNR | BLEProperty::Notify,
+        BLEPermission::ReadWriteEncrypted);
+    status_ = service.createCharacteristic(
+        BLEUUID(kStatusUuid), BLEProperty::Read | BLEProperty::Notify,
+        BLEPermission::ReadEncrypted);
+    if (!control_ || !status_) return false;
+
+    control_.onWrite([this](BLECharacteristic &chr, const BLEConnInfo &conn) {
+      std::size_t length = 0;
+      const uint8_t *data = chr.getValue(&length);
+      if (!data || length == 0) return;
+      // Keep one byte past the limit so the session's length check can reject
+      // oversized frames instead of silently accepting a truncated command.
+      enqueue(data, length, conn.getHandle());
+    });
+    server.start();
+    return true;
+  }
+
+  // BLE callbacks and the main loop run on different cores; guard the ring with
+  // a portMUX critical section instead of relying on volatile indices alone.
+  bool takeFrame(std::string *frame, uint16_t *handle) {
+    bool taken = false;
+    taskENTER_CRITICAL(&queueMux_);
+    if (tail_ != head_) {
+      frame->assign(queue_[tail_], lengths_[tail_]);
+      *handle = handles_[tail_];
+      tail_ = static_cast<uint8_t>((tail_ + 1) % kQueueDepth);
+      taken = true;
+    }
+    taskEXIT_CRITICAL(&queueMux_);
+    return taken;
+  }
+
+  void notifyReply(const std::string &reply, uint16_t handle) {
+    if (!control_ || reply.empty()) return;
+    const auto *data = reinterpret_cast<const uint8_t *>(reply.data());
+    if (handle) control_.notify(handle, data, reply.size());
+    else control_.notify(data, reply.size());
+  }
+
+  void notifyStatus(const std::string &json) {
+    if (!status_ || json.empty()) return;
+    status_.notify(reinterpret_cast<const uint8_t *>(json.data()), json.size());
+  }
+
+  aifei::GattControlSession &session() { return session_; }
+  void onDisconnect() { session_.onDisconnect(); }
+
+ private:
+  static constexpr std::size_t kQueueDepth = 4;
+  // +1 so a frame one byte over the 512-byte limit reaches GattControlSession
+  // and is rejected with "err line too long" rather than executed truncated.
+  static constexpr std::size_t kQueueFrameBytes = aifei::kGattMaxFrameBytes + 1;
+  portMUX_TYPE queueMux_ = portMUX_INITIALIZER_UNLOCKED;
+  BLECharacteristic control_;
+  BLECharacteristic status_;
+  aifei::GattControlSession session_{""};
+  char queue_[kQueueDepth][kQueueFrameBytes];
+  uint16_t lengths_[kQueueDepth] = {};
+  uint16_t handles_[kQueueDepth] = {};
+  uint8_t head_ = 0;
+  uint8_t tail_ = 0;
+
+  void enqueue(const uint8_t *data, std::size_t length, uint16_t handle) {
+    const std::size_t copied = length > kQueueFrameBytes ? kQueueFrameBytes : length;
+    taskENTER_CRITICAL(&queueMux_);
+    const uint8_t next = static_cast<uint8_t>((head_ + 1) % kQueueDepth);
+    if (next != tail_) {
+      std::memcpy(queue_[head_], data, copied);
+      lengths_[head_] = static_cast<uint16_t>(copied);
+      handles_[head_] = handle;
+      head_ = next;
+    }
+    taskEXIT_CRITICAL(&queueMux_);
+  }
+};

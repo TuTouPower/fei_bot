@@ -15,6 +15,10 @@
 #include "abs_mouse.h"
 #include "protocol.h"
 
+#ifndef DUAL_MODE
+#define DUAL_MODE 0
+#endif
+
 #ifndef USE_BLE_HID
 #define USE_BLE_HID 0
 #endif
@@ -22,6 +26,14 @@
 #if USE_BLE_HID
 #include "ble_hid.h"
 #endif
+
+#if DUAL_MODE
+#include "dual_hid.h"
+#include "gatt_control.h"
+#endif
+
+#include "routing.h"
+#include "control_session.h"
 
 #if __has_include("secrets.h")
 #include "secrets.h"
@@ -33,15 +45,27 @@
 #define USE_ABS_MOUSE (!USE_BLE_HID)
 #endif
 
+// DUAL_MODE builds both transports in one firmware; the legacy flags keep the
+// compile-time single-mode builds available for the Mac debug path and tests.
+#define USB_ABS_ENABLED (DUAL_MODE || (USE_ABS_MOUSE && !USE_BLE_HID))
+#define BLE_REL_ENABLED (DUAL_MODE || USE_BLE_HID)
+
 static_assert(!USE_BLE_HID || !USE_ABS_MOUSE, "BLE HID supports a relative mouse");
 
-#if USE_BLE_HID
+#if DUAL_MODE
+static BleHid bleHid;
+static BleGattControl gatt;
+static bool bleWasReady = false;
+static DualMouse mouse(bleHid);
+static DualKeyboard keyboard(bleHid);
+static DualConsumer consumer(bleHid);
+#elif BLE_REL_ENABLED
 static BleHid bleHid;
 static BleMouse mouse(bleHid);
 static BleKeyboard keyboard(bleHid);
 static BleConsumer consumer(bleHid);
 #else
-#if USE_ABS_MOUSE
+#if USB_ABS_ENABLED
 AbsMouse mouse;
 #else
 USBHIDMouse mouse;
@@ -72,7 +96,16 @@ uint32_t lastStatus = 0;
 uint32_t lastWifiTry = 0;
 bool authenticated = false;
 bool releasePending = false;
-#if USE_BLE_HID
+#if DUAL_MODE
+// Set while a BLE GATT command runs, so shared input helpers do not require a
+// Wi-Fi TCP client to be connected.
+static bool gattCommandActive = false;
+struct GattCommandScope {
+  GattCommandScope() { gattCommandActive = true; }
+  ~GattCommandScope() { gattCommandActive = false; }
+};
+#endif
+#if BLE_REL_ENABLED
 uint32_t lastBleRelease = 0;
 #endif
 
@@ -97,8 +130,26 @@ String recentReply(const String &id) {
   return "err unknown id";
 }
 
+bool usbReady() {
+  if (tud_suspended()) {
+    tud_remote_wakeup();
+    for (int i = 0; i < 50 && tud_suspended(); i++) delay(10);
+  }
+  return tud_mounted() && !tud_suspended();
+}
+
+aifei::ActivePath activePath() {
+#if DUAL_MODE
+  return aifei::choosePath(usbReady(), bleHid.ready());
+#else
+  return USB_ABS_ENABLED ? aifei::ActivePath::kUsbAbs : aifei::ActivePath::kBleRel;
+#endif
+}
+
 bool hidReady() {
-#if USE_BLE_HID
+#if DUAL_MODE
+  return !releasePending && (usbReady() || bleHid.ready());
+#elif BLE_REL_ENABLED
   return !releasePending && bleHid.ready();
 #else
   if (tud_suspended()) {
@@ -106,6 +157,15 @@ bool hidReady() {
     for (int i = 0; i < 50 && tud_suspended(); i++) delay(10);
   }
   return tud_mounted() && !tud_suspended();
+#endif
+}
+
+bool controlConnected() {
+#if DUAL_MODE
+  if (gattCommandActive) return true;
+  return client.connected() && WiFi.status() == WL_CONNECTED;
+#else
+  return client.connected();
 #endif
 }
 
@@ -124,8 +184,8 @@ MoveResult movePaced(long dx, long dy, int step = STEP) {
   if (!moveWithinBudget(dx, dy, step)) return MOVE_OVER_BUDGET;
   const uint32_t started = millis();
   while (dx || dy) {
-    if (!client.connected()) return MOVE_ABORTED;
-#if USE_BLE_HID
+    if (!controlConnected()) return MOVE_ABORTED;
+#if BLE_REL_ENABLED
     if (!hidReady()) return MOVE_ABORTED;
 #endif
     if (millis() - started > REL_MOVE_BUDGET_MS) return MOVE_OVER_BUDGET;
@@ -140,7 +200,14 @@ MoveResult movePaced(long dx, long dy, int step = STEP) {
 }
 
 void releaseAll() {
-#if USE_BLE_HID
+#if DUAL_MODE
+  // Clear both backends: a path switch must never leave a button or media key held.
+  mouse.clear();
+  keyboard.clear();
+  consumer.release();
+  lastBleRelease = millis();
+  releasePending = !bleHid.release();
+#elif BLE_REL_ENABLED
   mouse.clear();
   keyboard.clear();
   lastBleRelease = millis();
@@ -184,7 +251,7 @@ bool pressCombo(String combo) {
       keyboard.releaseAll();
       return false;
     }
-#if USE_BLE_HID
+#if BLE_REL_ENABLED
     if (!keyboard.press(c)) {
       keyboard.releaseAll();
       return false;
@@ -207,8 +274,8 @@ String typeText(const String &text) {
     if (millis() - started > TYPE_BUDGET_MS) {
       return "err typed " + String(typed) + " of " + String(total) + ": budget";
     }
-#if USE_BLE_HID
-    if (!hidReady() || !client.connected() || WiFi.status() != WL_CONNECTED) {
+#if BLE_REL_ENABLED
+    if (!hidReady() || !controlConnected() || WiFi.status() != WL_CONNECTED) {
       releaseAll();
       return "err typed " + String(typed) + " of " + String(total) + ": disconnected";
     }
@@ -234,11 +301,17 @@ String statusJson() {
   json += ",\"ip\":\"" + WiFi.localIP().toString() + "\"";
   json += ",\"rssi\":" + String(WiFi.RSSI());
   json += ",\"heap\":" + String(ESP.getFreeHeap());
+#if DUAL_MODE
+  json += ",\"mode\":\"" + String(aifei::pathName(activePath())) + "\"";
+  json += ",\"usb\":\"" + String(usbReady() ? "ok" : "asleep") + "\"";
+  json += ",\"ble\":\"" + String(bleHid.ready() ? "ok" : "unavailable") + "\"";
+#else
   json += ",\"mode\":\"" + String(USE_ABS_MOUSE ? "abs" : "rel") + "\"";
-#if USE_BLE_HID
+#if BLE_REL_ENABLED
   json += ",\"ble\":\"" + String(hidReady() ? "ok" : "unavailable") + "\"";
 #else
   json += ",\"usb\":\"" + String(hidReady() ? "ok" : "asleep") + "\"";
+#endif
 #endif
   json += "}";
   return json;
@@ -246,13 +319,29 @@ String statusJson() {
 
 String runInputCommand(const aifei::Command &command) {
   using aifei::Kind;
+#if DUAL_MODE
+  if (!aifei::commandAllowed(activePath(), command.kind)) return aifei::absolutePathError();
+#endif
   const long a = command.values[0];
   const long b = command.values[1];
   const long c = command.values[2];
 
   switch (command.kind) {
     case Kind::kHome:
-#if USE_ABS_MOUSE
+#if DUAL_MODE
+      if (activePath() == aifei::ActivePath::kUsbAbs) {
+        mouse.moveTo(0, 0);
+      } else {
+        for (int i = 0; i < HOME_REPORTS; i++) {
+          mouse.move(-127, 0);
+          delay(2);
+        }
+        for (int i = 0; i < HOME_REPORTS; i++) {
+          mouse.move(0, -127);
+          delay(2);
+        }
+      }
+#elif USB_ABS_ENABLED
       mouse.moveTo(0, 0);
 #else
       for (int i = 0; i < HOME_REPORTS; i++) {
@@ -265,7 +354,7 @@ String runInputCommand(const aifei::Command &command) {
       }
 #endif
       return "ok";
-#if USE_ABS_MOUSE
+#if USB_ABS_ENABLED
     case Kind::kAbs:
       mouse.moveTo(a, b);
       delay(60);
@@ -311,7 +400,7 @@ String runInputCommand(const aifei::Command &command) {
     }
 #endif
     case Kind::kMove:
-#if USE_ABS_MOUSE
+#if USB_ABS_ENABLED
       mouse.move((int)a, (int)b);
 #else
       {
@@ -328,7 +417,7 @@ String runInputCommand(const aifei::Command &command) {
 #endif
       return "ok";
     case Kind::kFlick:
-#if USE_ABS_MOUSE
+#if USB_ABS_ENABLED
       mouse.press(MOUSE_LEFT);
       mouse.move((int)a, (int)b);
       mouse.release(MOUSE_LEFT);
@@ -337,7 +426,7 @@ String runInputCommand(const aifei::Command &command) {
         const int step =
             constrain(command.count == 3 ? (int)c : 40, (int)aifei::kStepMin, (int)aifei::kStepMax);
         if (!moveWithinBudget(a, b, step)) return "err flick exceeds budget";
-        if (!client.connected()) return "err disconnected";
+        if (!controlConnected()) return "err disconnected";
         mouse.press(MOUSE_LEFT);
         const MoveResult result = movePaced(a, b, step);
         if (result != MOVE_OK) {
@@ -367,7 +456,12 @@ String runInputCommand(const aifei::Command &command) {
       mouse.release(MOUSE_LEFT);
       return "ok";
     case Kind::kScroll:
-#if USE_ABS_MOUSE
+#if DUAL_MODE
+      if (activePath() == aifei::ActivePath::kUsbAbs && b != 0) {
+        return "err scroll horizontal unsupported in absolute mode";
+      }
+      mouse.move(0, 0, (int8_t)a, (int8_t)b);
+#elif USB_ABS_ENABLED
       if (b != 0) return "err scroll horizontal unsupported in absolute mode";
       mouse.move(0, 0, (int8_t)a);
 #else
@@ -393,19 +487,33 @@ String runInputCommand(const aifei::Command &command) {
   }
 }
 
-String runCommand(const aifei::Command &command) {
+// Replies that do not depend on the transport are shared by the Wi-Fi and GATT
+// channels, so `result` can replay any command across both.
+String runCommonCommand(const aifei::Command &command) {
   using aifei::Kind;
   if (command.kind == Kind::kPing) return "ok";
   if (command.kind == Kind::kResult) return recentReply(String(command.text.c_str()));
   if (command.kind == Kind::kStatus) return "ok " + statusJson();
+  return String();
+}
+
+String runCommand(const aifei::Command &command) {
+  using aifei::Kind;
+  const String common = runCommonCommand(command);
+  if (common.length()) return common;
   if (command.kind == Kind::kReset) {
     releaseAll();
-#if USE_BLE_HID
+#if DUAL_MODE
+    // The reset is acknowledged on whichever path is active.
+#elif BLE_REL_ENABLED
     if (releasePending) return "err phone ble release pending";
 #endif
     return "ok";
   }
-#if USE_BLE_HID
+#if DUAL_MODE
+  if (!hidReady()) return "err hid unavailable";
+  return runInputCommand(command);
+#elif BLE_REL_ENABLED
   if (!hidReady()) return "err phone ble unavailable";
   String reply = runInputCommand(command);
   if (!bleHid.ready()) {
@@ -421,7 +529,14 @@ String runCommand(const aifei::Command &command) {
 
 void flushSessionRelease() {
   if (!releasePending) return;
-#if USE_BLE_HID
+#if DUAL_MODE
+  // No BLE link means there is nothing to release over the air; stop retrying.
+  if (!bleHid.ready()) {
+    releasePending = false;
+    return;
+  }
+  if (millis() - lastBleRelease >= 20) releaseAll();
+#elif BLE_REL_ENABLED
   if (millis() - lastBleRelease >= 20) releaseAll();
 #else
   if (!tud_hid_n_ready(0)) {
@@ -430,7 +545,7 @@ void flushSessionRelease() {
     return;
   }
   releaseAll();
-#if !USE_ABS_MOUSE
+#if !USB_ABS_ENABLED
   // The relative library sends a release only when its local button state changes.
   mouse.move(0, 0);
 #endif
@@ -443,7 +558,7 @@ void disconnectClient() {
   authenticated = false;
   inputBuffer.reset();
   releasePending = true;
-#if USE_BLE_HID
+#if BLE_REL_ENABLED
   releaseAll();
 #else
   flushSessionRelease();
@@ -489,7 +604,7 @@ void serviceCandidate() {
 
     // Only an authenticated peer may replace the current owner.
     if (authenticated) disconnectClient();
-#if !USE_BLE_HID
+#if !BLE_REL_ENABLED
     if (releasePending) {
       candidate.println("err usb release pending");
       discardCandidate();
@@ -534,7 +649,29 @@ void processLine(const std::string &line, bool overflow) {
   if (millis() - started > 1000) client.println("warn slow " + String(millis() - started));
 }
 
-#if USE_ABS_MOUSE
+#if DUAL_MODE
+// BLE GATT commands share the Wi-Fi command semantics but are validated by the
+// GATT session state machine before they reach here.
+String runGattCommand(const aifei::Command &command, const String &request_id) {
+  GattCommandScope scope;
+  String reply = runCommonCommand(command);
+  if (!reply.length()) {
+    if (command.kind == aifei::Kind::kReset) {
+      releaseAll();
+      reply = "ok";
+    } else if (!hidReady()) {
+      reply = "err hid unavailable";
+    } else {
+      // runInputCommand rejects absolute jumps on the relative path.
+      reply = runInputCommand(command);
+    }
+  }
+  if (command.kind != aifei::Kind::kResult) keepReply(request_id, reply);
+  return reply;
+}
+#endif
+
+#if USB_ABS_ENABLED
 static_assert(aifei::kAxisMax == AbsMouse::FULL, "protocol axis range must match AbsMouse::FULL");
 static_assert(aifei::kRelativeMax == AbsMouse::MAX_MOVE,
               "protocol relative range must match AbsMouse::MAX_MOVE");
@@ -542,7 +679,15 @@ static_assert(aifei::kRelativeMax == AbsMouse::MAX_MOVE,
 
 void setup() {
   Serial.begin(115200);
-#if USE_BLE_HID
+#if DUAL_MODE
+  if (!bleHid.begin()) log_e("BLE HID initialization failed");
+  if (!gatt.begin(BLE.createServer(), HID_TOKEN)) log_e("BLE GATT control init failed");
+  mouse.begin();
+  keyboard.begin();
+  consumer.begin();
+  USB.productName("AI Fei HID");
+  USB.begin();
+#elif BLE_REL_ENABLED
   if (!bleHid.begin()) log_e("BLE HID initialization failed");
 #else
   mouse.begin();
@@ -578,7 +723,37 @@ void setup() {
 
 void loop() {
   esp_task_wdt_reset();
-#if USE_BLE_HID
+#if DUAL_MODE
+  bleHid.service();
+  {
+    const bool bleNow = bleHid.ready();
+    if (bleWasReady && !bleNow) gatt.onDisconnect();
+    bleWasReady = bleNow;
+  }
+  if (gatt.session().timedOut(millis())) gatt.onDisconnect();
+  if (gatt.session().consumeRelease()) releaseAll();
+  {
+    std::string frame;
+    uint16_t handle = 0;
+    while (gatt.takeFrame(&frame, &handle)) {
+      const aifei::GattFrameResult out = gatt.session().feed(frame, millis());
+      if (out.releaseRequired) releaseAll();
+      if (out.kind == aifei::GattFrameResult::Kind::kCommand) {
+        const String reply = String(out.request_id.c_str()) + " " +
+                             runGattCommand(out.command, String(out.request_id.c_str()));
+        gatt.notifyReply(std::string(reply.c_str()), handle);
+      } else {
+        gatt.notifyReply(out.reply, handle);
+      }
+    }
+  }
+  {
+    const aifei::ActivePath path = activePath();
+    mouse.setPath(path);
+    keyboard.setPath(path);
+    consumer.setPath(path);
+  }
+#elif BLE_REL_ENABLED
   bleHid.service();
   if (!bleHid.ready() && !releasePending) releaseAll();
 #endif
@@ -616,6 +791,10 @@ void loop() {
 
   if (millis() - lastStatus >= 1000) {
     lastStatus = millis();
-    client.println("status " + statusJson());
+    const String json = statusJson();
+    client.println("status " + json);
+#if DUAL_MODE
+    gatt.notifyStatus(std::string(json.c_str()));
+#endif
   }
 }
