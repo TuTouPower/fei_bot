@@ -1,4 +1,7 @@
 #include <deque>
+#include <string>
+#include <utility>
+#include <vector>
 #include <memory>
 
 #include "Arduino.h"
@@ -25,14 +28,18 @@ WiFiStub WiFi;
 MDNSStub MDNS;
 USBStub USB;
 std::vector<TestHidReport> test_hid_reports;
+std::vector<std::pair<int, int>> test_mouse_moves;
+std::vector<std::string> test_mouse_events;
+uint32_t test_move_overhead_ms = 0;
 
 namespace {
 std::deque<std::shared_ptr<TestClientState>> pending;
 }  // namespace
 
-void testConnect(const std::string &input) {
+void testConnect(const std::string &input, uint32_t close_at_ms) {
   auto state = std::make_shared<TestClientState>();
   state->input = input;
+  state->close_at_ms = close_at_ms;
   pending.push_back(state);
 }
 

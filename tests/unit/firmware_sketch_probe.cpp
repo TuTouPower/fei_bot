@@ -8,6 +8,7 @@
 
 #include "Arduino.h"
 #include "USBHID.h"
+#include "USBHIDMouse.h"
 #include "WiFi.h"
 #include "secrets.h"
 
@@ -45,16 +46,14 @@ std::string hex(const std::vector<uint32_t> &value) {
 
 std::string auth() { return "hello " + std::string(HID_TOKEN) + "\n"; }
 
-void run(const std::string &input) {
-  testConnect(input);
+void pump() {
   for (int i = 0; i < 200000; i++) {
     loop();
     if (client.testPending() == 0) break;
   }
-  if (client.testPending() > 0) {
-    std::printf("stalled=%zu\n", client.testPending());
-  }
+}
 
+void printReplies() {
   std::string output = client.testOutput();
   std::size_t begin = 0;
   while (begin < output.size()) {
@@ -65,12 +64,29 @@ void run(const std::string &input) {
     if (end == std::string::npos) break;
     begin = end + 1;
   }
+}
+
+void run(const std::string &input, uint32_t close_at_ms = 0) {
+  testConnect(input, close_at_ms);
+  pump();
+  if (client.testPending() > 0) {
+    std::printf("stalled=%zu\n", client.testPending());
+  }
+
+  printReplies();
 
   std::printf("typed=%s\n", hex(firmware_test::typed_bytes).c_str());
   std::printf("keypress=%s\n", hex(firmware_test::keyboard_presses).c_str());
   std::printf("release_all=%d\n", firmware_test::keyboard_release_all);
   std::printf("consumer=%s\n", hex(firmware_test::consumer_keys).c_str());
   std::printf("consumer_release=%d\n", firmware_test::consumer_releases);
+  std::printf("clock=%u\n", firmware_test::clock_ms);
+  for (const auto &move : test_mouse_moves) {
+    std::printf("move=%d,%d\n", move.first, move.second);
+  }
+  for (const auto &event : test_mouse_events) {
+    std::printf("event=%s\n", event.c_str());
+  }
   for (const TestHidReport &report : test_hid_reports) {
     std::printf("report=%s\n", hex(report.data).c_str());
   }
@@ -101,6 +117,36 @@ int main(int argc, char **argv) {
     run(auth() + "1 type " + std::string(505, 'y') + "\n" + "2 ping\n");
   } else if (scenario == "boundary_513") {
     run(auth() + "1 type " + std::string(506, 'y') + "\n" + "2 ping\n");
+  } else if (scenario == "rel_move_ok") {
+    run(auth() + "1 move 100 100 10\n" + "2 ping\n");
+  } else if (scenario == "rel_move_over_budget") {
+    run(auth() + "1 move 656 0 1\n" + "2 ping\n");
+  } else if (scenario == "rel_move_edge_ok") {
+    run(auth() + "1 move 300 0 2\n");
+  } else if (scenario == "rel_move_edge_over") {
+    run(auth() + "1 move 400 0 2\n");
+  } else if (scenario == "rel_flick_ok") {
+    run(auth() + "1 flick 100 100 10\n");
+  } else if (scenario == "rel_flick_after_peer_close") {
+    run(auth() + "1 move 100 0 10\n" + "2 flick 200 0 10\n", 50);
+    testConnect(auth() + "9 ping\n");
+    pump();
+    printReplies();
+  } else if (scenario == "rel_move_runtime_overrun") {
+    test_move_overhead_ms = 100;
+    run(auth() + "1 move 300 0 10\n");
+  } else if (scenario == "rel_flick_over_budget") {
+    run(auth() + "1 flick 656 0 1\n");
+  } else if (scenario == "rel_move_interrupted") {
+    run(auth() + "1 move 200 0 10\n", 25);
+    testConnect(auth() + "9 ping\n");
+    pump();
+    printReplies();
+  } else if (scenario == "rel_flick_interrupted") {
+    run(auth() + "1 flick 200 0 10\n", 25);
+    testConnect(auth() + "9 ping\n");
+    pump();
+    printReplies();
   } else {
     std::fprintf(stderr, "unknown scenario\n");
     return 2;
