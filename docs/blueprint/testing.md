@@ -16,6 +16,8 @@ BLE HID 固件改动另用 `USE_BLE_HID=1 ./src/firmware/build.sh` 编译。双�
 
 唤醒自愈真机验收前置：一次性通过 `adb shell pm grant com.aifei.agent android.permission.WRITE_SECURE_SETTINGS` 授权（重装机需重授）。该权限只用于刷新 `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES` 重绑 `AiFeiAccessibilityService`，不授予手势能力。真机用例见「唤醒自愈真机验收」。
 
+端侧 Agent 的 JVM 单测位于 `src/app/src/test/java/com/aifei/agent/agent/`，覆盖本地加密配置与历史清理、第 0 层意图直达、OpenAI 多模态请求与动作解析、风险护栏、硬急停与闭环状态机；全部离线运行。脱离 Mac 的真机全链路验收需要设备空闲与 `t036` 合入，当前登记在 `docs/pending/p037_t038_offline_mac_free_agent_verify.md`，不进 `test_cmd`。
+
 ## doctor_cmd
 
 环境前置检查：JDK 17、Android SDK、Python 3.14.7、pytest 与 C++20 编译器（`g++`/`c++`）可用。

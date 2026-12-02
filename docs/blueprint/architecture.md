@@ -1,12 +1,12 @@
 # 架构
 
-fei_bot 是 Android 取屏 + Mac 决策 + ESP32 HID 执行的混合手机助手。手机只负责采集和传输画面，操作全部由外接 HID 设备完成。
+fei_bot 是 Android 取屏 + Mac 决策 + ESP32 HID 执行的混合手机助手。手机只负责采集和传输画面，操作全部由外接 HID 设备完成。最终目标是把观察、决策、记忆与语音交互全部收进手机 App：Mac 退居开发期调试与回归辅助角色，外部只保留 OpenAI 兼容 ASR 与多模态大模型两个接口。
 
 ## 分层
 
 |层|位置|职责|
 |---|---|---|
-|取屏 App|`src/app`|无障碍服务截图，HTTPS 把 JPEG 发给配对的 Mac；NFC/USB 物理拉起后自检并自愈无障碍绑定，权限就绪时自动进入前台保活待命并交还屏幕；语音链路把 BLE 音频流重组解码为 WAV，交外部 ASR 转写并用系统离线 TTS 播报|
+|取屏 App|`src/app`|无障碍服务截图，HTTPS 把 JPEG 发给配对的 Mac；NFC/USB 物理拉起后自检并自愈无障碍绑定，权限就绪时自动进入前台保活待命并交还屏幕；语音链路把 BLE 音频流重组解码为 WAV，交外部 ASR 转写并用系统离线 TTS 播报；端侧 Agent 在本地完成加密配置、任务记忆、第 0 层 Intent 直达、OpenAI 兼容多模态闭环与安全护栏|
 |测试 App|`src/testapp`|常见手机能力的回归靶场：列表、表单、上传、相机、标签页、弹窗、WebView、媒体、画板、输入检测|
 |ESP32 固件|`src/firmware/hid_bridge`|USB 或 BLE HID 鼠标/键盘/Consumer Control，Wi-Fi TCP 命令通道，状态心跳与安全释放|
 |ESP32 语音固件|`src/firmware/audio_bridge`|INMP441 I2S 采集、固定声学模板唤醒 + PTT 兜底、VAD 断句、ADPCM 压缩、BLE GATT 音频分包与半双工静音控制|
@@ -46,3 +46,12 @@ fei_bot 是 Android 取屏 + Mac 决策 + ESP32 HID 执行的混合手机助手�
 - HID 编排手势与客户端（`tap`/长按/`swipe`）在启动时读取 `status.mode`：`abs` 直接下发绝对坐标手势；`rel` 通过 `RelativePointer` 自动换算为线性区相对移动序列（归零并追踪光标偏移）再执行点击、按住或拖动，以保留手机可见光标；未知或缺失模式直接报错拒绝启动。
 - 双模固件（构建默认 `DUAL_MODE=1`）在同一镜像内启用 USB 绝对 HID 与 BLE 相对 HID，按 OTG 挂载就绪态在运行时路由：`status.mode` 为 `usb_abs` 时绝对坐标指令走 USB，`ble_rel` 时拒绝绝对跳转，只执行相对移动与按键。BLE GATT 私有服务复用编号指令语义，强制 `hello <HID_TOKEN>` 加密会话、512 字节帧上限与参数校验，断链/超时/控制端切换即释放全部 HID 按键。Mac 编排使用的 `abs`/`rel` 单模构建由 `DUAL_MODE=0` 保留，避免旧执行器误判新状态字段。真机 USB/BLE 枚举与插拔不串扰仍待实机验收，见 `docs/pending/p033_t033_dual_mode_device_verify.md`。
 - 编排启动按所有权清理：HID 连接与自启接收端由 `execute_goal` 拥有，任一启动或就绪阶段失败都回收；单项清理失败不阻断其余资源，原始失败保持可见，借用中已运行的接收端不终止。`HidBridge.connect` 在握手异常时关闭已创建的 socket 与 reader。
+
+## 端侧自承载闭环
+
+`src/app/agent` 把编排从 Mac 迁到手机：
+
+- `LocalAgentStore` 用 `AndroidKeystoreSecretStore`（AES-GCM + Android Keystore）保存 ASR/VLM API Key，普通 SharedPreferences 只存非敏感字段；任务历史按条数与天数裁剪，缓存帧按天数清理。
+- `LocalAgentRuntime` 实现「状态检查 → 第 0 层 `IntentFastPath` 直达 → 取帧 → `VlmClient` 决策 → 前台/风险复核 → 执行 → 等新帧回读」状态机。决策必须带当前帧序号，执行后拿不到更新帧即以 `blocked_stale` 停止，绝不把动作前旧帧当结果。
+- `RiskGuard` 在锁屏、`FLAG_SECURE`、密码框、非允许包与高风险关键词上统一拦截；`HardStopController` / `AgentStopHub` 取消在途请求并经 `HidControl` 释放全部按键。
+- `FrameSource` / `UiObserver` / `Actuator` / `HidControl` 是与 `t036` HID 执行和中文输入的集成接缝；`t036` 未合入前以接口形式存在，真机全链路验收见 `docs/pending/p037_t038_offline_mac_free_agent_verify.md`。
