@@ -8,7 +8,7 @@ project_configured
 
 ## verification_notes
 
-固件协议改动另需本地 `secrets.h` 并用 `./src/firmware/build.sh` 编译两种鼠标模式（需 `arduino-cli`），该步不进日常 `test_cmd`。验证范围：Android 模块（`:app` 与 `:testapp`）的 Debug 构建与 lint；`scripts/` 下 Python 脚本的可编译性；HID 固件协议头的 host 端 native 测试（`g++`）；模板自带的 contract 测试；解锁状态下魅族 20 的 `tests/e2e/test_testapp.py` 真机能力回归。黑盒验证需要真机与 ADB 授权，不作为普通日常门禁；未接真机时用 `test_cmd` 的静态与构建检查作为验收。
+固件协议改动另需本地 `secrets.h` 并用 `./src/firmware/build.sh` 编译两种鼠标模式（需 `arduino-cli`），该步不进日常 `test_cmd`。验证范围包括 Android Debug 构建与 lint、Python 语法和离线单测、HID 固件协议头的 host 端 native 测试（`g++`）以及模板 contract 测试。真机黑盒需要设备解锁和 ADB 授权。设备不可用时执行 `test_cmd`，其中离线设备回归测试用控件树替身检查网页弹窗、媒体播放完成和画廊换页断言。
 
 ## doctor_cmd
 
@@ -36,7 +36,7 @@ pytest .repo_template/tests -q -m contract
 
 ## blackbox_verify
 
-真机能力回归：需要魅族 20 解锁并通过 ADB 连接，逐项验证测试 App 的 11 类能力。
+确定性设备回归需要解锁的魅族 20 和 ADB 连接。网页用例验证 JS 弹窗内容与关闭。媒体用例等待播放器完成回调，并验证画廊从第 1 页滑到第 2 页。高级列表用例验证搜索、多选、长按和滑动删除。相机与普通列表只检查首页入口可见，拍照、图片回显和普通列表滚动未列入确定性回归。
 
 `test_testapp.py --only <名称片段>` 按用例名称筛选。无匹配时在连接 ADB 前报告错误并以退出码 2 结束。有匹配时汇总选中、执行、通过和失败数量。用例启动失败也计入已执行及失败，有失败时退出码为 1，全部通过时为 0。
 
@@ -61,4 +61,4 @@ python3 tests/e2e/test_testapp.py
 |静态检查|`./src/gradlew -p src lintDebug` 与 `python3 -m py_compile`|
 |构建|`./src/gradlew -p src assembleDebug`|
 |固件构建（可选）|需本机 `arduino-cli`、`esp32:esp32` core 与临时 `secrets.h`：`USE_ABS_MOUSE=1 ./src/firmware/build.sh`、`USE_ABS_MOUSE=0 ./src/firmware/build.sh`|
-|真机回归|`python3 tests/e2e/test_testapp.py`（11 类能力）与 `python3 tests/e2e/run_regression.py --mode all`（多步长任务/纯视觉，需解锁设备）|
+|真机回归|`python3 tests/e2e/test_testapp.py`（确定性回归，覆盖范围见 `blackbox_verify`）与 `python3 tests/e2e/run_regression.py --mode all`（多步长任务/纯视觉，需解锁设备）|

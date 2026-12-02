@@ -37,11 +37,6 @@ class Node:
 class Ui:
     def __init__(self, adb):
         self.adb = adb
-        self.screen = adb.shell_text("wm size")
-        match = re.search(r"(\d+)x(\d+)", self.screen)
-        if not match:
-            raise RuntimeError("无法读取屏幕分辨率")
-        self.width, self.height = int(match.group(1)), int(match.group(2))
 
     def dump(self):
         last = None
@@ -113,6 +108,9 @@ class Ui:
         node = self.find(text, contains=contains, timeout=timeout)
         if node is None:
             raise AssertionError(f"找不到「{text}」")
+        self.tap_node(node)
+
+    def tap_node(self, node):
         x, y = node.center
         self.adb.shell(f"input tap {x} {y}")
 
@@ -149,6 +147,26 @@ class Ui:
             raise AssertionError(f"找不到「{text}」")
         x, y = node.center
         self.adb.shell(f"input swipe {x} {y} {x + dx} {y + dy} {ms}")
+
+    def scroll_to(self, text, *, down=True):
+        node = self.find(text)
+        if node is not None:
+            return node
+        container = self.find_class("android.widget.ScrollView")
+        if container is None:
+            raise AssertionError(f"找不到「{text}」或页面滚动容器")
+        x, _ = container.center
+        _, top, _, bottom = container.bounds
+        inset = (bottom - top) // 4
+        start, end = bottom - inset, top + inset
+        if not down:
+            start, end = end, start
+        for _ in range(4):
+            self.adb.shell(f"input swipe {x} {start} {x} {end} 300")
+            node = self.find(text)
+            if node is not None:
+                return node
+        raise AssertionError(f"滚动后找不到「{text}」")
 
     def back(self):
         self.adb.back()
@@ -317,13 +335,34 @@ def test_web(suite):
     ui.tap("打开网页页")
     ui.wait_text("网页页")
     ui.wait_text("网页已加载", timeout=8)
-    dialog = ui.find("打开网页弹窗", contains=True, timeout=3)
-    if dialog is not None:
-        x, y = dialog.center
-        suite.adb.shell(f"input tap {x} {y}")
-        ui.wait_text("这是网页 JS 弹窗", timeout=4)
-        ui.tap("确定")
-        ui.wait_text("网页弹窗：", timeout=4)
+    ui.tap("打开网页弹窗", contains=True, timeout=3)
+    message = "这是网页 JS 弹窗"
+    ui.wait_text(message, timeout=4, contains=False)
+    confirm = ui.any_text(["确定", "OK"], timeout=4)
+    if confirm is None:
+        raise AssertionError("找不到网页弹窗确认按钮")
+    ui.tap_node(confirm)
+    ui.wait_text("网页页", timeout=4, contains=False)
+    ui.wait_text(f"网页弹窗：{message}", timeout=4, contains=False)
+    if ui.find(message) is not None:
+        raise AssertionError("网页弹窗确认后仍然可见")
+
+
+def play_then_pause(ui, play_label, pause_label):
+    play = ui.wait_text(play_label, contains=False)
+    pause = ui.wait_text(pause_label, contains=False)
+    # 先定位两个按键，避免在短媒体播放期间等待多次控件树。
+    ui.tap_node(play)
+    time.sleep(0.4)
+    ui.tap_node(pause)
+
+
+def wait_media_status(ui, expected, failure, timeout):
+    status = ui.any_text([failure, expected], timeout=timeout)
+    if status is None:
+        raise AssertionError(f"等待「{expected}」超时")
+    if status.label == failure:
+        raise AssertionError(failure)
 
 
 @test("视频、音频与横向画廊")
@@ -331,21 +370,29 @@ def test_media(suite):
     ui = suite.ui
     ui.tap("打开媒体页")
     ui.wait_text("媒体页")
-    ui.wait_text("视频已就绪", timeout=6)
+    wait_media_status(ui, "视频已就绪", "视频播放失败", timeout=6)
     ui.tap("播放")
-    ui.wait_text("视频播放中")
-    ui.tap("暂停")
-    ui.wait_text("视频已暂停")
-    ui.tap("播放音频")
-    ui.wait_text("音频播放中")
-    ui.tap("暂停音频")
-    ui.wait_text("音频已暂停")
-    ui.tap("停止音频")
-    ui.wait_text("音频已停止")
-    gallery = ui.find_class("androidx.viewpager2.widget.ViewPager2")
-    if gallery is not None:
-        x, y = gallery.center
-        suite.adb.shell(f"input swipe {x + 300} {y} {x - 300} {y} 300")
+    wait_media_status(ui, "视频播放完成", "视频播放失败", timeout=8)
+    play_then_pause(ui, "播放", "暂停")
+    ui.wait_text("视频已暂停", contains=False)
+
+    ui.tap_node(ui.scroll_to("播放音频"))
+    ui.scroll_to("媒体页", down=False)
+    wait_media_status(ui, "音频播放完成", "音频播放失败", timeout=8)
+    ui.scroll_to("播放音频")
+    play_then_pause(ui, "播放音频", "暂停音频")
+    ui.scroll_to("媒体页", down=False)
+    ui.wait_text("音频已暂停", contains=False)
+    ui.tap_node(ui.scroll_to("停止音频"))
+    ui.scroll_to("媒体页", down=False)
+    ui.wait_text("音频已停止", contains=False)
+
+    gallery = ui.scroll_to("画廊第 1 页")
+    left, _, right, _ = gallery.bounds
+    _, y = gallery.center
+    inset = (right - left) // 8
+    suite.adb.shell(f"input swipe {right - inset} {y} {left + inset} {y} 300")
+    ui.wait_text("画廊第 2 页", contains=False)
 
 
 @test("画板绘制、撤销与清空")

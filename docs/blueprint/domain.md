@@ -15,7 +15,7 @@
 |动作|模型输出的一步操作：tap、swipe、input_text、open_app、finish 等|
 |回读|动作执行后重新取帧，供模型确认效果|
 |测试 App|`src/testapp`，常见手机能力的回归靶场，不是业务 App|
-|能力回归|`tests/e2e/test_testapp.py` 逐项验证测试 App 的 11 类页面能力；`tests/e2e/run_regression.py` 验证多步长任务与纯视觉模式|
+|能力回归|`tests/e2e/test_testapp.py` 验证网页弹窗、媒体实际播放完成、画廊换页、高级列表操作与首页入口可见性；相机与普通列表只检查首页入口可见。`tests/e2e/run_regression.py` 验证多步长任务与纯视觉模式|
 |中文输入策略|`scripts/chinese_input.py` 按字符集路由：纯 ASCII 走快速 `type` 路径；含中文或中文标点时按策略分段（`testapp_broadcast`、`segmented_ime` 或 `ime_pinyin` 拼音上屏），不再直接拒绝|
 
 ## 角色

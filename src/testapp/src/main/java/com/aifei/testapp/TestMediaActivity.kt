@@ -10,6 +10,7 @@ import android.view.ViewGroup
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.recyclerview.widget.RecyclerView
+import androidx.viewpager2.widget.ViewPager2
 import com.aifei.testapp.databinding.ActivityTestMediaBinding
 import com.aifei.testapp.databinding.ViewTestGalleryPageBinding
 
@@ -29,9 +30,13 @@ class TestMediaActivity : TestBaseActivity() {
         binding = ActivityTestMediaBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        binding.videoView.setVideoURI(Uri.parse("android.resource://$packageName/${R.raw.test_video}"))
         binding.videoView.setOnPreparedListener { show("视频已就绪") }
         binding.videoView.setOnCompletionListener { show("视频播放完成") }
+        binding.videoView.setOnErrorListener { _, _, _ ->
+            show("视频播放失败")
+            true
+        }
+        binding.videoView.setVideoURI(Uri.parse("android.resource://$packageName/${R.raw.test_video}"))
         binding.btnVideoPlay.setOnClickListener {
             binding.videoView.start()
             show("视频播放中")
@@ -53,10 +58,25 @@ class TestMediaActivity : TestBaseActivity() {
         binding.btnAudioPlay.setOnClickListener {
             if (audio == null) {
                 audio = MediaPlayer.create(this, R.raw.test_audio)?.apply {
-                    setOnCompletionListener { show("音频播放完成") }
+                    setOnCompletionListener { player ->
+                        if (audio === player) show("音频播放完成")
+                    }
+                    setOnErrorListener { player, _, _ ->
+                        if (audio === player) {
+                            audio = null
+                            player.release()
+                            show("音频播放失败")
+                        }
+                        true
+                    }
                 }
             }
-            audio?.start()
+            val player = audio
+            if (player == null) {
+                show("音频播放失败")
+                return@setOnClickListener
+            }
+            player.start()
             show("音频播放中")
         }
         binding.btnAudioPause.setOnClickListener {
@@ -70,8 +90,25 @@ class TestMediaActivity : TestBaseActivity() {
             show("音频已停止")
         }
 
-        binding.mediaPager.adapter = GalleryAdapter()
+        val gallery = binding.mediaPager
+        gallery.adapter = GalleryAdapter()
+        showGalleryPage()
+        gallery.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
+            override fun onPageScrollStateChanged(state: Int) {
+                if (state == ViewPager2.SCROLL_STATE_IDLE) showGalleryPage()
+            }
+        })
         binding.btnMediaHome.setOnClickListener { finish() }
+    }
+
+    override fun onRestoreInstanceState(savedInstanceState: Bundle) {
+        super.onRestoreInstanceState(savedInstanceState)
+        showGalleryPage()
+    }
+
+    private fun showGalleryPage() {
+        val gallery = binding.mediaPager
+        gallery.contentDescription = "画廊第 ${gallery.currentItem + 1} 页"
     }
 
     private fun show(text: String) {

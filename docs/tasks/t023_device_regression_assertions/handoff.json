@@ -1,0 +1,15 @@
+{
+  "tid": "t023",
+  "attempt": 1,
+  "execution_id": "a9493f26bda04d888e8b041dfe5b0144",
+  "status": "done",
+  "branch": "t023_device_regression_assertions",
+  "base_sha": "660bb1fca37d35af0d376fc8b437ccc80ed95dfe",
+  "spec_source_sha": "660bb1fca37d35af0d376fc8b437ccc80ed95dfe",
+  "tests": "离线专项 12 项通过，单元测试 261 项通过；按合并 main 后版本模拟跑单元测试 286 项、离线专项 12 项通过。Python 语法、Android Debug 构建和 lint 通过，模板契约 389 项通过、1 项按项目验证策略跳过。",
+  "blackbox": "手机锁屏，真机黑盒未执行。按用户授权，以离线控件树测试验收网页弹窗、播放器完成与失败状态、画廊换页及滚动坐标。",
+  "review": "代码 Round 3 与测试 Round 4 均 PASS，finding 全部处置，review scope 与最终交付内容一致（`review_code.md` / `review_test.md`）。",
+  "review_scope": "693b21b10094568f",
+  "pending": [],
+  "findings": []
+}
