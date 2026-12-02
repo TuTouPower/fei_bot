@@ -58,6 +58,7 @@ Round 2 零 finding；前轮两条 minor 经独立复核确认已消除，code/t
 - 结果：全部满足
 - 测试：`tests/unit/test_e2e_agent.py` 53 项通过；全量 `test_cmd` 退出 0（Python 单测 296 通过、Gradle 构建/lint/双模块单测 BUILD SUCCESSFUL、contract 389 通过 1 跳过）；`e2e_agent.py run --max-steps 0` 实测在参数解析阶段退出 2，未触达设备。
 - 黑盒：未执行（本轮按用户安排用离线测试验收，真机黑盒另有队列在跑）；按 `testing.md` 未接真机约定以离线 CLI 替身与 `test_cmd` 验收，`tests/e2e/test_testapp.py` 与 `run_regression.py --mode all` 待真机队列补跑。
+- 黑盒补跑尝试（2026-12-02，魅族 20 / Awake / commit `008fcfd`）：`e2e_agent.py run --max-steps 0` 仍在参数解析阶段退出 2（未触达设备）；`--max-steps 1` 在启动共享阶段失败并以退出码 1 结束，`blocked_reason=无法点击「开始共享画面」`，与 t022 同一根因，按用户决定同口径记录。
 - review：full 双审阅（code/test）两轮均 PASS；Round 1 各 1 条 minor 已修，Round 2 零 finding，reviewed_scope `73ad2d11fd3a64d5`。
 - AC 判定：见 `task.md` 行内打勾
 

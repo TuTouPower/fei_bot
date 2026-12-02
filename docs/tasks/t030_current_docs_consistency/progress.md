@@ -54,6 +54,7 @@ Round 2 零 finding。代码与测试双审阅均 PASS，review scope 与最终�
 - 结果：全部满足
 - 测试：离线文档一致性 4 项通过，单元测试 292 项通过。Python 语法、Android Debug 构建和 lint 通过，模板契约 389 项通过、1 项按项目验证策略跳过。
 - 黑盒：真机黑盒另有队列在跑，本轮未执行，黑盒待补跑。按用户授权，以离线文档一致性测试验收 README 链接、handoff 固定 SHA 与状态区分。
+- 黑盒补跑（2026-12-02，魅族 20 已连接 / Awake / commit `008fcfd`）：本 task 仅涉及 README 链接、handoff 固定 SHA 与状态区分，`test_testapp.py` 无对应用例，未运行真机套件；以 `pytest tests/unit/test_docs_consistency.py -q` 复核离线文档一致性并通过。
 - review：代码 Round 2 与测试 Round 2 均 PASS，Round 1 的 4 条 minor 全部已修，review scope 与最终交付内容一致（`review_code.md` / `review_test.md`）。
 - AC 判定：见 `task.md` 行内打勾
 
