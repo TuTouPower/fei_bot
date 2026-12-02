@@ -56,6 +56,7 @@ Round 2 零 finding。前轮 2 条 minor 均复核已消除，reviewed_scope=`41
 - 结果：全部满足
 - 测试：Python 语法、55 项 Python 单测（新增 8 项动作边界用例）、Android Debug 构建与 lint 通过，模板契约 389 通过 / 1 跳过。
 - 黑盒：魅族 20 已连接但处于 Dozing 锁屏，无法执行 `tests/e2e/test_testapp.py`；按 `testing.md` 用离线的运行时策略测试与 ADB/HID 执行器替身测试替代验收，系统界面包名按真机 `pm list packages` 核对。
+- 黑盒补跑（2026-12-02，魅族 20 / Awake / commit `2dc0aa4`）：`test_testapp.py --only 表单`、`--only 输入检测`、`--only 控件` 3/3 通过，覆盖 ADB 输入写入测试 App 表单、触摸事件落盘与对话框/通知等系统动作放行；前缀相似包与系统界面 `input_text` 拒绝无真机入口，仍由离线单测覆盖。
 - review：第 2 轮代码与测试 review 均 PASS，零 finding，reviewed_scope=`419f460e9c54908f`。
 - AC 判定：见 `task.md` 行内打勾
 

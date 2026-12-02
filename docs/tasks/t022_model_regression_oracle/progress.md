@@ -53,6 +53,7 @@ Round 2 零 finding。
 - 结果：全部满足
 - 测试：Python 语法、269 项 Python 单测、Android Debug 构建与 lint 均通过。模板契约 389 项通过、1 项跳过。
 - 黑盒：手机锁屏，真机黑盒待补跑，按真机队列另行安排。本轮按用户授权以 `pytest tests/unit/test_e2e_regression.py -q` 离线验收，两条场景共 22 项测试通过。
+- 黑盒补跑尝试（2026-12-02，魅族 20 / Awake / commit `2dc0aa4`）：`run_regression.py --mode all --executor adb` 两个场景均在启动共享前失败，`blocked_reason=无法点击「开始共享画面」，请确认取屏 App 在前台、已配对并启用取屏权限`。设备无障碍服务已启用并在 `dumpsys accessibility` 中绑定，但取屏 App 界面仍显示「开启取屏权限 / 开始共享画面 disabled」；未继续重试，待设备状态恢复后重跑。
 - review：第 2 轮独立代码与测试审阅均 PASS，两条 AC 均复验有效。首轮 4 项 finding 已修复并复验。
 - AC 判定：见 `task.md` 行内打勾
 

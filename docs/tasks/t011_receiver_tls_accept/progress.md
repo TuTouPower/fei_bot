@@ -65,6 +65,7 @@ Round 3 零 finding（代码轴与测试轴均 PASS，reviewed_scope `7392c803aa
 - 结果：全部满足
 - 测试：Python 语法、106 项 Python 单测（新增 9 个 TLS 用例，含真实握手与日志接线）、Android Debug 构建与 lint 通过，模板契约 389 通过 / 1 跳过。
 - 黑盒：接收端在本机用自签证书建立真实 TLS 连接完成接入与帧契约验证；真机 `tests/e2e/test_testapp.py` 与本次改动无关，ADB 设备未连接亦未执行。
+- 黑盒补跑（2026-12-02，魅族 20 / Awake / commit `2dc0aa4`）：`test_testapp.py --only 首页` 1/1 通过，确认设备安装与启动链路正常；接收端 TLS 接入与本 task 的 AC 已由本机自签证书真实握手覆盖，测试 App 套件无对应真机用例。
 - review：第 3 轮代码轴与测试轴均 PASS（`7392c803aab994fb`），零新增 finding；前两轮 8 条 finding 全部已修并复验。
 - AC 判定：见 `task.md` 行内打勾
 

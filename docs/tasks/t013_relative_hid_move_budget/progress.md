@@ -63,6 +63,7 @@ front matter 只经 `task.py` 修改；reviewer 只写对应 `review_*.md`。
 - 结果：全部满足
 - 测试：204 项 Python 单测（新增 8 项相对构建预算/中断用例）、Python 语法、两种鼠标模式固件编译、Android Debug 构建与 lint、模板契约 389 通过 / 1 跳过、Markdown 与 diff 检查通过。
 - 黑盒：真机 `tests/e2e/test_testapp.py` 未执行（ADB 无设备）；相对移动预算与断链释放由 host 端真实 `.ino` 探针覆盖。
+- 黑盒补跑（2026-12-02，魅族 20 / Awake / commit `2dc0aa4`）：相对移动预算与断链释放属 ESP32 固件行为；本机无 HID 串口或桥接配置，`test_testapp.py` 无对应用例，未运行真机 HID 探针。设备基线见 t009 全量 11/11 通过；AC 由 host 端真实 `.ino` 探针覆盖。
 - review：共 2 轮。第 1 轮代码与测试均 PASS（各 4 条 minor），修复后第 2 轮均 PASS（`a1f4c942fdd42d47`），零新增 finding，AC 全部 TICK-VALID。
 - AC 判定：见 `task.md` 行内打勾
 

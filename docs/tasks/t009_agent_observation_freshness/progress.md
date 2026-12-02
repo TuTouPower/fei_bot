@@ -90,6 +90,7 @@ front matter 只经 `task.py` 修改；reviewer 只写对应 `review_*.md`。
 - 结果：全部满足
 - 测试：Python 语法、78 项 Python 单测（新增 23 项观察时序与帧新鲜度用例）、Android Debug 构建与 lint 通过，模板契约 389 通过 / 1 跳过。
 - 黑盒：魅族 20 已连接但处于 Dozing 锁屏，无法执行 `tests/e2e/test_testapp.py`；按 `testing.md` 用可控观察器、帧源与执行器的离线时序测试替代验收。
+- 黑盒补跑（2026-12-02，魅族 20 / Awake / commit `2dc0aa4`）：`test_testapp.py` 全量 11/11 通过（含表单、输入检测、控件与弹窗、网页弹窗），验证真机观察与回读链路可用；动作前新鲜度复核属 agent 时序，无对应真机入口，仍由离线时序测试覆盖。
 - review：第 5 轮代码与测试 review 均 PASS，`reviewed_scope=0505bb13cb13e6b3`；f005 转 p027 跟踪。
 - AC 判定：见 `task.md` 行内打勾
 

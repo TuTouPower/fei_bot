@@ -57,6 +57,7 @@ Round 2 零 finding；前轮两条 minor 经独立复核确认已消除，code/t
 - 结果：全部满足
 - 测试：按更新后的 `test_cmd` 全量执行退出码 0：`py_compile` 通过、`pytest tests/unit` 274 项通过、Gradle `assembleDebug lintDebug :app:testDebugUnitTest` BUILD SUCCESSFUL（`src/app/build/test-results/testDebugUnitTest/` 9 个 testsuite、33 项 0 失败 0 跳过，含 `FrameThrottlePolicyTest` 5、`ReconnectBackoffPolicyTest` 3、`SharingStatusFormatterTest` 2）、contract 389 通过 1 跳过；`--rerun-tasks` 强制重跑通过。
 - 黑盒：未执行（本轮按用户安排用离线测试验收，真机黑盒另有队列在跑）；按 `testing.md` 未接真机约定以 `test_cmd` 静态与构建检查验收，`tests/e2e/test_testapp.py` 与 `run_regression.py --mode all` 待真机队列补跑。
+- 黑盒补跑（2026-12-02，魅族 20 / Awake / commit `2dc0aa4`）：`test_testapp.py` 全量 11/11 通过（11 类页面能力），确认日常门禁涉及的设备回归入口可用；`run_regression.py --mode all` 因取屏 App 无法进入共享状态被阻断，未完成。
 - review：full 双审阅（code/test）两轮均 PASS；Round 1 两条 minor 已修，Round 2 零 finding，reviewed_scope `160ad0df0cb4a000`。
 - AC 判定：见 `task.md` 行内打勾
 
