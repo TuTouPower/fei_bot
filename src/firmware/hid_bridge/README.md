@@ -42,6 +42,10 @@ then numbered commands. The channel is plain TCP with a token handshake, not TLS
 
 Replies are `<id> ok` / `<id> err <reason>`. A `status {...}` JSON line is sent roughly once per second.
 
+A request line (`<id> <command>`, excluding the newline) is limited to 512 bytes, request ID included. An oversized line is discarded as a whole and answered with `<id> err line too long`; no HID action runs. If no request ID can be parsed from the oversized line, the reply is the bare `err line too long`. The Mac client enforces the same limit before sending.
+
+Numeric arguments must be complete: missing, non-numeric, extra, or out-of-range values return `err usage: ...` and produce no HID report. Ranges: absolute coordinates 0–32767; `move`/`flick` ±656 with step 1–40; `scroll` ±127; `hold` 100–5000 ms; `swipe` 100–2000 ms; `press_for` 1–60000 ms. `type` takes the rest of the line verbatim, so leading, trailing, and repeated spaces are typed as sent.
+
 Commands:
 
 |Command|Meaning|

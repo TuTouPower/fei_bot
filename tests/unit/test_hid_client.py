@@ -6,7 +6,7 @@ import threading
 import pytest
 
 import hid_client
-from hid_client import BridgeError, HidBridge, axis, bridge_config
+from hid_client import MAX_REQUEST_BYTES, BridgeError, HidBridge, axis, bridge_config
 
 
 class FakeFirmwareServer:
@@ -227,3 +227,77 @@ def test_cli_press_for_maps_to_firmware_underscore_command(monkeypatch, capsys):
         assert server.received_lines == ["hello cli-tok", "1 press_for 250"]
     finally:
         server.close()
+
+
+def _recording_handler(conn, reader, lines):
+    hello = reader.readline()
+    lines.append(hello.rstrip(b"\r\n").decode("utf-8"))
+    conn.sendall(b"ok hello\n")
+    while True:
+        raw = reader.readline()
+        if not raw:
+            break
+        line = raw.rstrip(b"\r\n").decode("utf-8")
+        lines.append(line)
+        request_id = line.split(" ", 1)[0]
+        conn.sendall(f"{request_id} ok\n".encode("utf-8"))
+
+
+def test_send_rejects_request_line_over_firmware_limit():
+    server = FakeFirmwareServer(_recording_handler)
+    try:
+        with HidBridge("127.0.0.1", server.port, "tok", timeout=2) as bridge:
+            with pytest.raises(BridgeError, match="过长"):
+                bridge.send("x" * (MAX_REQUEST_BYTES - 1))
+        assert server.received_lines == ["hello tok"]
+    finally:
+        server.close()
+
+
+def test_send_allows_request_line_at_firmware_limit():
+    server = FakeFirmwareServer(_recording_handler)
+    try:
+        with HidBridge("127.0.0.1", server.port, "tok", timeout=2) as bridge:
+            assert bridge.send("x" * (MAX_REQUEST_BYTES - 2)) == "ok"
+        assert server.received_lines == ["hello tok", "1 " + "x" * (MAX_REQUEST_BYTES - 2)]
+    finally:
+        server.close()
+
+
+def test_limit_accounts_for_growing_request_id():
+    server = FakeFirmwareServer(_recording_handler)
+    try:
+        with HidBridge("127.0.0.1", server.port, "tok", timeout=2) as bridge:
+            for _ in range(9):
+                assert bridge.send("ping") == "ok"
+            assert bridge.next_id == 10
+            with pytest.raises(BridgeError, match="过长"):
+                bridge.send("x" * (MAX_REQUEST_BYTES - 2))
+            assert bridge.send("x" * (MAX_REQUEST_BYTES - 3)) == "ok"
+        assert server.received_lines[-1] == "10 " + "x" * (MAX_REQUEST_BYTES - 3)
+    finally:
+        server.close()
+
+
+def test_type_text_preserves_trailing_spaces_on_the_wire():
+    server = FakeFirmwareServer(_recording_handler)
+    try:
+        with HidBridge("127.0.0.1", server.port, "tok", timeout=2) as bridge:
+            assert bridge.type_text("a  b   ") == "ok"
+        assert server.received_lines == ["hello tok", "1 type a  b   "]
+    finally:
+        server.close()
+
+
+def test_send_rejects_embedded_newline():
+    bridge = HidBridge("127.0.0.1", 1, "tok")
+    with pytest.raises(BridgeError, match="换行"):
+        bridge.send("ping\nreset")
+    assert bridge.socket is None
+
+
+def test_send_rejects_embedded_carriage_return():
+    bridge = HidBridge("127.0.0.1", 1, "tok")
+    with pytest.raises(BridgeError, match="换行"):
+        bridge.send("ping\rreset")
+    assert bridge.socket is None

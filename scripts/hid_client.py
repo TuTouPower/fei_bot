@@ -8,6 +8,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
+# Matches aifei::kMaxLineBytes in src/firmware/hid_bridge/protocol.h: the whole
+# "<id> <command>" request line, excluding the newline.
+MAX_REQUEST_BYTES = 512
+
 
 class BridgeError(Exception):
     pass
@@ -81,11 +85,18 @@ class HidBridge:
         return raw.decode("utf-8", "replace").strip()
 
     def send(self, command):
+        if "\n" in command or "\r" in command:
+            raise BridgeError("命令不支持换行")
+        request_id = self.next_id
+        payload = f"{request_id} {command}".encode("utf-8")
+        if len(payload) > MAX_REQUEST_BYTES:
+            raise BridgeError(
+                f"请求行过长: {len(payload)} > {MAX_REQUEST_BYTES} 字节，固件会拒绝"
+            )
         if self.socket is None:
             self.connect()
-        request_id = self.next_id
         self.next_id += 1
-        self.socket.sendall(f"{request_id} {command}\n".encode("utf-8"))
+        self.socket.sendall(payload + b"\n")
         while True:
             line = self._readline()
             if line.startswith("status "):
