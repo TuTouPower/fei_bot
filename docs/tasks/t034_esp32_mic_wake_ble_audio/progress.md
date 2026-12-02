@@ -10,9 +10,9 @@ review_limit: "5"
 verify_limit: "5"
 diff_anchor: ""
 spec_source_sha: ""
-depends_on: "t033"
+depends_on: ""
 conflicts_with: ""
-note: "路线3脱离Mac改造：INMP441离线唤醒与BLE音频流"
+note: "路线3脱离Mac改造：INMP441离线唤醒与BLE音频流; 用户授权移除 t033 硬依赖：t033 仍在另一会话 active 且占用 ESP32 板，t034 先做离线部分，从 main 起步；BLE GATT 接口对齐在 t033 合入后由集成阶段核对"
 ---
 
 # Task 进展
