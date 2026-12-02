@@ -61,11 +61,18 @@ class HidBridge:
         self.close()
 
     def connect(self):
-        self.socket = socket.create_connection((self.host, self.port), timeout=self.timeout)
-        self.socket.settimeout(self.timeout)
-        self.reader = self.socket.makefile("rb")
-        self.socket.sendall(f"hello {self.token}\n".encode("utf-8"))
-        reply = self._readline()
+        try:
+            self.socket = socket.create_connection((self.host, self.port), timeout=self.timeout)
+            self.socket.settimeout(self.timeout)
+            self.reader = self.socket.makefile("rb")
+            self.socket.sendall(f"hello {self.token}\n".encode("utf-8"))
+            reply = self._readline()
+        except OSError as error:
+            self.close()
+            raise BridgeError(f"HID 连接失败: {error}") from error
+        except BridgeError:
+            self.close()
+            raise
         if reply != "ok hello":
             self.close()
             raise BridgeError(f"鉴权失败: {reply}")
@@ -79,7 +86,10 @@ class HidBridge:
             self.socket = None
 
     def _readline(self):
-        raw = self.reader.readline()
+        try:
+            raw = self.reader.readline()
+        except OSError as error:
+            raise BridgeError(f"HID 读取失败: {error}") from error
         if not raw:
             raise BridgeError("连接已断开")
         return raw.decode("utf-8", "replace").strip()
@@ -96,7 +106,10 @@ class HidBridge:
         if self.socket is None:
             self.connect()
         self.next_id += 1
-        self.socket.sendall(payload + b"\n")
+        try:
+            self.socket.sendall(payload + b"\n")
+        except OSError as error:
+            raise BridgeError(f"HID 通信失败: {error}") from error
         while True:
             line = self._readline()
             if line.startswith("status "):

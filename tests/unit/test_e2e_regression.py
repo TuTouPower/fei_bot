@@ -1,13 +1,28 @@
 import json
+import subprocess
 import xml.etree.ElementTree as ET
 from types import SimpleNamespace
 
 import pytest
 
 import e2e_agent
-from agent_runtime import AgentRuntimeError, RuntimeConfig, TEST_APP, UiObservation, WorkBuddyClient
+from agent_runtime import (
+    AgentRuntimeError,
+    RunResult,
+    RuntimeConfig,
+    TEST_APP,
+    UiObservation,
+    WorkBuddyClient,
+)
+from e2e_agent import E2EAbort
+from hid_client import BridgeError
 from run_regression import (
     DEFAULT_SCENARIOS,
+    FILLED_FORM,
+    HOME,
+    LIST,
+    MULTI_PAGE,
+    RegressionScenario,
     _device_runner_factory,
     build_parser,
     run_scenarios,
@@ -258,6 +273,124 @@ def test_run_scenarios_preserves_structured_runtime_error(run_offline):
     assert summary["failed"] == 1
     assert summary["results"][0]["status"] == "error"
     assert summary["results"][0]["blocked_reason"] == "模拟连接失败"
+
+
+@pytest.mark.parametrize(
+    "error,expected_reason_prefix",
+    [
+        pytest.param(BridgeError("连接已断开"), "HID 连接失败", id="hid-bridge"),
+        pytest.param(OSError("socket 连接被拒绝"), "I/O 错误", id="io-oserror"),
+        pytest.param(
+            subprocess.TimeoutExpired(cmd="adb", timeout=30), "命令超时", id="adb-timeout"
+        ),
+    ],
+)
+def test_run_scenarios_records_common_faults_and_keeps_other_scenarios(
+    error, expected_reason_prefix
+):
+    scenarios = [
+        RegressionScenario(name=MULTI_PAGE, goal="first"),
+        RegressionScenario(name="faulty", goal="faulty"),
+        RegressionScenario(name=MULTI_PAGE, goal="last"),
+    ]
+
+    def runner(scenario, observe):
+        if scenario.name == "faulty":
+            raise error
+        state = UiObservation(TEST_APP, True, 1000, 1000)
+        for evidence in (HOME, LIST, HOME, FILLED_FORM[0], HOME):
+            observe(state, [
+                {"package": TEST_APP, "resource_id": resource, "text": text}
+                for resource, text in evidence
+            ])
+        return RunResult(
+            status="finished",
+            goal=scenario.goal,
+            vision_only=False,
+            steps_executed=2,
+            max_steps=12,
+            reply="完成",
+        )
+
+    summary = run_scenarios(scenarios, runner)
+
+    assert [item.name for item in summary.results] == [MULTI_PAGE, "faulty", MULTI_PAGE]
+    assert [item.status for item in summary.results] == ["finished", "error", "finished"]
+    assert [item.passed for item in summary.results] == [True, False, True]
+    assert summary.results[1].blocked_reason.startswith(expected_reason_prefix)
+    assert summary.total == 3 and summary.failed == 1
+
+
+@pytest.mark.parametrize(
+    "run_result",
+    [
+        pytest.param(
+            RunResult(
+                status="blocked_package",
+                goal="g",
+                vision_only=False,
+                steps_executed=3,
+                max_steps=12,
+                blocked_reason="拒绝打开未授权应用: com.tencent.mm",
+            ),
+            id="blocked",
+        ),
+        pytest.param(
+            RunResult(
+                status="stopped_stuck",
+                goal="g",
+                vision_only=False,
+                steps_executed=5,
+                max_steps=12,
+                stuck_recoveries=2,
+                blocked_reason="连续 3 步画面无变化，已触发 2 次恢复仍未改善，安全终止",
+            ),
+            id="stopped",
+        ),
+    ],
+)
+def test_run_scenarios_preserves_blocked_and_stopped_structured_fields(run_result):
+    scenario = RegressionScenario(name="s", goal="g")
+
+    def runner(scenario, observe):
+        raise E2EAbort(run_result)
+
+    summary = run_scenarios([scenario], runner)
+    item = summary.results[0]
+
+    assert item.passed is False
+    assert item.status == run_result.status
+    assert item.steps_executed == run_result.steps_executed
+    assert item.stuck_recoveries == run_result.stuck_recoveries
+    assert item.blocked_reason == run_result.blocked_reason
+
+
+def test_offline_blocked_scenario_keeps_runtime_status_and_steps(run_offline):
+    summary, _, _ = run_offline("multi_step", [{"action": "open_app", "app": "com.tencent.mm"}])
+
+    item = summary["results"][0]
+    assert item["status"] == "blocked_package"
+    assert item["steps_executed"] == 1
+    assert "拒绝打开未授权应用" in item["blocked_reason"]
+
+
+def test_cleanup_fault_does_not_hide_blocked_runtime_result(run_offline):
+    def fail_cleanup(app):
+        def stop_sharing():
+            raise OSError("接收端关闭失败")
+
+        app.stop_sharing = stop_sharing
+
+    summary, _, _ = run_offline(
+        "multi_step",
+        [{"action": "open_app", "app": "com.tencent.mm"}],
+        configure=fail_cleanup,
+    )
+
+    item = summary["results"][0]
+    assert item["status"] == "blocked_package"
+    assert item["steps_executed"] == 1
+    assert "拒绝打开未授权应用" in item["blocked_reason"]
 
 
 def test_all_modes_aggregate_pass_and_failure_independently(run_offline):

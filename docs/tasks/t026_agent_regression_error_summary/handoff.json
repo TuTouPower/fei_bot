@@ -1,0 +1,15 @@
+{
+  "tid": "t026",
+  "attempt": 1,
+  "execution_id": "2fa08fe36e594b16b5d08e7b6d389632",
+  "status": "done",
+  "branch": "t026_agent_regression_error_summary",
+  "base_sha": "663d76f581eb7bff805dd2b6f1aacc07c4fe1f35",
+  "spec_source_sha": "663d76f581eb7bff805dd2b6f1aacc07c4fe1f35",
+  "tests": "`pytest tests/unit -q` 287 passed；`py_compile`、Gradle `assembleDebug lintDebug`、模板 contract 389 passed / 1 skipped",
+  "blackbox": "本轮按用户要求以离线测试验收；真机黑盒由另一队列并行执行，待补跑",
+  "review": "Round 3 PASS，reviewed_scope `dcead2822b18db99`，0 条未解决 finding",
+  "review_scope": "dcead2822b18db99",
+  "pending": [],
+  "findings": []
+}
