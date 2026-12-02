@@ -71,12 +71,18 @@ class HidBridge:
             reply = self._readline()
             if reply != "ok hello":
                 raise BridgeError(f"鉴权失败: {reply}")
+        except OSError as error:
+            self._close_quietly()
+            raise BridgeError(f"HID 连接失败: {error}") from error
         except Exception:
-            try:
-                self.close()
-            except Exception as cleanup_error:
-                logger.warning("清理 HID 连接失败: %s", cleanup_error)
+            self._close_quietly()
             raise
+
+    def _close_quietly(self):
+        try:
+            self.close()
+        except Exception as cleanup_error:
+            logger.warning("清理 HID 连接失败: %s", cleanup_error)
 
     def close(self):
         reader, self.reader = self.reader, None
@@ -97,7 +103,10 @@ class HidBridge:
             raise error
 
     def _readline(self):
-        raw = self.reader.readline()
+        try:
+            raw = self.reader.readline()
+        except OSError as error:
+            raise BridgeError(f"HID 读取失败: {error}") from error
         if not raw:
             raise BridgeError("连接已断开")
         return raw.decode("utf-8", "replace").strip()
@@ -114,7 +123,10 @@ class HidBridge:
         if self.socket is None:
             self.connect()
         self.next_id += 1
-        self.socket.sendall(payload + b"\n")
+        try:
+            self.socket.sendall(payload + b"\n")
+        except OSError as error:
+            raise BridgeError(f"HID 通信失败: {error}") from error
         while True:
             line = self._readline()
             if line.startswith("status "):

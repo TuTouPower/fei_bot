@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import json
+import subprocess
 import sys
 import time
 from dataclasses import asdict, dataclass, field
@@ -15,7 +16,8 @@ for path in (SCRIPTS_DIR, SCRIPT_DIR):
         sys.path.insert(0, str(path))
 
 from agent_runtime import AgentRuntimeError, ObservationHook, RunResult, TEST_APP, UiObservation
-from e2e_agent import STATE_DIR, execute_goal
+from e2e_agent import STATE_DIR, E2EAbort, common_fault_message, execute_goal
+from hid_client import BridgeError
 
 
 @dataclass(frozen=True)
@@ -177,7 +179,24 @@ def run_scenarios(
                     blocked_reason=reason,
                 )
             )
-        except AgentRuntimeError as error:
+        except E2EAbort as aborted:
+            run_result = aborted.result
+            duration_ms = round((time.monotonic() - started) * 1000)
+            results.append(
+                ScenarioResult(
+                    name=scenario.name,
+                    mode=scenario.mode,
+                    vision_only=scenario.vision_only,
+                    passed=False,
+                    status=run_result.status,
+                    steps_executed=run_result.steps_executed,
+                    stuck_recoveries=run_result.stuck_recoveries,
+                    duration_ms=duration_ms,
+                    reply=run_result.reply,
+                    blocked_reason=run_result.blocked_reason,
+                )
+            )
+        except (AgentRuntimeError, BridgeError, OSError, subprocess.TimeoutExpired) as error:
             duration_ms = round((time.monotonic() - started) * 1000)
             results.append(
                 ScenarioResult(
@@ -189,7 +208,7 @@ def run_scenarios(
                     steps_executed=0,
                     stuck_recoveries=0,
                     duration_ms=duration_ms,
-                    blocked_reason=str(error),
+                    blocked_reason=common_fault_message(error),
                 )
             )
 

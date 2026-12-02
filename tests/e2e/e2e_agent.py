@@ -58,6 +58,28 @@ E2EError = AgentRuntimeError
 WorkBuddy = WorkBuddyClient
 
 
+class E2EAbort(E2EError):
+    """携带结构化运行结果的编排中止，供回归汇总保留状态与步数。"""
+
+    def __init__(self, result):
+        self.result = result
+        super().__init__(result.blocked_reason or result.status)
+
+
+def common_fault_message(error):
+    """把 HID、I/O 与子进程超时转成可诊断的中文原因。"""
+    if isinstance(error, subprocess.TimeoutExpired):
+        return f"命令超时: {error.cmd}（{error.timeout} 秒）"
+    if isinstance(error, BridgeError):
+        detail = str(error)
+        if detail.startswith("HID "):
+            return detail
+        return f"HID 连接失败: {detail}"
+    if isinstance(error, OSError):
+        return f"I/O 错误: {error}"
+    return str(error)
+
+
 def parse_ui_elements(xml, width, height):
     """解析当前活动窗口的 uiautomator 控件树。"""
     if not xml or not xml.strip():
@@ -639,7 +661,7 @@ def execute_goal(args, *, on_observation: ObservationHook | None = None, finish_
                 encoding="utf-8",
             )
         if result.status in ("blocked_risk", "blocked_package", "blocked_stale", "stopped_stuck"):
-            raise E2EError(result.blocked_reason)
+            raise E2EAbort(result)
         if result.status in ("finished", "ask_user"):
             print(f"结果: {result.reply or '完成'}")
         elif result.status == "max_steps":
@@ -689,8 +711,8 @@ def main():
     args = parser.parse_args()
     try:
         args.func(args)
-    except E2EError as error:
-        parser.exit(1, f"{error}\n")
+    except (E2EError, BridgeError, OSError, subprocess.TimeoutExpired) as error:
+        parser.exit(1, f"{common_fault_message(error)}\n")
     except KeyboardInterrupt:
         parser.exit(130, "已中断\n")
 

@@ -1,5 +1,6 @@
 import json
 import subprocess
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -454,6 +455,38 @@ def test_hid_gestures_reports_status_query_failure(error):
 
     with pytest.raises(E2EError, match="无法读取 HID 固件模式"):
         HidGestures(adb, bridge)
+
+
+@pytest.mark.parametrize(
+    "error,expected",
+    [
+        pytest.param(BridgeError("连接已断开"), "HID 连接失败: 连接已断开", id="hid-bridge"),
+        pytest.param(
+            BridgeError("HID 读取失败: timed out"), "HID 读取失败: timed out", id="hid-prefixed"
+        ),
+        pytest.param(OSError("socket 连接被拒绝"), "I/O 错误", id="io-oserror"),
+        pytest.param(subprocess.TimeoutExpired(cmd="adb", timeout=30), "命令超时", id="adb-timeout"),
+    ],
+)
+def test_main_reports_common_faults_as_diagnostic_errors_without_traceback(
+    monkeypatch, capsys, error, expected
+):
+    import e2e_agent
+
+    def fail(args):
+        raise error
+
+    monkeypatch.setattr(e2e_agent, "command_run", fail)
+    monkeypatch.setattr(sys, "argv", ["e2e_agent.py", "run", "--goal", "x"])
+
+    with pytest.raises(SystemExit) as excinfo:
+        e2e_agent.main()
+
+    assert excinfo.value.code == 1
+    stderr = capsys.readouterr().err
+    assert expected in stderr
+    assert "HID 连接失败: HID " not in stderr
+    assert "Traceback" not in stderr
 
 
 def test_mode_compatibility_is_documented_in_readmes_and_architecture():

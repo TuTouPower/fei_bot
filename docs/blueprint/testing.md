@@ -51,6 +51,14 @@ python3 tests/e2e/test_testapp.py
 
 手机锁屏时，`pytest tests/unit/test_e2e_regression.py -q` 可离线验收模型回归判据。测试模拟设备、截图与模型响应，执行真实编排与汇总流程。
 
+## 场景失败与退出语义
+
+多场景回归以单个场景为失败边界：HID `BridgeError`、系统 I/O `OSError`、ADB `subprocess.TimeoutExpired` 与运行时错误都记入该场景的结构化结果，`status=error` 并写可诊断原因；先前场景结果保留，后续独立场景继续执行。
+
+运行被安全门禁或卡死检测终止时，`status` 保留 `blocked_risk` / `blocked_package` / `blocked_stale` / `stopped_stuck`，并保留 `steps_executed`、`stuck_recoveries` 与 `blocked_reason`。
+
+直接运行 `tests/e2e/e2e_agent.py` 遇到同类故障时输出中文原因并以非零码退出，不打印 traceback。多场景汇总中任一场景失败时 `run_regression.py` 退出码为 1。
+
 ## Schema / codegen 验证
 
 无 schema、migration 或 codegen。

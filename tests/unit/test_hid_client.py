@@ -3,6 +3,7 @@ import re
 import socket
 import sys
 import threading
+import time
 from unittest.mock import Mock
 
 import pytest
@@ -194,6 +195,32 @@ def test_disconnected_stream_raises():
     try:
         with HidBridge("127.0.0.1", server.port, "tok", timeout=2) as bridge:
             with pytest.raises(BridgeError, match="连接已断开"):
+                bridge.send("ping")
+    finally:
+        server.close()
+
+
+def test_connect_socket_timeout_is_reported_as_hid_error(monkeypatch):
+    def timeout(*args, **kwargs):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(hid_client.socket, "create_connection", timeout)
+
+    with pytest.raises(BridgeError, match="HID 连接失败"):
+        HidBridge("127.0.0.1", 7203, "tok", timeout=0.1).connect()
+
+
+def test_read_timeout_is_reported_as_hid_error():
+    def handler(conn, reader, lines):
+        lines.append(reader.readline().decode("utf-8").strip())
+        conn.sendall(b"ok hello\n")
+        reader.readline()
+        time.sleep(0.5)  # 不回包也不断开，让客户端等到 socket 读超时
+
+    server = FakeFirmwareServer(handler)
+    try:
+        with HidBridge("127.0.0.1", server.port, "tok", timeout=0.1) as bridge:
+            with pytest.raises(BridgeError, match="HID 读取失败"):
                 bridge.send("ping")
     finally:
         server.close()
