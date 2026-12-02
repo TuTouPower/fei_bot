@@ -205,7 +205,7 @@ class ChineseInputRouter:
 
     def __init__(
         self,
-        ascii_sender: Callable[[str], None],
+        ascii_sender: Optional[Callable[[str], None]] = None,
         key_sender: Optional[Callable[[str], None]] = None,
         ime_sender: Optional[Callable[[str], None]] = None,
         testapp_sender: Optional[Callable[[str], None]] = None,
@@ -230,33 +230,59 @@ class ChineseInputRouter:
         if "\n" in text or "\r" in text:
             raise ChineseInputError("输入文本不支持换行符")
 
+        if self._should_use_testapp_broadcast(package):
+            return self._dispatch_testapp(text)
+
         if is_ascii_text(text):
-            self.ascii_sender(text)
-            return "ascii_fast"
+            return self._dispatch_ascii_fast(text)
 
         if self.strategy == "ascii_only":
             raise ChineseInputError("当前策略 ascii_only 不支持非 ASCII 文本")
 
-        if self.strategy == "testapp_broadcast" or (
-            self.strategy == "auto"
-            and package == TEST_APP_PACKAGE
-            and self.testapp_sender is not None
-        ):
-            if self.testapp_sender is None:
-                raise ChineseInputError("缺少 testapp_sender，无法使用 testapp_broadcast")
-            self.testapp_sender(text)
-            return "testapp_broadcast"
+        if self.strategy == "auto" and package == TEST_APP_PACKAGE and self.testapp_sender is not None:
+            return self._dispatch_testapp(text)
 
         segments = split_text_segments(text)
         if self.strategy == "auto" and self.ime_sender is not None:
-            for seg in segments:
-                if seg.kind == "ascii":
-                    self.ascii_sender(seg.text)
-                else:
-                    self.ime_sender(seg.text)
-            return "segmented_ime"
+            return self._dispatch_segmented_ime(segments)
 
+        if self.ascii_sender is None:
+            raise ChineseInputError("纯鼠标模式下无外设键盘，且缺少免键盘文本输入通道")
         return self._dispatch_ime_pinyin(segments)
+
+    def _should_use_testapp_broadcast(self, package: Optional[str]) -> bool:
+        if self.strategy == "testapp_broadcast":
+            return True
+        return (
+            self.strategy == "auto"
+            and self.ascii_sender is None
+            and package == TEST_APP_PACKAGE
+            and self.testapp_sender is not None
+        )
+
+    def _dispatch_testapp(self, text: str) -> str:
+        if self.testapp_sender is None:
+            raise ChineseInputError("缺少 testapp_sender，无法使用 testapp_broadcast")
+        self.testapp_sender(text)
+        return "testapp_broadcast"
+
+    def _dispatch_ascii_fast(self, text: str) -> str:
+        if self.ascii_sender is None:
+            raise ChineseInputError("纯鼠标模式下无外设键盘，无法发送 ASCII 键入指令")
+        self.ascii_sender(text)
+        return "ascii_fast"
+
+    def _dispatch_segmented_ime(self, segments: list[TextSegment]) -> str:
+        if self.ascii_sender is None and any(seg.kind == "ascii" for seg in segments):
+            raise ChineseInputError("纯鼠标模式下无外设键盘，无法发送分段 ASCII 指令")
+        for seg in segments:
+            if seg.kind == "ascii":
+                assert self.ascii_sender is not None
+                self.ascii_sender(seg.text)
+            else:
+                assert self.ime_sender is not None
+                self.ime_sender(seg.text)
+        return "segmented_ime"
 
     def _dispatch_ime_pinyin(self, segments: list[TextSegment]) -> str:
         for seg in segments:

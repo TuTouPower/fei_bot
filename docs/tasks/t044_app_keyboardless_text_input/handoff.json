@@ -1,0 +1,17 @@
+{
+  "tid": "t044",
+  "attempt": 1,
+  "execution_id": "4b4afc7a5b8e41429accaf49608ae891",
+  "status": "done",
+  "branch": "t044_app_keyboardless_text_input",
+  "base_sha": "9a4a63505bf4c3b2e500ed1c7fce5b6d572ead79",
+  "spec_source_sha": "9a4a63505bf4c3b2e500ed1c7fce5b6d572ead79",
+  "tests": "`py_compile` 通过；`pytest tests/unit -q` 455/455 通过；Gradle `:app:testDebugUnitTest :testapp:testDebugUnitTest :testapp:processReleaseMainManifest assembleDebug lintDebug` 通过；模板契约 393 passed / 1 skipped",
+  "blackbox": "魅族 20 真机 `tests/e2e/test_testapp.py` 11/11 通过；`AC-004` 纯鼠标 BLE HID + 搜狗软键盘常开（`-keyb/v/h`）三场景实测通过（原生表单直填 + 鼠标粘贴 + 页面提交、WebView 直填/鼠标粘贴 + 搜狗共存 + 页面提交、Flyme 设置搜索框鼠标粘贴 + 软键盘右下角动作键提交）",
+  "review": "full 双轴 Round 3 PASS（code PASS 零 finding，test PASS 零 finding，`reviewed_scope=e0dc742551db4000`，4/4 AC `TICK-VALID`；Round 1–2 全部 11 项 finding 均已修复并复核消除）",
+  "review_scope": "e0dc742551db4000",
+  "pending": [],
+  "findings": [
+    "d004"
+  ]
+}

@@ -4,7 +4,7 @@ import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -1022,3 +1022,40 @@ def test_hid_gestures_relative_mode_executes_execute_action_input_text(monkeypat
         "click",
     ]
     bridge.type_text.assert_called_once_with("Fei 42!")
+
+
+@pytest.mark.parametrize("mode", ["abs", "rel", "usb_abs", "ble_abs", "ble_rel"])
+def test_hid_gestures_mouse_only_mode_never_sends_keyboard_commands(mode):
+    adb = Adb()
+    adb.current_package = Mock(return_value="com.aifei.testapp")
+    adb._send_testapp_text = Mock()
+    bridge = Mock()
+    bridge.status.return_value = {"mode": mode, "keyboard": False}
+
+    gestures = HidGestures(adb, bridge)
+    gestures.input_text("Hello 123")
+    gestures.input_text("你好，测试")
+
+    assert adb._send_testapp_text.call_args_list == [
+        call("Hello 123"),
+        call("你好，测试"),
+    ]
+    bridge.type_text.assert_not_called()
+    bridge.send.assert_not_called()
+
+
+def test_mock_bridge_defaults_to_mouse_only_and_rejects_keyboard_commands():
+    import json
+
+    from mock_hid_bridge import MockBridge
+
+    adb = Mock()
+    adb.screen_size.return_value = (1080, 2400)
+    bridge = MockBridge(adb)
+    status = json.loads(bridge.run("status")[3:])
+    assert status["mode"] == "abs"
+    assert status["keyboard"] is False
+    assert bridge.run("type hello") == "err keyboard disabled"
+    assert bridge.run("key ctrl+v") == "err keyboard disabled"
+    adb.type_text.assert_not_called()
+    adb.key.assert_not_called()

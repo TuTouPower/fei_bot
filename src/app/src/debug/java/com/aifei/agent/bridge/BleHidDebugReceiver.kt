@@ -7,6 +7,17 @@ import android.util.Log
 import com.aifei.agent.executor.AndroidBleAbsProbe
 import com.aifei.agent.executor.PointerExecutor
 import com.aifei.agent.executor.SharedPrefsBlePointerPreferenceStore
+import com.aifei.agent.input.AccessibilityKeypadLocator
+import com.aifei.agent.input.AccessibilityNodeTextWriter
+import com.aifei.agent.input.AccessibilityPasteMenuLocator
+import com.aifei.agent.input.AccessibilitySubmitActionLocator
+import com.aifei.agent.input.AndroidClipboardWriter
+import com.aifei.agent.input.MouseMenuClipboardPaster
+import com.aifei.agent.input.NormalizedPoint
+import com.aifei.agent.input.PointerExecutorTapper
+import com.aifei.agent.input.TextInputRouter
+import com.aifei.agent.input.TextInputTarget
+import com.aifei.agent.service.AiFeiAccessibilityService
 import java.io.File
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
@@ -73,6 +84,31 @@ class BleHidDebugReceiver : BroadcastReceiver() {
                     deviceKey = deviceKey,
                     bleAbsProbe = probe,
                 )
+                val pointerTapper = PointerExecutorTapper(executor)
+                val nodeWriter = AccessibilityNodeTextWriter(serviceProvider = { AiFeiAccessibilityService.instance })
+                val pasteLocator = AccessibilityPasteMenuLocator(serviceProvider = { AiFeiAccessibilityService.instance })
+                val keypadLocator = AccessibilityKeypadLocator(serviceProvider = { AiFeiAccessibilityService.instance })
+                val submitLocator = AccessibilitySubmitActionLocator(serviceProvider = { AiFeiAccessibilityService.instance })
+                val clipboardPaster = MouseMenuClipboardPaster(
+                    clipboardWriter = AndroidClipboardWriter(context.applicationContext),
+                    pointer = pointerTapper,
+                    pasteMenuLocator = pasteLocator,
+                    inputAnchorProvider = { nodeWriter.focusedInputCenter() },
+                )
+                val textRouter = TextInputRouter(
+                    pointer = pointerTapper,
+                    nodeWriter = nodeWriter,
+                    clipboardPaster = clipboardPaster,
+                    keypadLocator = keypadLocator,
+                    submitLocator = submitLocator,
+                )
+                val pasteOnlyRouter = TextInputRouter(
+                    pointer = pointerTapper,
+                    nodeWriter = null,
+                    clipboardPaster = clipboardPaster,
+                    keypadLocator = keypadLocator,
+                    submitLocator = submitLocator,
+                )
                 commands.forEach { command ->
                     runCatching {
                         when {
@@ -116,6 +152,20 @@ class BleHidDebugReceiver : BroadcastReceiver() {
                                 )
                                 "ok"
                             }
+                            command.startsWith("exec:text ") -> {
+                                val (target, text) = parseDebugTextCommand(command.removePrefix("exec:text "))
+                                val route = textRouter.dispatch(text, target)
+                                "route=${route.name}"
+                            }
+                            command.startsWith("exec:paste ") -> {
+                                val (target, text) = parseDebugTextCommand(command.removePrefix("exec:paste "))
+                                val route = pasteOnlyRouter.dispatch(text, target)
+                                "route=${route.name}"
+                            }
+                            command == "exec:submit" -> {
+                                val route = textRouter.submit()
+                                "submit=${route.name}"
+                            }
                             else -> session.client.send(command)
                         }
                     }
@@ -125,6 +175,17 @@ class BleHidDebugReceiver : BroadcastReceiver() {
             }.onFailure { Log.w(TAG, "failed: ${it.message}") }
             transport.close()
         }.apply { isDaemon = true }.start()
+    }
+
+    private fun parseDebugTextCommand(payload: String): Pair<TextInputTarget, String> {
+        val parts = payload.split(" ", limit = 3)
+        val nx = parts.getOrNull(0)?.toIntOrNull()
+        val ny = parts.getOrNull(1)?.toIntOrNull()
+        return if (parts.size == 3 && nx != null && ny != null && nx in 0..1000 && ny in 0..1000) {
+            TextInputTarget(NormalizedPoint(nx, ny)) to parts[2]
+        } else {
+            TextInputTarget() to payload
+        }
     }
 
     private companion object {

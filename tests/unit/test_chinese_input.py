@@ -88,3 +88,40 @@ def test_router_rejects_newline():
     router = ChineseInputRouter(ascii_sender=lambda _: None)
     with pytest.raises(ChineseInputError):
         router.dispatch("line1\nline2")
+
+
+def test_router_keyboardless_testapp_broadcast_routes_ascii_without_hid_keyboard():
+    sent_testapp = []
+    router = ChineseInputRouter(
+        ascii_sender=None,
+        key_sender=None,
+        testapp_sender=sent_testapp.append,
+        strategy="testapp_broadcast",
+    )
+
+    assert router.dispatch("Hello 42!", package="com.aifei.testapp") == "testapp_broadcast"
+    assert router.dispatch("你好，纯鼠标", package="com.aifei.testapp") == "testapp_broadcast"
+    assert sent_testapp == ["Hello 42!", "你好，纯鼠标"]
+
+
+def test_router_keyboardless_auto_rejects_when_no_non_keyboard_sink_available():
+    router = ChineseInputRouter(
+        ascii_sender=None,
+        key_sender=None,
+        testapp_sender=None,
+        strategy="auto",
+    )
+    with pytest.raises(ChineseInputError, match="键盘"):
+        router.dispatch("hello", package="com.aifei.testapp")
+
+
+def test_router_segmented_ime_aborts_atomically_when_ascii_sender_missing():
+    sent_ime = []
+    router = ChineseInputRouter(
+        ascii_sender=None,
+        ime_sender=sent_ime.append,
+        strategy="auto",
+    )
+    with pytest.raises(ChineseInputError, match="键盘"):
+        router.dispatch("中文abc")
+    assert sent_ime == []

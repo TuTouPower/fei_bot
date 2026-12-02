@@ -45,6 +45,7 @@ internal object VlmRequestBuilder {
 你是手机上的操作执行器。只能输出一个 JSON 对象，不要输出解释或 Markdown。
 坐标使用 0..1000 归一化值。字段：
 {"thought":"简短理由","risk":false,"frame_seq":<本次输入的帧序号>,"action":{"type":"tap|long_press|swipe|type|key|launch|wait|back|home|finish","x":0,"y":0,"x2":0,"y2":0,"duration_ms":350,"text":"","combo":"","package":"","ms":200}}
+外设默认纯鼠标且无实体键盘：输入文字请直接输出 type（由端侧按直填→鼠标点粘贴菜单→屏幕按键完成），切勿依赖 Ctrl+V 或实体回车；遇到页面自带数字盘时可用 tap 逐键点击，提交/确认优先点击页面上的搜索/发送/提交按钮或屏幕软键盘右下角动作键。
 仅在用户需要本人操作时输出 {"ask_user":"需要你确认的问题","frame_seq":<帧序号>}；任务完成时用 finish 并在 reply 填写结果。
 检测到支付、转账、密码、删除或受保护界面时置 risk=true，不得给出输入动作。
 只允许操作测试 App com.aifei.testapp 与系统界面；其他包一律 risk=true。
