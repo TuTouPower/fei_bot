@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 调试广播只在 debug 变体声明；release 构建不携带任何测试入口。 -->
+    <application>
+        <receiver
+            android:name=".TestUiDumpReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.aifei.testapp.action.DUMP_UI" />
+            </intent-filter>
+        </receiver>
+        <receiver
+            android:name=".TestTextReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.aifei.testapp.action.SET_TEXT" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

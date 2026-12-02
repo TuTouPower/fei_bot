@@ -14,6 +14,7 @@ import java.io.File
 
 class TestUiDumpReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (!BroadcastAuthorization.isAuthorized(context, intent, ACTION_DUMP_UI)) return
         val file = File(context.filesDir, "ui.json")
         val activity = TestActivityTracker.current?.get()
         if (activity == null) {
@@ -57,5 +58,9 @@ class TestUiDumpReceiver : BroadcastReceiver() {
                 dump(view.getChildAt(index), nodes)
             }
         }
+    }
+
+    companion object {
+        const val ACTION_DUMP_UI = "com.aifei.testapp.action.DUMP_UI"
     }
 }
