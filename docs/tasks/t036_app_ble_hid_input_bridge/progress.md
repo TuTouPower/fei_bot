@@ -10,7 +10,7 @@ review_limit: "5"
 verify_limit: "5"
 diff_anchor: ""
 spec_source_sha: ""
-depends_on: "t033"
+depends_on: ""
 conflicts_with: ""
 note: "路线3脱离Mac改造：App直连ESP32执行与全App中文输入"
 ---
