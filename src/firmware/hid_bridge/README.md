@@ -64,7 +64,9 @@ Commands:
 |`key COMBO`|e.g. `enter`, `esc`, `ctrl+a`|
 |`homescreen` / `back`|Android Home / Back via Consumer Control|
 
-Safety behavior: `reset` releases everything; a lost TCP client releases everything; `press_for` cannot leave the button held; `type` keeps feeding the 8-second watchdog; only idempotent commands should be retried after a lost reply.
+The bridge keeps the active controller while a separate connection authenticates. A candidate has up to 3 seconds to authenticate. A successful handover releases all inputs before acknowledging the new controller. Losing the active TCP connection or Wi-Fi also releases all inputs. If USB is temporarily unavailable, the bridge defers release until USB is ready and rejects handover with `err usb release pending` until then.
+
+`reset` releases all inputs, and `press_for` schedules release. `type` feeds the 8-second watchdog. Retry only idempotent commands after a lost reply.
 
 ## Mac client
 

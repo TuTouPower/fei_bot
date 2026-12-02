@@ -12,7 +12,7 @@ project_configured
 
 ## doctor_cmd
 
-环境前置检查：JDK 17、Android SDK、Python 3.14.7 与 pytest 可用。
+环境前置检查：JDK 17、Android SDK、Python 3.14.7、pytest 与 C++20 编译器可用。
 
 ```bash
 test -n "$JAVA_HOME" && test -x "$JAVA_HOME/bin/javac"
@@ -20,6 +20,7 @@ test -n "$ANDROID_HOME" && test -d "$ANDROID_HOME/platforms"
 python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 14, 7) else "需要 Python 3.14.7+")'
 pytest .repo_template/tests --collect-only -q -m contract
 command -v md_kx
+command -v c++
 ```
 
 ## test_cmd

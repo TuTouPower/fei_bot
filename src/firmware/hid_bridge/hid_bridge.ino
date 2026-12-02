@@ -38,16 +38,22 @@ static const int STEP_MS = 8;
 static const int HOME_REPORTS = 25;
 static const uint32_t WATCHDOG_MS = 8000;
 static const uint32_t TYPE_BUDGET_MS = 4000;
+static const uint32_t AUTH_TIMEOUT_MS = 3000;
+static const size_t MAX_LINE_BYTES = 512;
 static const uint16_t AC_HOME = 0x0223;
 static const uint16_t AC_BACK = 0x0224;
 
 WiFiServer server(HID_PORT);
 WiFiClient client;
+WiFiClient candidate;
 String inputLine;
+String helloLine;
+uint32_t candidateStarted = 0;
 uint32_t holdUntil = 0;
 uint32_t lastStatus = 0;
 uint32_t lastWifiTry = 0;
 bool authenticated = false;
+bool releasePending = false;
 
 struct RecentReply {
   String id;
@@ -309,27 +315,91 @@ String runCommand(const String &line) {
   return "err unknown command";
 }
 
+void flushSessionRelease() {
+  if (!releasePending) return;
+  if (!tud_hid_n_ready(0)) {
+    // USB 挂起时无法发出释报；请求主机唤醒，待总线恢复后由下一轮完成释放。
+    if (tud_suspended()) tud_remote_wakeup();
+    return;
+  }
+  releaseAll();
+#if !USE_ABS_MOUSE
+  // The relative library sends a release only when its local button state changes.
+  mouse.move(0, 0);
+#endif
+  releasePending = !tud_hid_n_ready(0);
+}
+
 void disconnectClient() {
-  if (client) client.stop();
+  client.stop();
   authenticated = false;
   inputLine = "";
-  releaseAll();
+  holdUntil = 0;
+  releasePending = true;
+  flushSessionRelease();
+}
+
+void discardCandidate() {
+  candidate.stop();
+  helloLine = "";
+}
+
+void serviceCandidate() {
+  if (!candidate.connected() || millis() - candidateStarted >= AUTH_TIMEOUT_MS) {
+    discardCandidate();
+  }
+
+  WiFiClient incoming = server.accept();
+  if (incoming) {
+    if (candidate.connected()) {
+      incoming.stop();
+    } else {
+      candidate = incoming;
+      candidate.setNoDelay(true);
+      candidateStarted = millis();
+    }
+  }
+
+  while (candidate.available()) {
+    int ch = candidate.read();
+    if (ch < 0) return;
+    if (ch == '\n') {
+      helloLine.trim();
+      const String expected = String("hello ") + HID_TOKEN;
+      if (helloLine != expected) {
+        candidate.println("err auth");
+        discardCandidate();
+        return;
+      }
+
+      // Only an authenticated peer may replace the current owner.
+      if (authenticated) disconnectClient();
+      if (releasePending) {
+        candidate.println("err usb release pending");
+        discardCandidate();
+        return;
+      }
+      client = candidate;
+      candidate = WiFiClient();
+      helloLine = "";
+      authenticated = true;
+      client.println("ok hello");
+      Serial.println("client authenticated");
+      return;
+    }
+
+    if (helloLine.length() >= MAX_LINE_BYTES) {
+      candidate.println("err auth");
+      discardCandidate();
+      return;
+    }
+    helloLine += static_cast<char>(ch);
+  }
 }
 
 void processLine(String line) {
   line.trim();
   if (!line.length()) return;
-  if (!authenticated) {
-    String expected = String("hello ") + HID_TOKEN;
-    if (line == expected) {
-      authenticated = true;
-      client.println("ok hello");
-    } else {
-      client.println("err auth");
-      disconnectClient();
-    }
-    return;
-  }
   int space = line.indexOf(' ');
   String id = space < 0 ? line : line.substring(0, space);
   String rest = space < 0 ? "" : line.substring(space + 1);
@@ -379,6 +449,7 @@ void setup() {
 
 void loop() {
   esp_task_wdt_reset();
+  flushSessionRelease();
 
   if (holdUntil && (int32_t)(millis() - holdUntil) >= 0) {
     mouse.release(MOUSE_LEFT);
@@ -386,27 +457,19 @@ void loop() {
   }
 
   if (WiFi.status() != WL_CONNECTED) {
-    if (!client && millis() - lastWifiTry > 5000) {
+    if (authenticated) disconnectClient();
+    discardCandidate();
+    if (millis() - lastWifiTry > 5000) {
       lastWifiTry = millis();
       WiFi.reconnect();
     }
-    if (client) disconnectClient();
     delay(50);
     return;
   }
 
-  WiFiClient incoming = server.available();
-  if (incoming) {
-    if (client) client.stop();
-    client = incoming;
-    client.setNoDelay(true);
-    authenticated = false;
-    inputLine = "";
-    Serial.println("client connected");
-  }
-
-  if (!client || !client.connected()) {
-    if (client) disconnectClient();
+  if (authenticated && !client.connected()) disconnectClient();
+  serviceCandidate();
+  if (!authenticated) {
     delay(20);
     return;
   }
@@ -416,13 +479,13 @@ void loop() {
     if (ch == '\n') {
       processLine(inputLine);
       inputLine = "";
-    } else if (ch != '\r' && inputLine.length() < 512) {
+    } else if (ch != '\r' && inputLine.length() < MAX_LINE_BYTES) {
       inputLine += ch;
     }
   }
 
   if (millis() - lastStatus >= 1000) {
     lastStatus = millis();
-    if (authenticated) client.println("status " + statusJson());
+    client.println("status " + statusJson());
   }
 }
