@@ -1,7 +1,10 @@
 ---
 pid: "p015"
 slug: "testapp_broadcast_access"
-status: "todo"
+status: "closed"
+resolution: "transferred"
+reason: "已由 t019 修复合入 main（task done），转办闭环"
+fix_ref: "t019"
 ---
 # p015 测试 App 文本注入入口在 release 无访问控制
 
@@ -11,4 +14,4 @@ status: "todo"
 - 根因：TestTextReceiver 位于 main manifest 且 exported=true，未声明权限；onReceive 获取当前聚焦的 EditText 后直接写入。DUMP_UI 与其共享导出配置风险，处理职责不同。
 - 测试缺口：现有测试依赖合法 ADB 注入。补 debug/release 合并清单与 Android 集成用例，验证非授权调用不会改写输入，合法开发回归能力可用，并决策 dump 入口发布范围。
 - 线索：静态核对两个 manifest receiver 与 Kotlin 源码。见 `.scratch/review_fei_bot/source_checks.md` F019。
-- 处理：未开
+- 处理：t019；resolution=transferred；reason=已由 t019 修复合入 main（task done），转办闭环

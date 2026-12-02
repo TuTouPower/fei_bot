@@ -2,7 +2,7 @@
 tid: "t029"
 slug: "template_cleanup_pyd"
 title: "模板清理器保留 Windows 原生扩展"
-status: "backlog"
+status: "dropped"
 branch: ""
 worktree: ""
 review_level: "single"
@@ -12,7 +12,7 @@ diff_anchor: ""
 spec_source_sha: ""
 depends_on: ""
 conflicts_with: ""
-note: "来源 p025"
+note: "来源 p025; dropped: 修复由上游模板 61b6c11 提供并随同步 9f56cc1 进入消费仓，task 无独立实施内容；来源 p025 已按 resolved 闭环"
 ---
 
 # Task 进展

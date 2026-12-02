@@ -1,7 +1,10 @@
 ---
 pid: "p016"
 slug: "advanced_list_filtered_state"
-status: "todo"
+status: "closed"
+resolution: "transferred"
+reason: "已由 t020 修复合入 main（task done），转办闭环"
+fix_ref: "t020"
 ---
 # p016 高级列表过滤后的排序和全选状态不一致
 
@@ -11,4 +14,4 @@ status: "todo"
 - 根因：AdvancedListAdapter.move 对 visible 执行删除再插入，对 all 使用 swap，且将可见索引当全量索引。Activity 用 all 的 selectedCount() 与 visible 的 itemCount 比较，再只更新 visible。按钮文案仅由全选点击处理器修改。
 - 测试缺口：设备回归覆盖搜索、标记和删除，未覆盖排序恢复或全选。补 adapter 与界面测试，验证跨位拖动、筛选拖动的隐藏行顺序、重筛后顺序、全选切换及文案。
 - 线索：按 adapter 两套集合变换和 Activity 全选判断核对。见 `.scratch/review_fei_bot/source_checks.md` F020/F021。
-- 处理：未开
+- 处理：t020；resolution=transferred；reason=已由 t020 修复合入 main（task done），转办闭环

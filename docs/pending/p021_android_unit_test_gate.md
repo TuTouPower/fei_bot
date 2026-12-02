@@ -1,7 +1,10 @@
 ---
 pid: "p021"
 slug: "android_unit_test_gate"
-status: "todo"
+status: "closed"
+resolution: "transferred"
+reason: "已由 t025 修复合入 main（task done），转办闭环"
+fix_ref: "t025"
 ---
 # p021 日常门禁遗漏取屏 App JVM 单测
 
@@ -11,4 +14,4 @@ status: "todo"
 - 根因：testing.md 未把 t005 AC-003 的 :app:testDebugUnitTest 带入长期门禁，构建与 lint 命令没有指定本地测试任务。[Android 命令行测试](https://developer.android.com/studio/test/command-line)
 - 测试缺口：从日常命令入口验证 JVM 报告实际产生且测试失败能使门禁失败，更新门禁范围说明。
 - 线索：`.scratch/review_fei_bot/reproduce.py` 核对 test_cmd 和任务记录，未执行 Gradle。
-- 处理：未开
+- 处理：t025；resolution=transferred；reason=已由 t025 修复合入 main（task done），转办闭环
