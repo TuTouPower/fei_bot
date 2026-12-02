@@ -1,0 +1,17 @@
+{
+  "tid": "t037",
+  "attempt": 1,
+  "execution_id": "7a5716e13a624e028dcb641f0bcabbdd",
+  "status": "done",
+  "branch": "t037_app_voice_asr_tts",
+  "base_sha": "4bc642c4e7364807ec8a65b3ee4bc96b2e1391a5",
+  "spec_source_sha": "4bc642c4e7364807ec8a65b3ee4bc96b2e1391a5",
+  "tests": "`python3 -m py_compile scripts/*.py tests/e2e/*.py` 通过；`pytest tests/unit -q` 362 passed；`:app:testDebugUnitTest` voice 16 条新增用例全通过、`:testapp:testDebugUnitTest`、`assembleDebug`、`lintDebug` 通过；`pytest .repo_template/tests -q -m contract` 393 passed / 1 skipped",
+  "blackbox": "`docs/blueprint/testing.md` 的真机语音往返需 N16R8 + INMP441 + 魅族 20 且设备被其他会话占用，按用户硬约束未执行；AC-004 与离线中文 TTS 语音包验证登记 `p035`，离线侧以 JVM 单测覆盖编解码、ASR 错误分支与静音状态机",
+  "review": "Round 1 独立 code/test 双轴审查 PASS（零 finding，`reviewed_scope` `e0fcd4c34a5a8a34`）；AC-001/002/003 为 `re_verified`，AC-004 为 `trust_prior`（部署态真机行为待 `p035` 补验）",
+  "review_scope": "e0fcd4c34a5a8a34",
+  "pending": [
+    "p035"
+  ],
+  "findings": []
+}
