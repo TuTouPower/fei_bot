@@ -4,7 +4,7 @@ cd "$(dirname "$0")/hid_bridge"
 
 if ! command -v arduino-cli >/dev/null 2>&1; then
   echo "缺少 arduino-cli。先安装：brew install arduino-cli" >&2
-  echo "再安装 ESP32 core：arduino-cli core install esp32:esp32" >&2
+  echo "再安装 ESP32 core：arduino-cli core install esp32:esp32@4.0.0" >&2
   exit 1
 fi
 if [[ ! -f secrets.h ]]; then

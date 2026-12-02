@@ -120,6 +120,8 @@ python3 tests/e2e/e2e_agent.py run --executor hid --hid-host 127.0.0.1 --hid-por
 ## ESP32 HID 固件（实现）
 
 ```bash
+brew install arduino-cli
+arduino-cli core install esp32:esp32@4.0.0
 cp src/firmware/hid_bridge/secrets.example.h src/firmware/hid_bridge/secrets.h
 # 填写 Wi-Fi、HID_TOKEN、端口
 ./src/firmware/build.sh
@@ -133,7 +135,7 @@ python3 scripts/hid_client.py tap 500 500
 python3 scripts/hid_client.py swipe 500 800 500 300
 ```
 
-当前固件**尚未在 N16R8 实机上编译或烧录**，需要先安装 `arduino-cli` 和 ESP32 core 3.3.x。默认使用绝对 HID 坐标，Android 是否支持必须实测；不支持时用 `USE_ABS_MOUSE=0` 构建相对鼠标版本，但相对构建不适合编排：它不编译 `tap`/`hold`/`swipe`，`tests/e2e/e2e_agent.py` 在启动时读取 `status.mode`，发现 `rel` 会直接报错并提示改用绝对构建；手动 `move`/`scroll` 仍可用。详细协议和安全行为见 [`src/firmware/hid_bridge/README.md`](src/firmware/hid_bridge/README.md)。
+固件已在 `esp32:esp32@4.0.0` 下用 `USE_ABS_MOUSE=1` 与 `USE_ABS_MOUSE=0` 完成离线双分支编译（见 t003 记录），但**尚未烧录到 N16R8 实机**；USB 枚举、绝对 HID 坐标支持和断链释放仍需实物验证。默认使用绝对 HID 坐标，Android 是否支持必须实测；不支持时用 `USE_ABS_MOUSE=0` 构建相对鼠标版本，但相对构建不适合编排：它不编译 `tap`/`hold`/`swipe`，`tests/e2e/e2e_agent.py` 在启动时读取 `status.mode`，发现 `rel` 会直接报错并提示改用绝对构建；手动 `move`/`scroll` 仍可用。详细协议和安全行为见 [`src/firmware/hid_bridge/README.md`](src/firmware/hid_bridge/README.md)。
 
 ## 接收接口
 

@@ -22,8 +22,8 @@ README 仍指向 ESP32 core 3.3.x，handoff 仍把双分支离线编译和 Mac �
 
 <!-- /规范 -->
 
-- [ ] AC-001：README 与 handoff 能区分已验证的 core/离线构建、已交付的编排和仍需验证的实机状态。
-- [ ] AC-002：README 测试 App 链接有效，handoff 给出可追溯的交出分支和固定 SHA。
+- [x] AC-001：README 与 handoff 能区分已验证的 core/离线构建、已交付的编排和仍需验证的实机状态。
+- [x] AC-002：README 测试 App 链接有效，handoff 给出可追溯的交出分支和固定 SHA。
 
 ### 可测试性声明
 
