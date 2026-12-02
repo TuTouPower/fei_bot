@@ -38,6 +38,8 @@ pytest .repo_template/tests -q -m contract
 
 真机能力回归：需要魅族 20 解锁并通过 ADB 连接，逐项验证测试 App 的 11 类能力。
 
+`test_testapp.py --only <名称片段>` 按用例名称筛选。无匹配时在连接 ADB 前报告错误并以退出码 2 结束。有匹配时汇总选中、执行、通过和失败数量。用例启动失败也计入已执行及失败，有失败时退出码为 1，全部通过时为 0。
+
 ```bash
 adb get-state
 python3 tests/e2e/test_testapp.py
