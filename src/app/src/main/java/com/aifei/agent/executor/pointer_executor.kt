@@ -26,41 +26,51 @@ data class ExecutorConfig(
 )
 
 /**
- * 双模式统一执行器：绝对模式直接映射坐标，相对模式归零后分段步进并纠偏。
- * 步数、坐标与校准收敛都有硬上限；任一异常都释放按住状态，绝不盲点。
+ * 三路径统一执行器：
+ * - 有线连接优先使用 USB 绝对直点（`USB_ABS`）；
+ * - 蓝牙无线默认优先使用蓝牙绝对触控（`BLE_ABS`），并在首轮通过能力探测验证目标机型是否响应；
+ * - 探测确认目标机型不响应或用户手动切回相对模式时，自动切回蓝牙相对鼠标步进（`BLE_REL`）并持久化偏好。
+ * 任一路径切换都会清空相对光标记忆，异常或断连立即释放按住状态，绝不盲点。
  */
 class PointerExecutor(
     private val client: BleHidClient,
     private val config: ExecutorConfig = ExecutorConfig(),
     private val cursorReader: (() -> Pair<Double, Double>)? = null,
     private val sleeper: (Long) -> Unit = { Thread.sleep(it) },
+    private val preferenceStore: BlePointerPreferenceStore? = null,
+    private val deviceKey: String = SharedPrefsBlePointerPreferenceStore.DEFAULT_DEVICE_KEY,
+    private val bleAbsProbe: BleAbsProbe? = null,
 ) {
     private var cursorCounts: Pair<Int, Int>? = null
+    private var lastEffectiveMode: HidMode? = null
+    private var lastDisconnectCount = client.disconnectCount
     private var steps = 0
+    private var gestureEpoch = 0
+    private var guardedMode: HidMode? = null
 
     fun tap(nx: Int, ny: Int) = withMode { mode ->
-        if (mode == HidMode.USB_ABS) {
-            client.send("tap ${HidProtocol.axis(nx)} ${HidProtocol.axis(ny)}")
+        if (isAbsolute(mode)) {
+            sendPointer("tap ${HidProtocol.axis(nx)} ${HidProtocol.axis(ny)}")
         } else {
             moveTo(nx, ny)
-            client.send("click")
+            sendPointer("click")
         }
     }
 
     fun longPress(nx: Int, ny: Int, ms: Int) = withMode { mode ->
-        if (mode == HidMode.USB_ABS) {
-            client.send("hold ${HidProtocol.axis(nx)} ${HidProtocol.axis(ny)} $ms")
+        if (isAbsolute(mode)) {
+            sendPointer("hold ${HidProtocol.axis(nx)} ${HidProtocol.axis(ny)} $ms")
         } else {
             moveTo(nx, ny)
-            client.send("press")
+            sendPointer("press")
             sleeper(ms.toLong())
-            client.send("release")
+            sendPointer("release")
         }
     }
 
     fun swipe(nx1: Int, ny1: Int, nx2: Int, ny2: Int, durationMs: Int) = withMode { mode ->
-        if (mode == HidMode.USB_ABS) {
-            client.send(
+        if (isAbsolute(mode)) {
+            sendPointer(
                 "swipe ${HidProtocol.axis(nx1)} ${HidProtocol.axis(ny1)} " +
                     "${HidProtocol.axis(nx2)} ${HidProtocol.axis(ny2)} $durationMs"
             )
@@ -68,35 +78,103 @@ class PointerExecutor(
             moveTo(nx1, ny1)
             val target = targetCounts(nx2, ny2)
             val current = cursorCounts!!
-            client.send("press")
+            sendPointer("press")
             moveDiagonal(target.first - current.first, target.second - current.second)
             cursorCounts = target
             sleeper(durationMs.toLong())
-            client.send("release")
+            sendPointer("release")
         }
     }
 
+    private fun isAbsolute(mode: HidMode): Boolean =
+        mode == HidMode.USB_ABS || mode == HidMode.BLE_ABS
+
     private inline fun withMode(action: (HidMode) -> Unit) {
-        val mode = try {
-            client.status()
+        gestureEpoch = client.stopEpoch
+        val status = try {
+            client.statusInfo()
         } catch (error: Exception) {
             safeRelease()
             throw ExecutorAborted("状态读取失败，拒绝动作: ${error.message}")
         }
-        if (mode == HidMode.UNKNOWN) {
+        if (status.mode == HidMode.UNKNOWN) {
             safeRelease()
             throw ExecutorAborted("未知执行模式，拒绝动作")
         }
         steps = 0
         try {
-            action(mode)
+            val effectiveMode = resolveEffectiveMode(status.mode, status.bleAbsCapable)
+            if (status.mode != lastEffectiveMode || effectiveMode != lastEffectiveMode ||
+                isAbsolute(effectiveMode) || lastDisconnectCount != client.disconnectCount
+            ) {
+                cursorCounts = null
+            }
+            lastEffectiveMode = effectiveMode
+            lastDisconnectCount = client.disconnectCount
+            guardedMode = effectiveMode.takeIf { status.pathGuard }
+            action(effectiveMode)
         } catch (error: ExecutorAborted) {
             safeRelease()
             throw error
         } catch (error: Exception) {
             safeRelease()
             throw ExecutorAborted("执行失败: ${error.message}")
+        } finally {
+            guardedMode = null
         }
+    }
+
+    private fun resolveEffectiveMode(reported: HidMode, bleAbsCapable: Boolean): HidMode {
+        if (reported == HidMode.USB_ABS) return reported
+
+        return when (preferenceStore?.loadPolicy() ?: BlePointerPolicy.AUTO) {
+            BlePointerPolicy.FORCE_REL -> switchToBleRel(reported)
+            BlePointerPolicy.FORCE_ABS -> {
+                if (reported == HidMode.BLE_ABS) return reported
+                if (!bleAbsCapable) throw ExecutorAborted("当前外设固件不支持蓝牙绝对触控")
+                val actual = switchBleMode("abs")
+                if (actual == HidMode.BLE_REL) throw ExecutorAborted("当前蓝牙触控报告不可用")
+                actual
+            }
+            BlePointerPolicy.AUTO -> resolveAutoBleMode(reported, bleAbsCapable)
+        }
+    }
+
+    private fun resolveAutoBleMode(reported: HidMode, bleAbsCapable: Boolean): HidMode {
+        if (!bleAbsCapable && reported != HidMode.BLE_ABS) return reported
+
+        val outcome = preferenceStore?.loadDeviceProbe(deviceKey) ?: BleAbsProbeOutcome.UNKNOWN
+        return when (outcome) {
+            BleAbsProbeOutcome.UNSUPPORTED -> switchToBleRel(reported)
+            BleAbsProbeOutcome.SUPPORTED ->
+                if (reported == HidMode.BLE_ABS) reported else switchBleMode("abs")
+            BleAbsProbeOutcome.UNKNOWN -> {
+                val probe = bleAbsProbe ?: return reported
+                val supported = probe.verifyBleAbs(client)
+                if (!supported) {
+                    val actual = switchToBleRel(reported)
+                    if (actual == HidMode.BLE_REL) {
+                        preferenceStore?.saveDeviceProbe(deviceKey, BleAbsProbeOutcome.UNSUPPORTED)
+                    }
+                    return actual
+                }
+                val actual = if (reported == HidMode.BLE_ABS) reported else switchBleMode("abs")
+                if (actual == HidMode.BLE_ABS) {
+                    preferenceStore?.saveDeviceProbe(deviceKey, BleAbsProbeOutcome.SUPPORTED)
+                }
+                actual
+            }
+        }
+    }
+
+    private fun switchToBleRel(current: HidMode): HidMode =
+        if (current == HidMode.BLE_ABS) switchBleMode("rel") else current
+
+    private fun switchBleMode(mode: String): HidMode {
+        client.sendInGesture("ble_mode $mode", gestureEpoch)
+        val actual = client.status()
+        if (actual == HidMode.UNKNOWN) throw ExecutorAborted("模式切换后无法确认执行路径")
+        return actual
     }
 
     private fun targetCounts(nx: Int, ny: Int): Pair<Int, Int> {
@@ -186,8 +264,14 @@ class PointerExecutor(
         if (steps >= config.maxSteps) {
             throw ExecutorAborted("相对移动步数超限（上限 ${config.maxSteps}）")
         }
-        client.send("move $dx $dy $step")
+        sendPointer("move $dx $dy $step")
         steps++
+    }
+
+    private fun sendPointer(command: String) {
+        val mode = guardedMode
+        val request = if (mode == null) command else "in_mode ${mode.name.lowercase()} $command"
+        client.sendInGesture(request, gestureEpoch)
     }
 
     private fun safeRelease() {

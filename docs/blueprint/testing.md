@@ -12,7 +12,7 @@ project_configured
 
 合一固件默认禁用 Wi-Fi。首次运行 `./src/firmware/build.sh --download-models` 获取固定版本模型，之后运行 `./src/firmware/build.sh` 验证离线构建及镜像分区。实机 BLE 控制需在本地提供 `HID_TOKEN`。Wi-Fi TCP 和单模 HID 调试构建需要显式启用 `ENABLE_WIFI_DEBUG=1`。
 
-`tests/unit/test_firmware_dual_mode.py` 覆盖模式路由和 GATT 会话；`tests/unit/test_firmware_audio.py`、`tests/unit/test_firmware_wake.py` 和 `tests/unit/test_wake_model_package.py` 覆盖音频压缩、分包、VAD、静音、断链清理、模型选择和分区写入。
+`tests/unit/test_firmware_dual_mode.py`、`tests/unit/test_firmware_ble_touch.py` 与 `tests/unit/test_hid_session_firmware.py` 覆盖三路径模式路由（`usb_abs` / `ble_abs` / `ble_rel`）、`ble_mode` 动态切换、BLE 绝对触控报告构造、GATT 越界拒绝、未订阅触控时相对鼠标就绪、按住断连、手势中急停及跨路径点击拒绝；`tests/unit/test_firmware_audio.py`、`tests/unit/test_firmware_wake.py` 和 `tests/unit/test_wake_model_package.py` 覆盖音频压缩、分包、VAD、静音、断链清理、模型选择和分区写入。
 
 唤醒自愈真机验收前置：一次性通过 `adb shell pm grant com.aifei.agent android.permission.WRITE_SECURE_SETTINGS` 授权（重装机需重授）。该权限只用于刷新 `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES` 重绑 `AiFeiAccessibilityService`，不授予手势能力。真机用例见「唤醒自愈真机验收」。
 
@@ -69,6 +69,7 @@ python3 tests/e2e/test_testapp.py
 3. 分别用声学唤醒与按键录音，核对开始帧、连续音频帧、静音结束帧及 WAV 回放清晰度。测试 `m` 屏蔽、`u` 解除和 15 秒看门狗恢复，确认手机外放和通话正常。
 4. 在同一 BLE 连接连续录音并移动指针、按键。验证控制会话有效、录音序号连续；录音及按住期间断开蓝牙，确认录音中止且重连后无卡键。通过日志记录切换耗时、内部堆和 PSRAM 剩余空间。
 5. 纯鼠标默认模式与屏幕软键盘共存验收：在魅族 20 清除旧蓝牙配对缓存后重新配对默认固件（`ENABLE_KEYBOARD=0`），保持蓝牙「输入设备」开关开启，确认 `status.keyboard=false`、`type`/`key` 立即返回 `err keyboard disabled`、指针移动/点击/长按/拖动/滚轮及 `back`/`homescreen` 正常，且系统搜索框聚焦时搜狗完整软键盘正常弹出、无「Shift + 空格」外接实体键盘提示条。
+6. 蓝牙无线绝对触控探测与落点验收（`t040`）：断开手机 USB 数据线，仅通过蓝牙连接已烧录合一固件的 ESP32-S3，核验 `dumpsys input` 同时枚举外接直驱 `TOUCH_SCREEN`（`INPUT_PROP_DIRECT`，`ABS_MT_SLOT 0..1`）与 `Cursor Input Mapper` 且 `mGlobalConfiguration` 保持 `-keyb/v/h`；通过调试广播触发 `AndroidBleAbsProbe` 与 `PointerExecutor`，确认首轮探测返回 `supported` 并落盘偏好；依次在 `TestInputProbeActivity`（验证三次直点、长按与纯水平滑动均为 `SOURCE_TOUCHSCREEN/TOOL_TYPE_FINGER` 且落点误差 `<= 1 px`、无鼠标箭头）、`TestCanvasActivity`（斜向画线与清空按钮直点）、`TestFormActivity`（直点打开表单与提交）与 `TestWebActivity`（直点网页按钮与滑动）完成验收；随后下发 `ble_mode rel` 验证 `status.mode=ble_rel`、绝对指令被拒且相对 `move` 正常，再切回 `ble_mode abs` 并通过调试广播在 5 秒长按期间触发 `reset`，核验立即抬起且手势回报中断。若在不兼容 ROM 上探测返回不支持，则验证自动切 `ble_mode rel` 并经相对鼠标路径完成同一组点击滑动。
 
 ## 唤醒自愈真机验收
 

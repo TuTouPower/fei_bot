@@ -4,7 +4,12 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import com.aifei.agent.executor.AndroidBleAbsProbe
+import com.aifei.agent.executor.PointerExecutor
+import com.aifei.agent.executor.SharedPrefsBlePointerPreferenceStore
 import java.io.File
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 
 /**
  * 只存在于 debug 变体：把 GATT 控制通道暴露给 ADB 广播，便于真机验收。
@@ -59,8 +64,61 @@ class BleHidDebugReceiver : BroadcastReceiver() {
                     return@runCatching
                 }
                 Log.i(TAG, "connected")
+                val prefs = SharedPrefsBlePointerPreferenceStore(context.applicationContext)
+                val deviceKey = SharedPrefsBlePointerPreferenceStore.currentDeviceKey()
+                val probe = AndroidBleAbsProbe()
+                val executor = PointerExecutor(
+                    client = session.client,
+                    preferenceStore = prefs,
+                    deviceKey = deviceKey,
+                    bleAbsProbe = probe,
+                )
                 commands.forEach { command ->
-                    runCatching { session.client.send(command) }
+                    runCatching {
+                        when {
+                            command == "exec:probe" -> {
+                                val ok = probe.verifyBleAbs(session.client)
+                                "probe=$ok policy=${prefs.loadPolicy().storageValue} stored=${prefs.loadDeviceProbe(deviceKey).storageValue}"
+                            }
+                            command.startsWith("exec:tap ") -> {
+                                val parts = command.removePrefix("exec:tap ").trim().split(Regex("\\s+"))
+                                executor.tap(parts[0].toInt(), parts[1].toInt())
+                                "ok (policy=${prefs.loadPolicy().storageValue}, probe=${prefs.loadDeviceProbe(deviceKey).storageValue})"
+                            }
+                            command == "exec:hold_reset" -> {
+                                val gesture = FutureTask {
+                                    runCatching { executor.longPress(500, 313, 5_000) }
+                                }
+                                Thread(gesture).start()
+                                Thread.sleep(250)
+                                val started = System.nanoTime()
+                                session.client.emergencyStop()
+                                val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+                                val error = gesture.get(2, TimeUnit.SECONDS).exceptionOrNull()
+                                check(error?.message?.contains("err gesture interrupted") == true) {
+                                    "急停未中断长按"
+                                }
+                                "interrupted after ${elapsedMs}ms"
+                            }
+                            command.startsWith("exec:hold ") -> {
+                                val parts = command.removePrefix("exec:hold ").trim().split(Regex("\\s+"))
+                                executor.longPress(parts[0].toInt(), parts[1].toInt(), parts[2].toInt())
+                                "ok"
+                            }
+                            command.startsWith("exec:swipe ") -> {
+                                val parts = command.removePrefix("exec:swipe ").trim().split(Regex("\\s+"))
+                                executor.swipe(
+                                    parts[0].toInt(),
+                                    parts[1].toInt(),
+                                    parts[2].toInt(),
+                                    parts[3].toInt(),
+                                    parts[4].toInt(),
+                                )
+                                "ok"
+                            }
+                            else -> session.client.send(command)
+                        }
+                    }
                         .onSuccess { Log.i(TAG, "reply $command => $it") }
                         .onFailure { Log.w(TAG, "reply $command => ERR ${it.message}") }
                 }

@@ -5,6 +5,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 class BleHidClientTest {
 
@@ -104,6 +107,78 @@ class BleHidClientTest {
         val client = connectedClient(transport)
         client.emergencyStop()
         assertTrue(transport.writes.last().endsWith(" reset"))
+    }
+
+    @Test
+    fun `emergency stop writes reset while a normal gesture awaits its reply`() {
+        val gestureWritten = CountDownLatch(1)
+        val gestureComplete = CountDownLatch(1)
+        val resetWritten = CountDownLatch(1)
+        val transport = object : HidTransport {
+            override fun write(line: String): String {
+                if (line.startsWith("hello ")) return "ok hello"
+                if (line.endsWith("reset")) error("急停不能走普通指令通道")
+                gestureWritten.countDown()
+                check(gestureComplete.await(5, TimeUnit.SECONDS))
+                return "${line.substringBefore(' ')} ok"
+            }
+
+            override fun writeEmergency(line: String): String {
+                check(line.endsWith(" reset"))
+                resetWritten.countDown()
+                return "${line.substringBefore(' ')} ok"
+            }
+
+            override fun state() = LinkState.CONNECTED
+            override fun close() = Unit
+        }
+        val client = BleHidClient(transport, "test-token", maxPending = 1).apply { connect() }
+        val gesture = thread { client.send("hold 8000 9000 5000") }
+        try {
+            assertTrue(gestureWritten.await(2, TimeUnit.SECONDS))
+            client.emergencyStop()
+            assertEquals(0L, resetWritten.count)
+            assertEquals(0, client.pendingCount)
+            assertTrue(gesture.isAlive)
+        } finally {
+            gestureComplete.countDown()
+            gesture.join(2_000)
+        }
+    }
+
+    @Test
+    fun `emergency invalidates a command admitted before it reaches the transport`() {
+        val admitted = CountDownLatch(1)
+        val continueWrite = CountDownLatch(1)
+        val transport = object : HidTransport {
+            val wireCommands = mutableListOf<String>()
+
+            override fun write(line: String): String {
+                if (line.startsWith("hello ")) return "ok hello"
+                wireCommands.add(line.substringAfter(' '))
+                return "${line.substringBefore(' ')} ok"
+            }
+
+            override fun writeCurrent(line: String, isCurrent: () -> Boolean): String {
+                admitted.countDown()
+                check(continueWrite.await(3, TimeUnit.SECONDS))
+                return super.writeCurrent(line, isCurrent)
+            }
+
+            override fun state() = LinkState.CONNECTED
+            override fun close() = Unit
+        }
+        val client = BleHidClient(transport, "test-token").apply { connect() }
+        val pending = java.util.concurrent.FutureTask { runCatching { client.send("press") } }
+        thread { pending.run() }
+        try {
+            assertTrue(admitted.await(2, TimeUnit.SECONDS))
+            client.emergencyStop()
+        } finally {
+            continueWrite.countDown()
+        }
+        assertTrue(pending.get(2, TimeUnit.SECONDS).isFailure)
+        assertEquals(listOf("reset"), transport.wireCommands)
     }
 
     @Test

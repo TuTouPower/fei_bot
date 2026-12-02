@@ -1,6 +1,6 @@
 # AI Fei ESP32-S3 firmware
 
-One ESP32-S3-DevKitC-1 N16R8 provides USB absolute pointer, Bluetooth relative mouse, Android Home/Back consumer keys, and microphone capture. Default unified builds (`ENABLE_KEYBOARD=0`) omit the USB and BLE keyboard descriptors and advertise `BLE_APPEARANCE_HID_MOUSE` (`0x03C2`) so Android keeps the on-screen soft keyboard available while the device stays connected. Pair the phone with `AI Fei Bluetooth HID` (remove any prior bond first when upgrading from an older keyboard-enabled build so Android refreshes the cached HID descriptor). The same encrypted BLE connection carries numbered input commands and private voice notifications. Android retains its usual microphone, media and call audio routing.
+One ESP32-S3-DevKitC-1 N16R8 provides USB absolute pointer, Bluetooth direct absolute touchscreen (`ble_abs`) with zero-re-pair relative mouse fallback (`ble_rel`), Android Home/Back consumer keys, and microphone capture. Default unified builds (`ENABLE_KEYBOARD=0`, `ENABLE_BLE_TOUCH=1`) omit the USB and BLE keyboard descriptors and advertise `BLE_APPEARANCE_HID_MOUSE` (`0x03C2`) so Android keeps the on-screen soft keyboard available while the device stays connected. Pair the phone with `AI Fei Bluetooth HID` (remove any prior bond first when upgrading from an older HID descriptor so Android refreshes the cached GATT HID report map). The same encrypted BLE connection carries numbered input commands and private voice notifications. Android retains its usual microphone, media and call audio routing.
 
 ## Wiring and power
 
@@ -49,7 +49,7 @@ Use `ENABLE_WIFI_DEBUG=1` to enable the Mac's trusted-LAN TCP channel. Set the l
 
 ## BLE control and voice
 
-- The numbered control service UUID is `a1fe0000-5a1e-4c1f-9a20-3d0b1c2e4f01`. Subscribe to control replies, then send `hello <HID_TOKEN>` on the encrypted connection. `status.mode` reports `usb_abs` with native USB mounted and ready, or `ble_rel` with Bluetooth HID ready; `status.keyboard` reports `false` in the default mouse-only build (`type` and `key` immediately reply `err keyboard disabled`). Re-authentication, a 10-second idle control session or BLE disconnection releases held inputs.
+- The numbered control service UUID is `a1fe0000-5a1e-4c1f-9a20-3d0b1c2e4f01`. Subscribe to control replies, then send `hello <HID_TOKEN>` on the encrypted connection. `status.mode` reports `usb_abs` with native USB mounted and ready, `ble_abs` when the phone subscribes to the enabled touchscreen report, or `ble_rel` when the phone skips that subscription or the controller selects `ble_mode rel`; `status.ble_abs` reports whether the firmware supports BLE absolute touch (`true` in default unified builds), and `status.keyboard` reports `false` in the default non-keyboard build (`type` and `key` immediately reply `err keyboard disabled`). Re-authentication, a 10-second idle control session, USB/BLE mode switching, or BLE disconnection releases all held touch/mouse/consumer inputs. During an active GATT gesture, an authenticated `reset` interrupts the gesture and cancels queued motion. Relative mouse reports and consumer keys can arm without a touchscreen subscription. A host that sees `status.path_guard=true` can send `in_mode PATH POINTER_COMMAND` over GATT to require the selected path for each step. A mismatch returns `err pointer path changed` without dispatching the command.
 - Send `<id> wake_list` for `<id> ok {"active":"nihaoxiaozhi","words":["nihaoxiaozhi","sophia","hiandy","hijason","hijoy","hitelly","hijolly","xiaoyutongxue","haixiaoou","haixiaoxiang","haixiaowu","hixiaoxing","himiaomiao"]}` when all models are flashed. The IDs map to 你好小智, Sophia, Hi Andy, Hi Jason, Hi Joy, Hi Telly, Hi Jolly, 小宇同学, 嗨小欧, 嗨小象, Hi 小巫, Hi 小星 and Hi 喵喵. An empty model partition yields `active: null` and an empty list. Push-to-talk remains available.
 - Send `<id> wake_set <word-id>` to select a model. An `ok` reply confirms it was loaded and saved in NVS. Unknown or missing IDs, loading errors and storage failures preserve the active choice. After power loss the firmware loads the last saved choice.
 - Discover voice service `e6e2f001-5c8a-4a0e-9a3d-2f1b0c7d8e11`. Subscribe to the `e6e2f002` audio characteristic and negotiate ATT MTU of at least 143 bytes. Frames start with `AF`, version 1, flags, little-endian sequence and payload length. Flags 1 and 2 mark start and end. Each data frame (flag 0) contains one independently decodable high-nibble-first IMA ADPCM block at 16 kHz mono.
@@ -80,17 +80,18 @@ Commands:
 |Command|Meaning|
 |---|---|
 |`ping`|health check|
-|`reset`|release all mouse/keyboard/consumer keys|
-|`status`|status JSON|
+|`reset`|release all touch/mouse/keyboard/consumer inputs|
+|`ble_mode abs\|rel`|switch active BLE pointer mode between `ble_abs` (direct touchscreen) and `ble_rel` (relative mouse fallback), releasing held inputs first|
+|`status`|status JSON (`mode`, `usb`, `ble`, `ble_abs`, `keyboard`)|
 |`result ID`|repeat one of the last 8 replies|
 |`home`|move pointer to the top-left corner|
-|`abs X Y`|absolute position, 0–32767 (absolute build)|
+|`abs X Y`|absolute position, 0–32767 (USB hover or current BLE touch position)|
 |`tap X Y`|move, wait 60 ms, left click (absolute build)|
 |`swipe X1 Y1 X2 Y2 [duration]`|press, glide, release (absolute build)|
 |`hold X Y [ms]`|press and hold at a point, auto-release (absolute build)|
 |`move DX DY [step]`|relative move|
 |`flick DX DY [step]`|press, relative move, release|
-|`press` / `release` / `click`|mouse buttons|
+|`press` / `release` / `click`|mouse buttons. BLE coordinate gestures use `tap`, `hold` and `swipe`|
 |`press_for MS`|hold left button, auto-release after 1–60000 ms|
 |`scroll V H`|wheel; see the support matrix below|
 |`type TEXT`|type ASCII one byte at a time, 4 s budget (only when `ENABLE_KEYBOARD=1`; default build returns `err keyboard disabled`)|
@@ -103,6 +104,7 @@ Scroll support by build:
 |---|---|---|
 |absolute (default)|yes|no; returns `err scroll horizontal unsupported in absolute mode`|
 |relative (`USE_ABS_MOUSE=0`)|yes|yes|
+|dual-mode BLE (`ble_abs` / `ble_rel`)|yes|yes|
 
 A request that includes an unsupported component fails without sending a partial wheel report, so a mixed `scroll V H` never silently drops `H`.
 

@@ -2,8 +2,19 @@ package com.aifei.agent.bridge
 
 enum class LinkState { CONNECTED, DISCONNECTED }
 
+data class HidStatus(
+    val mode: HidMode,
+    val bleAbsCapable: Boolean = false,
+    val pathGuard: Boolean = false,
+)
+
 interface HidTransport {
     fun write(line: String): String
+    fun writeCurrent(line: String, isCurrent: () -> Boolean): String {
+        if (!isCurrent()) throw HidLinkException("指令已由急停或断连取消")
+        return write(line)
+    }
+    fun writeEmergency(line: String): String = write(line)
     fun state(): LinkState
     fun close()
 }
@@ -19,18 +30,23 @@ class BleHidClient(
     private val token: String,
     private val maxPending: Int = 4,
 ) {
+    private val stateLock = Any()
     private var nextId = 1
     private val pending = mutableListOf<Int>()
     private var authenticated = false
     private var resetOnReconnect = false
+    private var stopping = false
+    @Volatile internal var stopEpoch = 0
+        private set
+    @Volatile
     var disconnectCount: Int = 0
         private set
 
     val connected: Boolean
-        get() = transport.state() == LinkState.CONNECTED && authenticated
+        get() = synchronized(stateLock) { transport.state() == LinkState.CONNECTED && authenticated }
 
     val pendingCount: Int
-        get() = pending.size
+        get() = synchronized(stateLock) { pending.size }
 
     fun connect() {
         if (transport.state() != LinkState.CONNECTED) {
@@ -40,22 +56,46 @@ class BleHidClient(
         if (reply != "ok hello") {
             throw HidLinkException("BLE 鉴权失败")
         }
-        authenticated = true
-        if (resetOnReconnect) {
-            resetOnReconnect = false
+        val needsReset = synchronized(stateLock) {
+            authenticated = true
+            resetOnReconnect
+        }
+        if (needsReset) {
             send("reset")
+            synchronized(stateLock) { resetOnReconnect = false }
         }
     }
 
-    fun send(command: String): String {
-        if (!connected) throw HidLinkException("链路不可用，拒绝指令")
-        if (pending.size >= maxPending) {
-            throw HidLinkException("待发队列已满（上限 $maxPending），拒绝堆积")
+    fun send(command: String): String = send(command, expectedStopEpoch = null)
+
+    internal fun sendInGesture(command: String, expectedStopEpoch: Int): String =
+        send(command, expectedStopEpoch)
+
+    private fun send(command: String, expectedStopEpoch: Int?): String {
+        val id = synchronized(stateLock) {
+            if (stopping || (expectedStopEpoch != null && expectedStopEpoch != stopEpoch)) {
+                throw HidLinkException("指令已由急停或断连取消")
+            }
+            if (!connected) throw HidLinkException("链路不可用，拒绝指令")
+            if (pending.size >= maxPending) {
+                throw HidLinkException("待发队列已满（上限 $maxPending），拒绝堆积")
+            }
+            nextId++.also { pending.add(it) }
         }
-        val id = nextId++
-        pending.add(id)
         return try {
-            val reply = transport.write(HidProtocol.buildRequest(id, command))
+            exchange(id, command) { request ->
+                transport.writeCurrent(request) {
+                    synchronized(stateLock) { id in pending }
+                }
+            }
+        } finally {
+            synchronized(stateLock) { pending.remove(id) }
+        }
+    }
+
+    private fun exchange(id: Int, command: String, write: (String) -> String): String {
+        return try {
+            val reply = write(HidProtocol.buildRequest(id, command))
             HidProtocol.replyPayload(reply, id) ?: throw HidLinkException("收到非本指令回复: $reply")
         } catch (error: HidProtocolException) {
             throw HidLinkException(error.message ?: "指令被拒绝")
@@ -64,24 +104,40 @@ class BleHidClient(
         } catch (error: Exception) {
             markDisconnected()
             throw HidLinkException("指令收发失败: ${error.message}")
-        } finally {
-            pending.remove(id)
         }
     }
 
-    fun status(): HidMode = HidProtocol.parseMode(send("status"))
+    fun statusInfo(): HidStatus {
+        val raw = send("status")
+        return HidStatus(
+            mode = HidProtocol.parseMode(raw),
+            bleAbsCapable = HidProtocol.parseBleAbsCapable(raw),
+            pathGuard = HidProtocol.parsePathGuard(raw),
+        )
+    }
 
-    /** 急停：先清空待发队列，再下发物理全键释放（固件 reset）。 */
+    fun status(): HidMode = statusInfo().mode
+
+    /** 急停可越过正在等待应答的手势，且不占普通待发队列。 */
     fun emergencyStop() {
-        pending.clear()
-        if (connected) {
-            try {
-                send("reset")
+        val id = synchronized(stateLock) {
+            if (stopping) return
+            stopEpoch++
+            pending.clear()
+            if (!connected) {
+                resetOnReconnect = true
                 return
-            } catch (_: HidLinkException) {
             }
+            stopping = true
+            nextId++
         }
-        resetOnReconnect = true
+        try {
+            exchange(id, "reset", transport::writeEmergency)
+        } catch (_: HidLinkException) {
+            synchronized(stateLock) { resetOnReconnect = true }
+        } finally {
+            synchronized(stateLock) { stopping = false }
+        }
     }
 
     /** 由 GATT 回调在断连时调用：清队列并要求重连后先复位释放。 */
@@ -90,10 +146,13 @@ class BleHidClient(
     }
 
     private fun markDisconnected() {
-        authenticated = false
-        pending.clear()
-        resetOnReconnect = true
-        disconnectCount++
+        synchronized(stateLock) {
+            authenticated = false
+            stopEpoch++
+            pending.clear()
+            resetOnReconnect = true
+            disconnectCount++
+        }
     }
 
     fun close() {

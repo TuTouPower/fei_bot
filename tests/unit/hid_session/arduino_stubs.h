@@ -63,8 +63,14 @@ long constrain(T value, U low, V high) { return std::clamp<long>(value, low, hig
 
 inline bool usb_ready = true;
 inline uint8_t mouse_buttons;
+inline int usb_abs_x;
+inline int usb_abs_y;
+inline int usb_abs_presses;
 inline bool keyboard_pressed;
 inline bool consumer_pressed;
+inline bool touch_pressed;
+inline uint16_t touch_x;
+inline uint16_t touch_y;
 
 struct Connection {
     bool connected = true;
@@ -185,7 +191,15 @@ struct USBHIDDevice {
 struct USBHID {
     void addDevice(USBHIDDevice*, size_t) {}
     void begin() {}
-    void SendReport(uint8_t, uint8_t* bytes, size_t) { if (usb_ready) mouse_buttons = bytes[0]; }
+    void SendReport(uint8_t, uint8_t* bytes, size_t size) {
+        if (!usb_ready) return;
+        mouse_buttons = bytes[0];
+        if (size == 6) {
+            if (bytes[0] & 1) ++usb_abs_presses;
+            usb_abs_x = bytes[1] | (static_cast<int>(bytes[2]) << 8);
+            usb_abs_y = bytes[3] | (static_cast<int>(bytes[4]) << 8);
+        }
+    }
 };
 struct USBHIDMouse {
     void begin() {}

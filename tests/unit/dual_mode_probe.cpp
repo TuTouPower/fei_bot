@@ -54,6 +54,15 @@ int main(int argc, char **argv) {
     return 0;
   }
 
+  if (mode == "path3") {
+    if (argc < 5) return 2;
+    const bool usb = std::string(argv[2]) == "1";
+    const bool ble = std::string(argv[3]) == "1";
+    const bool bleAbs = std::string(argv[4]) == "1";
+    std::cout << aifei::pathName(aifei::choosePath(usb, ble, bleAbs));
+    return 0;
+  }
+
   if (mode == "allowed") {
     if (argc < 5) return 2;
     const bool usb = std::string(argv[2]) == "1";
@@ -62,6 +71,29 @@ int main(int argc, char **argv) {
     const aifei::Parsed parsed = aifei::parseCommand(argv[4]);
     const bool allowed = parsed.ok && aifei::commandAllowed(path, parsed.command.kind);
     std::cout << (allowed ? 1 : 0);
+    return 0;
+  }
+
+  if (mode == "allowed3") {
+    if (argc < 6) return 2;
+    const bool usb = std::string(argv[2]) == "1";
+    const bool ble = std::string(argv[3]) == "1";
+    const bool bleAbs = std::string(argv[4]) == "1";
+    const aifei::ActivePath path = aifei::choosePath(usb, ble, bleAbs);
+    const aifei::Parsed parsed = aifei::parseCommand(argv[5]);
+    const bool allowed = parsed.ok && aifei::commandAllowed(path, parsed.command.kind);
+    std::cout << (allowed ? 1 : 0);
+    return 0;
+  }
+
+  if (mode == "parse") {
+    if (argc < 3) return 2;
+    const aifei::Parsed parsed = aifei::parseCommand(argv[2]);
+    if (parsed.ok) {
+      std::cout << "ok:" << aifei::kindName(parsed.command.kind) << ":" << parsed.command.text;
+    } else {
+      std::cout << "err:" << parsed.error;
+    }
     return 0;
   }
 

@@ -32,19 +32,26 @@ inline void taskENTER_CRITICAL(portMUX_TYPE*) {}
 inline void taskEXIT_CRITICAL(portMUX_TYPE*) {}
 namespace ble_sdk {
 inline BLEConnInfo peer;
+inline std::function<void(BLECharacteristic&, const BLEConnInfo&)> control_write;
+inline std::string control_value;
+inline std::vector<std::string> control_replies;
+inline std::vector<std::array<uint8_t, 5>> mouse_reports;
 inline std::function<void(BLEServer, const BLEConnInfo&)> connected;
 inline std::function<void(BLEServer, const BLEConnInfo&, uint8_t)> disconnected;
 inline std::function<void(BLEServer&, const BLEConnInfo&)> identity;
 inline std::function<bool(const BLEConnInfo&)> securityRequest;
-inline std::array<std::function<void(BLECharacteristic&, const BLEConnInfo&, uint16_t)>, 4> subscription;
-inline std::array<bool, 4> subscribed;
-inline std::array<bool, 4> created_input_reports;
-inline std::array<bool, 4> created_output_reports;
+inline std::array<std::function<void(BLECharacteristic&, const BLEConnInfo&, uint16_t)>, 6> subscription;
+inline std::array<bool, 6> subscribed;
+inline std::array<bool, 6> created_input_reports;
+inline std::array<bool, 6> created_output_reports;
+inline std::array<bool, 6> created_feature_reports;
+inline std::array<uint8_t, 6> feature_values;
 inline int appearance = -1;
 inline std::vector<uint8_t> report_map_bytes;
 inline uint8_t failReport = 0;
 inline size_t sent = 0;
-inline std::array<size_t, 4> sent_by_id;
+inline std::array<size_t, 6> sent_by_id;
+inline std::vector<std::array<uint8_t, 7>> touch_reports;
 inline uint32_t min_notify_interval_ms = 0;
 inline uint32_t last_notify_ms = 0;
 inline size_t notify_failures = 0;
@@ -73,10 +80,19 @@ class BLECharacteristic {
 public:
     explicit BLECharacteristic(uint8_t id = 0) : id_(id) {}
     explicit operator bool() const { return true; }
-    void onWrite(const std::function<void(BLECharacteristic&, const BLEConnInfo&)>&) {}
-    const uint8_t* getValue(size_t* length) const { *length = 0; return nullptr; }
+    void onWrite(const decltype(ble_sdk::control_write)& callback) {
+        ble_sdk::control_write = callback;
+    }
+    const uint8_t* getValue(size_t* length) const {
+        *length = ble_sdk::control_value.size();
+        return reinterpret_cast<const uint8_t*>(ble_sdk::control_value.data());
+    }
     bool notify(const uint8_t*, size_t) { return true; }
-    void setValue(const uint8_t*, size_t) {}
+    void setValue(const uint8_t* data, size_t length) {
+        if (id_ < ble_sdk::feature_values.size() && data && length >= 1) {
+            ble_sdk::feature_values[id_] = data[0];
+        }
+    }
     void onSubscribe(const decltype(ble_sdk::subscription)::value_type& callback) {
         ble_sdk::subscription[id_] = callback;
     }
@@ -84,6 +100,10 @@ public:
         return handle == ble_sdk::peer.handle && ble_sdk::subscribed[id_];
     }
     bool notify(uint16_t handle, const uint8_t* data, size_t length) {
+        if (id_ == 0 && handle == ble_sdk::peer.handle) {
+            ble_sdk::control_replies.emplace_back(reinterpret_cast<const char*>(data), length);
+            return true;
+        }
         if (!isSubscribed(handle) || id_ == ble_sdk::failReport) return false;
         if (ble_sdk::min_notify_interval_ms &&
             millis() - ble_sdk::last_notify_ms < ble_sdk::min_notify_interval_ms) {
@@ -94,8 +114,21 @@ public:
         ++ble_sdk::sent;
         if (id_ < ble_sdk::sent_by_id.size()) ++ble_sdk::sent_by_id[id_];
         if (id_ == 1 && length == 8) keyboard_pressed = std::any_of(data, data + length, [](uint8_t b) { return b; });
-        if (id_ == 2 && length == 5) mouse_buttons = data[0];
+        if (id_ == 2 && length == 5) {
+            mouse_buttons = data[0];
+            std::array<uint8_t, 5> copy{};
+            std::memcpy(copy.data(), data, copy.size());
+            ble_sdk::mouse_reports.push_back(copy);
+        }
         if (id_ == 3 && length == 2) consumer_pressed = data[0] || data[1];
+        if (id_ == 4 && length == 7) {
+            touch_pressed = (data[0] & 0x01) != 0;
+            touch_x = static_cast<uint16_t>(data[2] | (static_cast<uint16_t>(data[3]) << 8));
+            touch_y = static_cast<uint16_t>(data[4] | (static_cast<uint16_t>(data[5]) << 8));
+            std::array<uint8_t, 7> copy{};
+            std::memcpy(copy.data(), data, 7);
+            ble_sdk::touch_reports.push_back(copy);
+        }
         return true;
     }
 
@@ -145,6 +178,10 @@ struct BLEHIDDevice {
         if (id < ble_sdk::created_output_reports.size()) ble_sdk::created_output_reports[id] = true;
         return BLECharacteristic(id);
     }
+    BLECharacteristic featureReport(uint8_t id) {
+        if (id < ble_sdk::created_feature_reports.size()) ble_sdk::created_feature_reports[id] = true;
+        return BLECharacteristic(id);
+    }
 };
 
 inline struct {
@@ -157,6 +194,11 @@ inline struct {
 } BLE;
 
 namespace ble_sdk {
+inline void writeControl(const std::string& value) {
+    ble_sdk::control_value = value;
+    BLECharacteristic characteristic;
+    ble_sdk::control_write(characteristic, peer);
+}
 inline void connect(uint16_t handle, const char* address) {
     peer = {handle, {address}, false};
     connected(BLEServer{}, peer);

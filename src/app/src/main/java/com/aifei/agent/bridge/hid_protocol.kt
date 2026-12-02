@@ -4,7 +4,7 @@ import kotlin.math.roundToInt
 
 class HidProtocolException(message: String) : Exception(message)
 
-enum class HidMode { USB_ABS, BLE_REL, UNKNOWN }
+enum class HidMode { USB_ABS, BLE_ABS, BLE_REL, UNKNOWN }
 
 object HidProtocol {
     const val MAX_REQUEST_BYTES = 512
@@ -28,10 +28,21 @@ object HidProtocol {
         val match = Regex("\"mode\"\\s*:\\s*\"([^\"]+)\"").find(statusJson) ?: return HidMode.UNKNOWN
         return when (match.groupValues[1]) {
             "usb_abs", "abs" -> HidMode.USB_ABS
+            "ble_abs" -> HidMode.BLE_ABS
             "ble_rel", "rel" -> HidMode.BLE_REL
             else -> HidMode.UNKNOWN
         }
     }
+
+    fun parseBleAbsCapable(statusJson: String): Boolean =
+        parseFlag(statusJson, "ble_abs") ?: (parseMode(statusJson) == HidMode.BLE_ABS)
+
+    fun parsePathGuard(statusJson: String): Boolean =
+        parseFlag(statusJson, "path_guard") == true
+
+    private fun parseFlag(statusJson: String, key: String): Boolean? =
+        Regex(""""$key"\s*:\s*(true|false)""")
+            .find(statusJson)?.groupValues?.get(1)?.let { it == "true" }
 
     fun isReplyFor(line: String, id: Int): Boolean = line.startsWith("$id ")
 
