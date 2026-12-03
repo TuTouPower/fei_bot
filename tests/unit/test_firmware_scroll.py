@@ -1,4 +1,11 @@
-"""Scroll capability tests across usb_abs and ble_rel paths on the single unified firmware."""
+"""Scroll capability tests across usb_abs and ble_rel paths on the single unified firmware.
+
+Retired legacy test removed in t055:
+- test_absolute_vertical_scroll_emits_vertical_report: decoded the retired 6-byte
+  USB AbsMouse `report[5]` wheel offset; replaced by
+  `test_usb_wheel_channel_separated_and_horizontal_rejected` in `test_firmware_usb_touch.py`
+  asserting the separated Consumer-wrapped Mouse Physical wheel report (`REPORT_ID_WHEEL = 12`).
+"""
 
 import shutil
 import subprocess
@@ -62,21 +69,6 @@ def run_scenario(probe, scenario):
             vertical, horizontal = value.split(",")
             wheels.append((int(vertical), int(horizontal)))
     return replies, reports, wheels
-
-
-def signed_byte(value):
-    return value - 256 if value >= 128 else value
-
-
-def abs_wheels(reports):
-    return [signed_byte(report[5]) for report in reports]
-
-
-def test_absolute_vertical_scroll_emits_vertical_report(unified_probe):
-    replies, reports, _ = run_scenario(unified_probe, "scroll_vertical")
-    assert replies == ["ok hello", "1 ok"]
-    assert abs_wheels(reports) == [-5]
-    assert all(report[0] == 0 for report in reports)
 
 
 def test_absolute_horizontal_scroll_fails_without_hid_report(unified_probe):

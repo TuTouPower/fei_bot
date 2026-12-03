@@ -31,6 +31,8 @@ void checkReleased() {
     CHECK(!keyboard_pressed);
     CHECK(!consumer_pressed);
     CHECK(!touch_pressed);
+    CHECK(!usb_touch_pressed);
+    CHECK(usb_wheel_buttons == 0);
 }
 
 void stepBoard() {
@@ -152,7 +154,8 @@ int main(int argc, char** argv) {
         CHECK(runGattCommand(aifei::parseCommand("back").command, "22", link) == "ok");
         CHECK(runGattCommand(aifei::parseCommand("homescreen").command, "23", link) == "ok");
         CHECK(runGattCommand(aifei::parseCommand("press").command, "24", link) == "ok");
-        CHECK(mouse_buttons == MOUSE_LEFT);
+        CHECK(usb_touch_pressed);
+        CHECK(mouse_buttons == 0);
         CHECK(runGattCommand(aifei::parseCommand("reset").command, "25", link) == "ok");
         checkReleased();
         return 0;
@@ -447,7 +450,7 @@ int main(int argc, char** argv) {
         const uint32_t link = bleHid.ownerLink();
         CHECK(link != 0);
         CHECK(runGattCommand(aifei::parseCommand("press").command, "1", link) == "ok");
-        CHECK(mouse_buttons != 0);
+        CHECK(usb_touch_pressed);
         CHECK(BLEServer{}.disconnect(1));
         loop();
         checkReleased();
@@ -464,7 +467,7 @@ int main(int argc, char** argv) {
         CHECK(link != 0);
         bool disconnected = false;
         on_delay = [&] {
-            if (!disconnected && mouse_buttons != 0) {
+            if (!disconnected && usb_touch_pressed) {
                 disconnected = true;
                 BLEServer{}.disconnect(1);
             }
@@ -518,6 +521,102 @@ int main(int argc, char** argv) {
         CHECK(runGattCommand(aifei::parseGuardedCommand("move 10 0 10").command, "4", link) == "ok");
         CHECK(ble_sdk::mouse_reports.size() > beforeMove);
         CHECK(ble_sdk::mouse_reports.back()[0] == 0);
+        return 0;
+    }
+    if (scenario == "usb_abs_hold_and_swipe_interrupted_by_gatt_reset") {
+        setup();
+        usb_mounted = true;
+        usb_ready = true;
+        pairPhone(1);
+        ble_sdk::writeControl(std::string("hello ") + HID_TOKEN);
+        loop();
+        CHECK(ble_sdk::control_replies.back() == "ok hello");
+
+        // 1) In-flight usb_abs hold interrupted immediately by GATT reset.
+        ble_sdk::control_replies.clear();
+        bool holdResetQueued = false;
+        on_delay = [&] {
+            if (!holdResetQueued && usb_touch_pressed) {
+                holdResetQueued = true;
+                ble_sdk::writeControl("3 press");
+                ble_sdk::writeControl("2 reset");
+            }
+        };
+        const uint32_t holdStart = clock_ms;
+        ble_sdk::writeControl("1 in_mode usb_abs hold 8000 9000 5000");
+        loop();
+        on_delay = {};
+        CHECK(holdResetQueued);
+        CHECK(clock_ms - holdStart < 200);
+        CHECK(usb_abs_x == 8000 && usb_abs_y == 9000);
+        CHECK(ble_sdk::control_replies.size() == 3);
+        CHECK(ble_sdk::control_replies[0] == "3 err gesture busy");
+        CHECK(ble_sdk::control_replies[1] == "2 ok");
+        CHECK(ble_sdk::control_replies[2] == "1 err gesture interrupted");
+        checkReleased();
+
+        // 2) In-flight usb_abs swipe interrupted mid-trajectory by GATT reset.
+        ble_sdk::control_replies.clear();
+        bool swipeResetQueued = false;
+        on_delay = [&] {
+            if (!swipeResetQueued && usb_touch_pressed && usb_abs_x > 1000) {
+                swipeResetQueued = true;
+                ble_sdk::writeControl("5 ping");
+                ble_sdk::writeControl("6 reset");
+            }
+        };
+        const uint32_t swipeStart = clock_ms;
+        ble_sdk::writeControl("4 in_mode usb_abs swipe 1000 2000 20000 25000 2000");
+        loop();
+        on_delay = {};
+        CHECK(swipeResetQueued);
+        CHECK(clock_ms - swipeStart < 400);
+        CHECK(usb_abs_x > 1000 && usb_abs_x < 20000);
+        CHECK(usb_abs_y > 2000 && usb_abs_y < 25000);
+        CHECK(ble_sdk::control_replies.size() == 3);
+        CHECK(ble_sdk::control_replies[0] == "5 err gesture busy");
+        CHECK(ble_sdk::control_replies[1] == "6 ok");
+        CHECK(ble_sdk::control_replies[2] == "4 err gesture interrupted");
+        checkReleased();
+
+        // 3) Separated wheel channel (id=12) must not clear held USB touch state (id=10).
+        const int wheelsBefore = usb_wheel_reports;
+        ble_sdk::writeControl("7 press");
+        ble_sdk::writeControl("8 scroll -3 0");
+        loop();
+        CHECK(usb_touch_pressed);
+        CHECK(usb_wheel_reports == wheelsBefore + 1);
+        CHECK(usb_wheel_delta == -3);
+        CHECK(usb_wheel_buttons == 0);
+        ble_sdk::writeControl("9 reset");
+        loop();
+        checkReleased();
+        return 0;
+    }
+    if (scenario == "usb_abs_gatt_idle_timeout_releases_touch") {
+        setup();
+        usb_mounted = true;
+        usb_ready = true;
+        pairPhone(1);
+        ble_sdk::writeControl(std::string("hello ") + HID_TOKEN);
+        loop();
+        CHECK(ble_sdk::control_replies.back() == "ok hello");
+
+        ble_sdk::writeControl("1 in_mode usb_abs press");
+        loop();
+        CHECK(ble_sdk::control_replies.back() == "1 ok");
+        CHECK(usb_touch_pressed);
+
+        // Keep BLE link active past kGattSessionTimeoutMs (10s) and verify loop() releases USB touch.
+        clock_ms += aifei::kGattSessionTimeoutMs + 1;
+        loop();
+        checkReleased();
+        CHECK(bleHid.ownerLink() != 0);
+
+        ble_sdk::writeControl("2 ping");
+        loop();
+        CHECK(ble_sdk::control_replies.back() == "err auth");
+        checkReleased();
         return 0;
     }
     if (scenario == "unified_ble_home_and_move_interrupted_by_gatt_reset") {
@@ -1109,7 +1208,7 @@ int main(int argc, char** argv) {
         auto waiting = connect();
         CHECK(waiting->connected);
         CHECK(previous->connected);
-        CHECK(mouse_buttons && consumer_pressed);
+        CHECK(usb_touch_pressed && consumer_pressed);
         previous->input += "1 ping\n";
         loop();
         CHECK(previous->replied("1 ok"));
@@ -1118,14 +1217,14 @@ int main(int argc, char** argv) {
         CHECK(rejected->replied("err auth"));
         CHECK(!rejected->connected);
         CHECK(previous->connected);
-        CHECK(mouse_buttons && consumer_pressed);
+        CHECK(usb_touch_pressed && consumer_pressed);
     } else if (scenario == "auth_timeout") {
         auto waiting = connect();
         clock_ms += 3000;
         loop();
         CHECK(!waiting->connected);
         CHECK(previous->connected);
-        CHECK(mouse_buttons && consumer_pressed);
+        CHECK(usb_touch_pressed && consumer_pressed);
     } else if (scenario == "verified_handover") {
         previous->input += "1 press_for 60000\n2 pi";
         loop();

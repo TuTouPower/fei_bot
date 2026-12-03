@@ -70,6 +70,10 @@ long constrain(T value, U low, V high) { return std::clamp<long>(value, low, hig
 
 inline bool usb_ready = true;
 inline uint8_t mouse_buttons;
+inline bool usb_touch_pressed;
+inline uint8_t usb_wheel_buttons;
+inline int usb_wheel_reports;
+inline int8_t usb_wheel_delta;
 inline int usb_abs_x;
 inline int usb_abs_y;
 inline int usb_abs_presses;
@@ -107,7 +111,9 @@ public:
         if (!connected()) return;
         connection_->output.push_back(reply);
         if (reply == "ok hello") {
-            connection_->hello_ack_with_input = mouse_buttons || keyboard_pressed || consumer_pressed;
+            connection_->hello_ack_with_input =
+                usb_touch_pressed || usb_wheel_buttons || mouse_buttons || keyboard_pressed ||
+                consumer_pressed || touch_pressed;
         }
     }
 
@@ -156,7 +162,7 @@ inline struct {
 inline bool usb_mounted = true;
 inline bool tud_mounted() { return usb_mounted; }
 inline bool tud_suspended() { return !usb_ready; }
-inline bool tud_hid_n_ready(uint8_t) { return usb_ready; }
+inline bool tud_hid_n_ready(uint8_t) { return usb_mounted && usb_ready; }
 inline int usb_wakeups = 0;
 inline std::function<void()> on_usb_wakeup;
 inline void tud_remote_wakeup() {
@@ -326,19 +332,27 @@ inline int esp_partition_read(const esp_partition_t*, size_t, void* dst, size_t 
 }
 
 struct USBHIDDevice {
+    virtual ~USBHIDDevice() = default;
     virtual uint16_t _onGetDescriptor(uint8_t*) = 0;
+    virtual uint16_t _onGetFeature(uint8_t, uint8_t*, uint16_t) { return 0; }
 };
 struct USBHID {
     void addDevice(USBHIDDevice*, size_t) {}
     void begin() {}
-    void SendReport(uint8_t, uint8_t* bytes, size_t size) {
-        if (!usb_ready) return;
-        mouse_buttons = bytes[0];
-        if (size == 6) {
-            if (bytes[0] & 1) ++usb_abs_presses;
-            usb_abs_x = bytes[1] | (static_cast<int>(bytes[2]) << 8);
-            usb_abs_y = bytes[3] | (static_cast<int>(bytes[4]) << 8);
+    bool SendReport(uint8_t id, const void* raw, size_t size) {
+        if (!tud_hid_n_ready(0) || !raw) return false;
+        const auto* bytes = static_cast<const uint8_t*>(raw);
+        if (id == 10 && size == 7) {
+            usb_touch_pressed = (bytes[0] & 0x01) != 0;
+            if (usb_touch_pressed) ++usb_abs_presses;
+            usb_abs_x = bytes[2] | (static_cast<int>(bytes[3]) << 8);
+            usb_abs_y = bytes[4] | (static_cast<int>(bytes[5]) << 8);
+        } else if (id == 12 && size == 4) {
+            usb_wheel_buttons = bytes[0];
+            usb_wheel_delta = static_cast<int8_t>(bytes[3]);
+            ++usb_wheel_reports;
         }
+        return true;
     }
 };
 struct USBHIDMouse {

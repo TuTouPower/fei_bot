@@ -26,10 +26,10 @@
 
 <!-- /规范 -->
 
-- [ ] AC-001：合一固件有线 USB 绝对指针改用标准 HID Digitizer 触控屏报告（支持按下、移动、长按、滑动与抬起），在全范围 `0..32767` 坐标下输出符合直驱触控屏语义的报告，且全程不注册任何实体键盘描述符。
-- [ ] AC-002：有线 USB 垂直滚轮在独立鼠标/滚轮通道工作且不导致主触控屏设备被归类为旋钮；有线水平滚动与 `type`/`key` 维持既有显式错误返回契约；急停、会话超时、模式切换与 USB 挂起唤醒后全部触点与按键均可靠释放。
-- [ ] AC-003：宿主固件单测、协议单测、Android 单测及真实 ESP32-S3 合一固件编译全部通过，覆盖触控报告序列、坐标边界、长按/滑动中断释放、滚轮路径及无键盘不变量。
-- [ ] [deploy] AC-004：在魅族 20 物理接入 ESP32-S3 原生 USB OTG 口实测：系统枚举为外接直驱触控屏（非 `ROTARY_ENCODER`）且维持 `-keyb/v/h`（软键盘正常弹出）；有线 `usb_abs` 对目标点点击与滑动在测试画板精准命中且 `flags=0`；急停可即时中断长按并释放触点。
+- [x] AC-001：合一固件有线 USB 绝对指针改用标准 HID Digitizer 触控屏报告（支持按下、移动、长按、滑动与抬起），在全范围 `0..32767` 坐标下输出符合直驱触控屏语义的报告，且全程不注册任何实体键盘描述符。
+- [x] AC-002：有线 USB 垂直滚轮在独立鼠标/滚轮通道工作且不导致主触控屏设备被归类为旋钮；有线水平滚动与 `type`/`key` 维持既有显式错误返回契约；急停、会话超时、模式切换与 USB 挂起唤醒后全部触点与按键均可靠释放。
+- [x] AC-003：宿主固件单测、协议单测、Android 单测及真实 ESP32-S3 合一固件编译全部通过，覆盖触控报告序列、坐标边界、长按/滑动中断释放、滚轮路径及无键盘不变量。
+- [x] [deploy] AC-004：在魅族 20 物理接入 ESP32-S3 原生 USB OTG 口实测：系统枚举为外接直驱触控屏（非 `ROTARY_ENCODER`）且维持 `-keyb/v/h`（软键盘正常弹出）；有线 `usb_abs` 对目标点点击与滑动在测试画板精准命中且 `flags=0`；急停可即时中断长按并释放触点。
 
 ### 可测试性声明
 
@@ -44,7 +44,7 @@
 
 ## 上下文区
 
-- 关联 spec：`docs/specs/standalone_voice_assistant.md`
+- 关联 spec：docs/specs/standalone_voice_assistant.md
 - 来源：`docs/findings/d007_meizu_usb_abs_mouse_rotary_encoder.md`（2026-12-03 魅族 20 真机实测确认），关联 `p033`、`p036`。
 
 ### 有意不测
@@ -64,7 +64,7 @@
 
 <!-- /规范 -->
 
-- Android `EventHub` 对同一 USB 复合接口下 Digitizer Touch Screen 与独立滚轮报告的分类及 `-keyb/v/h` 行为：`UNVERIFIED-SPIKE`，需在实现并刷入实验固件后于魅族 20 真机物理插线通过 `dumpsys input`、`dumpsys activity` 与 `TestInputProbeActivity` 实测确认（按用户安排置于最终插线验证阶段）。
+- 已核实（2026-12-04 魅族 20 物理接 ESP32-S3 原生 USB OTG 实测）：在同一复合 USB HID 接口下，主触控设备（`Espressif Systems ESP32S3_DEV` `/dev/input/event9`）被 `EventHub`/`dumpsys input` 识别为 `Classes: TOUCH | TOUCH_MT | EXTERNAL`、`INPUT_PROP_DIRECT`、`ABS_MT_SLOT: min=0, max=1`、`Touch Input Mapper (mode - DIRECT)`、`DeviceType: TOUCH_SCREEN`、`X: 0..1079.967, Y: 0..2399.927` 且无 `ROTARY_ENCODER`；独立 `Consumer Control` 鼠标物理滚轮通道（`/dev/input/event10`）识别为 `Classes: CURSOR | EXTERNAL`、`Sources: MOUSE`、`HaveVWheel: true`，在 `TestListActivity` 发送 `scroll -5 0` 从 `条目 01..19` 正常滚至 `条目 09..28`；`dumpsys activity | grep mGlobalConfiguration` 维持 `-keyb/v/h`，点击 `MainActivity` 普通输入框 `etQuickGoal` 后搜狗软键盘正常弹出（`mInputShown=true`、`mIsInputViewShown=true`）；`TestInputProbeActivity` 实测 `tap`/`swipe` 全程 `source=TOUCHSCREEN (0x1002)`、`tool=FINGER`、`flags=0`（22 帧 `MOVE` 在 `350 ms` 内 `y` 恒为 `421.5888671875`），`TestCanvasActivity` 滑动命中 `手势：画线 / 笔画：1`，`hold_reset` 急停在 `51ms` 中断 5s 长按并发送 `UP`，`scroll 0 3` 显式返回 `err scroll horizontal unsupported in absolute mode`。
 
 ### 风险与回退
 
