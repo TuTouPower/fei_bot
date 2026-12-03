@@ -79,7 +79,7 @@ class VoiceScopeSettingsUiTest {
     }
 
     @Test
-    fun `settings activity defaults to daily scope mode and muted steps, and persists toggling to dev-test with step voice`() {
+    fun `settings exposes daily defaults and reloads the committed dev-test and speech preferences`() {
         val secrets = MemorySecrets()
         AgentSettingsActivity.secretStoreFactory = { secrets }
 
@@ -98,8 +98,14 @@ class VoiceScopeSettingsUiTest {
         act1.findViewById<EditText>(R.id.etVlmBase).setText("https://vlm.example.com")
         act1.findViewById<EditText>(R.id.etVlmKey).setText("vlm-secret")
         act1.findViewById<EditText>(R.id.etVlmModel).setText("vlm-1")
-        act1.findViewById<Button>(R.id.btnSaveConfig).performClick()
-
+        val save = act1.findViewById<Button>(R.id.btnSaveConfig)
+        save.performClick()
+        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(3)
+        while (!save.isEnabled && System.nanoTime() < deadline) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(5)
+        }
+        assertTrue("保存应完成", save.isEnabled)
         val reloaded = LocalAgentStore(RuntimeEnvironment.getApplication(), secrets).loadConfig()
         assertEquals(AgentScopeMode.DEV_TEST, reloaded.scopeMode)
         assertTrue(reloaded.announceSteps)

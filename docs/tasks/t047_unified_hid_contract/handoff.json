@@ -1,0 +1,15 @@
+{
+  "tid": "t047",
+  "attempt": 1,
+  "execution_id": "e4e696fc2dba4562a9209dcbd855b365",
+  "status": "done",
+  "branch": "t047_unified_hid_contract",
+  "base_sha": "07dc72e11e9aa179f01c239b7088dbe18283117c",
+  "spec_source_sha": "fe71c6b6ece1204242c4262b8f62eda3c879f7a6",
+  "tests": "`python3 -m py_compile scripts/*.py tests/e2e/*.py`、`pytest tests/unit -q`（460 passed）、`./src/gradlew -p src :app:testDebugUnitTest :testapp:testDebugUnitTest :testapp:processReleaseMainManifest assembleDebug lintDebug --console=plain`（`:app` 214 passed、`:testapp` 19 passed，assembleDebug/lintDebug/release manifest 全绿）、`pytest .repo_template/tests -q -m contract`（393 passed, 1 skipped）、`arduino-cli compile` ESP32-S3 合一固件（`ENABLE_WIFI_DEBUG=0 ENABLE_VOICE=1` 编译通过）、`git diff --check` 无输出。",
+  "blackbox": "当前真机锁屏不可交互，按 `docs/blueprint/testing.md` 设备不可用分支完成全量软件门禁与 `pytest tests/unit/test_e2e_regression.py -q`（包含在 460 passed 中）。",
+  "review": "Round 1 发现（代码 6 条、测试 5 条）已全部根因修复并重验；Round 2 双轴独立复审（[`review_code.md`](review_code.md)、[`review_test.md`](review_test.md)）均 PASS（零 finding，`reviewed_scope: f8995f5a2da64c06`，4/4 `TICK-VALID`）。",
+  "review_scope": "f8995f5a2da64c06",
+  "pending": [],
+  "findings": []
+}

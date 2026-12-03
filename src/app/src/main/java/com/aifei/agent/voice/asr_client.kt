@@ -1,5 +1,7 @@
 package com.aifei.agent.voice
 
+import com.aifei.agent.agent.AgentConfig
+import com.aifei.agent.agent.HardStopController
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
@@ -30,27 +32,18 @@ internal data class AsrConfig(
         else -> null
     }
 
-    fun endpoint(): String {
-        val trimmed = baseUrl.trimEnd('/')
-        return if (trimmed.endsWith("/v1")) {
-            "$trimmed/audio/transcriptions"
-        } else {
-            "$trimmed/v1/audio/transcriptions"
-        }
-    }
+    fun endpoint(): String = AgentConfig.endpoint(baseUrl, "/v1/audio/transcriptions")
 }
 
 internal class AsrClient(
     private val config: AsrConfig,
-    client: OkHttpClient = OkHttpClient.Builder()
-        .callTimeout(config.timeoutMs, TimeUnit.MILLISECONDS)
-        .build()
+    private val client: OkHttpClient = defaultHttpClient(config.timeoutMs),
+    private val stop: HardStopController? = null,
 ) {
-    private val client: OkHttpClient = client
-
     fun transcribe(wav: ByteArray): AsrResult {
         config.validationError()?.let { return AsrResult.Failure(it) }
         if (wav.isEmpty()) return AsrResult.Failure(AsrError.EMPTY_TEXT, "空音频")
+        if (stop?.isStopped() == true) return AsrResult.Failure(AsrError.TRANSPORT_ERROR, "已取消")
 
         val form = MultipartBody.Builder().setType(MultipartBody.FORM)
             .addFormDataPart("model", config.model)
@@ -65,8 +58,11 @@ internal class AsrClient(
             .post(form)
             .build()
 
+        val call = client.newCall(request)
+        val cancel = { call.cancel() }
+        stop?.register(cancel)
         return try {
-            client.newCall(request).execute().use { response ->
+            call.execute().use { response ->
                 if (!response.isSuccessful) {
                     return AsrResult.Failure(AsrError.HTTP_ERROR, response.code.toString())
                 }
@@ -79,6 +75,14 @@ internal class AsrClient(
             AsrResult.Failure(AsrError.TRANSPORT_ERROR, e.message)
         } catch (_: JSONException) {
             AsrResult.Failure(AsrError.HTTP_ERROR, "响应不是合法 JSON")
+        } finally {
+            stop?.unregister(cancel)
         }
+    }
+
+    companion object {
+        fun defaultHttpClient(timeoutMs: Long = 30_000L): OkHttpClient = OkHttpClient.Builder()
+            .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .build()
     }
 }

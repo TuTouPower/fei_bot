@@ -10,9 +10,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 /** OpenAI-compatible multimodal client; parsing and normalization live in VlmProtocol. */
 internal class VlmClient(
     private val config: AgentConfig,
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .callTimeout(30, TimeUnit.SECONDS)
-        .build(),
+    private val client: OkHttpClient = defaultHttpClient(),
     private val stop: HardStopController? = null,
 ) {
     fun decide(
@@ -23,8 +21,11 @@ internal class VlmClient(
         step: Int,
         frameSeq: Long,
     ): Decision {
+        if (frame.width <= 0 || frame.height <= 0) {
+            return Decision(error = "invalid_frame_geometry")
+        }
         val body = VlmRequestBuilder.build(
-            config, goal, AgentFrameView(frame.jpegBase64, 0, 0), observation, memory, step, frameSeq
+            config, goal, AgentFrameView(frame.jpegBase64, frame.width, frame.height), observation, memory, step, frameSeq
         )
         val request = Request.Builder()
             .url(config.vlmEndpoint())
@@ -46,7 +47,11 @@ internal class VlmClient(
         }
     }
 
-    private companion object {
-        val JSON = "application/json; charset=utf-8".toMediaType()
+    companion object {
+        private val JSON = "application/json; charset=utf-8".toMediaType()
+
+        fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .callTimeout(30, TimeUnit.SECONDS)
+            .build()
     }
 }

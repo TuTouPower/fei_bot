@@ -125,3 +125,57 @@ def test_router_segmented_ime_aborts_atomically_when_ascii_sender_missing():
     with pytest.raises(ChineseInputError, match="键盘"):
         router.dispatch("中文abc")
     assert sent_ime == []
+
+
+def test_lookup_pinyin_prefers_pypinyin_over_builtin_map(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    from chinese_input import COMMON_PINYIN_MAP, lookup_pinyin
+
+    assert "测" in COMMON_PINYIN_MAP
+    calls = []
+
+    def fake_lazy_pinyin(char, style=None):
+        calls.append((char, style))
+        return ["liboverride"] if char == "测" else [char]
+
+    fake_pypinyin = SimpleNamespace(
+        Style=SimpleNamespace(NORMAL="normal"),
+        lazy_pinyin=fake_lazy_pinyin,
+    )
+    monkeypatch.setitem(sys.modules, "pypinyin", fake_pypinyin)
+    assert lookup_pinyin("测") == "liboverride"
+    assert calls == [("测", "normal")]
+    # When pypinyin is installed and returns non-ASCII for a char, do not silently fall back to COMMON_PINYIN_MAP
+    assert lookup_pinyin("试") is None
+
+    sent_ascii = []
+    sent_keys = []
+    router = ChineseInputRouter(
+        ascii_sender=sent_ascii.append,
+        key_sender=sent_keys.append,
+        strategy="ime_pinyin",
+    )
+    assert router.dispatch("测") == "ime_pinyin"
+    assert sent_ascii == ["liboverride"]
+    assert sent_keys == ["space"]
+
+
+def test_lookup_pinyin_falls_back_to_builtin_map_only_when_pypinyin_unavailable(monkeypatch):
+    import builtins
+    import sys
+
+    from chinese_input import lookup_pinyin
+
+    monkeypatch.delitem(sys.modules, "pypinyin", raising=False)
+    real_import = builtins.__import__
+
+    def fail_pypinyin(name, *args, **kwargs):
+        if name == "pypinyin":
+            raise ImportError("no pypinyin")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fail_pypinyin)
+    assert lookup_pinyin("测") == "ce"
+    assert lookup_pinyin("龘") is None

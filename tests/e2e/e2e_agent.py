@@ -4,7 +4,6 @@ import json
 import os
 import re
 import shlex
-import shutil
 import socket
 import subprocess
 import sys
@@ -17,39 +16,39 @@ from urllib.parse import urlsplit
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT = SCRIPT_DIR.parents[1]
 SCRIPTS_DIR = ROOT / "scripts"
-sys.path.insert(0, str(SCRIPTS_DIR))
+for _path in (SCRIPTS_DIR, SCRIPT_DIR):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
 
-import agent_runtime
 import screen_receiver
-from agent_runtime import (
+from adb_common import AdbBase, parse_foreground_package
+from agent_runtime import AgentRuntime, RuntimeConfig
+from agent_runtime_common import (
     ACCESSIBILITY,
     ACCESSIBILITY_LABEL,
     APP,
-    APP_ALIASES,
     MAIN_ACTIVITY,
-    SYSTEM_PROMPT,
     TEST_APP,
     TEST_HOME,
-    AgentRuntime,
     AgentRuntimeError,
-    ObservationHook,
-    RuntimeConfig,
-    UiObservation,
-    WorkBuddyClient,
-    clamp_int,
-    describe,
-    element_signature,
-    execute_action as execute,
-    format_elements,
-    input_text_allowed,
     load_properties,
-    normalize_decision,
+)
+from agent_runtime_model import WorkBuddyClient, workbuddy_config
+from agent_runtime_observation import (
+    ObservationHook,
+    UiObservation,
+    input_text_allowed,
     package_allowed,
-    parse_decision,
-    workbuddy_config,
+    resolve_app_candidates,
 )
 from chinese_input import ChineseInputError, ChineseInputRouter
-from hid_client import BridgeError, HidBridge, RelativePointer
+from hid_client import (
+    ABSOLUTE_HID_MODES,
+    BridgeError,
+    HidBridge,
+    RelativePointer,
+    parse_hid_status,
+)
 
 STATE_DIR = ROOT / ".gradle" / "screen_receiver"
 E2E_DIR = ROOT / ".gradle" / "e2e"
@@ -141,29 +140,9 @@ def pairing_config(state_dir):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-class Adb:
+class Adb(AdbBase):
     def __init__(self, serial=None):
-        self.binary = shutil.which("adb") or "/opt/homebrew/bin/adb"
-        self.serial = serial or os.environ.get("ANDROID_SERIAL")
-
-    def run(self, *args, timeout=30, check=True):
-        command = [self.binary]
-        if self.serial:
-            command.extend(["-s", self.serial])
-        command.extend(args)
-        try:
-            result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
-        except subprocess.TimeoutExpired as error:
-            raise E2EError(f"adb 命令超时: {' '.join(args)}") from error
-        if check and result.returncode != 0:
-            raise E2EError(result.stderr.strip() or result.stdout.strip() or f"adb 命令失败: {' '.join(args)}")
-        return result.stdout
-
-    def shell(self, command, timeout=30, check=True):
-        return self.run("shell", command, timeout=timeout, check=check)
-
-    def shell_text(self, command, timeout=30, check=True):
-        return self.shell(command, timeout=timeout, check=check).strip()
+        super().__init__(serial=serial, error_cls=E2EError)
 
     def require_device(self):
         state = self.run("get-state").strip()
@@ -189,15 +168,6 @@ class Adb:
                 return
             time.sleep(0.3)
         raise E2EError("测试 App 未能进入前台")
-
-    @staticmethod
-    def _parse_focus(window):
-        for line in window.splitlines():
-            if "mCurrentFocus=" in line or "mFocusedApp=" in line:
-                match = re.search(r"u0 ([A-Za-z0-9._]+)/", line)
-                if match:
-                    return match.group(1)
-        return "unknown"
 
     @staticmethod
     def _parse_unlocked(power, window):
@@ -253,23 +223,19 @@ class Adb:
 
     def tap(self, nx, ny, width, height):
         x, y = self.pixel(nx, ny, width, height)
-        self.shell(f"input tap {x} {y}")
+        self.tap_pixel(x, y)
 
     def long_press(self, nx, ny, width, height):
         x, y = self.pixel(nx, ny, width, height)
-        self.shell(f"input swipe {x} {y} {x} {y} 650")
+        self.swipe_pixel(x, y, x, y, 650)
 
     def swipe(self, nx, ny, nx2, ny2, duration, width, height):
         x1, y1 = self.pixel(nx, ny, width, height)
         x2, y2 = self.pixel(nx2, ny2, width, height)
-        self.shell(f"input swipe {x1} {y1} {x2} {y2} {duration}")
+        self.swipe_pixel(x1, y1, x2, y2, duration)
 
     def _send_testapp_text(self, text):
-        self.shell(
-            f"am broadcast -a com.aifei.testapp.action.SET_TEXT "
-            f"-n {TEST_APP}/.TestTextReceiver --es text {shlex.quote(text)}",
-            check=False,
-        )
+        self.send_testapp_text(text, check=False)
 
     def input_text(self, text):
         if not text:
@@ -278,7 +244,7 @@ class Adb:
         if not input_text_allowed(package):
             raise E2EError(f"拒绝向 {package} 输入文字，仅测试 App 允许输入")
         router = ChineseInputRouter(
-            ascii_sender=lambda chunk: self.shell("input text " + shlex.quote(chunk.replace(" ", "%s"))),
+            ascii_sender=self.input_ascii_text,
             key_sender=lambda combo: self.key({"space": "KEYCODE_SPACE", "enter": "KEYCODE_ENTER"}.get(combo, "KEYCODE_SPACE")),
             testapp_sender=self._send_testapp_text,
             strategy="auto",
@@ -289,7 +255,7 @@ class Adb:
             raise E2EError(str(error)) from error
 
     def key(self, code):
-        self.shell(f"input keyevent {code}")
+        self.keyevent(code)
 
     def home(self):
         self.key("KEYCODE_HOME")
@@ -301,7 +267,7 @@ class Adb:
         self.key("KEYCODE_APP_SWITCH")
 
     def open_app(self, name):
-        candidates = agent_runtime.resolve_app_candidates(name)
+        candidates = resolve_app_candidates(name)
         if not candidates:
             raise E2EError(f"没有「{name}」的包名映射")
         for package in candidates:
@@ -316,9 +282,6 @@ class Adb:
                 return
         raise E2EError(f"未安装应用「{name}」")
 
-    def current_package(self):
-        return self._parse_focus(self.shell_text("dumpsys window"))
-
     def ui_state(self):
         power = self.shell_text("dumpsys power")
         window = self.shell_text("dumpsys window")
@@ -327,7 +290,7 @@ class Adb:
         if unlocked is None or size is None:
             raise E2EError("无法从 dumpsys 解析锁屏或屏幕几何，拒绝在无法复核时下发动作")
         return UiObservation(
-            package=self._parse_focus(window),
+            package=parse_foreground_package(window),
             unlocked=unlocked,
             width=size[0],
             height=size[1],
@@ -361,7 +324,7 @@ class Adb:
             if bounds and self.current_package() == APP:
                 left, top, right, bottom = map(int, bounds.groups())
                 if left < right and top < bottom:
-                    self.shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
+                    self.tap_pixel((left + right) // 2, (top + bottom) // 2)
                     return
             break
         raise E2EError(missing)
@@ -380,80 +343,87 @@ class Adb:
         self.rebind_accessibility()
 
 
-def _parse_hid_status(bridge):
+def _read_hid_status(bridge):
     try:
-        status = bridge.status()
+        info = parse_hid_status(bridge.status())
     except (BridgeError, OSError, ValueError) as error:
-        raise E2EError(f"无法读取 HID 固件模式: {error}") from error
-    mode = status.get("mode") if isinstance(status, dict) else None
-    mode_map = {
-        "abs": "abs",
-        "usb_abs": "abs",
-        "ble_abs": "abs",
-        "rel": "rel",
-        "ble_rel": "rel",
-    }
-    if not isinstance(mode, str) or mode not in mode_map:
-        raise E2EError(f"HID 固件模式无法识别: {status!r}")
-    keyboard_enabled = status.get("keyboard", True) is not False
-    return mode_map[mode], keyboard_enabled
-
-
-def hid_firmware_mode(bridge):
-    mode, _ = _parse_hid_status(bridge)
-    return mode
+        raise E2EError(f"无法读取或校验 HID 固件状态: {error}") from error
+    if not info["path_guard"]:
+        raise E2EError("HID 固件不支持路径保护（path_guard=false），拒绝执行")
+    return info
 
 
 class HidGestures:
     def __init__(self, adb, bridge):
         self.adb = adb
         self.bridge = bridge
-        self.mode, self.keyboard_enabled = _parse_hid_status(bridge)
+        info = _read_hid_status(bridge)
+        self.mode = info["mode"]
+        self.keyboard_enabled = info["keyboard"]
         self._relative: RelativePointer | None = None
-        if self.keyboard_enabled:
-            self.router = ChineseInputRouter(
-                ascii_sender=bridge.type_text,
-                key_sender=lambda combo: bridge.send(f"key {combo}"),
-                testapp_sender=adb._send_testapp_text,
+
+    def _refresh_status(self):
+        info = _read_hid_status(self.bridge)
+        if info["mode"] != self.mode:
+            self._relative = None
+        self.mode = info["mode"]
+        self.keyboard_enabled = info["keyboard"]
+        return info
+
+    def _router_for(self, keyboard_enabled):
+        if keyboard_enabled:
+            return ChineseInputRouter(
+                ascii_sender=self.bridge.type_text,
+                key_sender=lambda combo: self.bridge.send(f"key {combo}"),
+                testapp_sender=self.adb._send_testapp_text,
                 strategy="auto",
             )
-        else:
-            self.router = ChineseInputRouter(
-                ascii_sender=None,
-                key_sender=None,
-                testapp_sender=adb._send_testapp_text,
-                strategy="testapp_broadcast",
-            )
+        return ChineseInputRouter(
+            ascii_sender=None,
+            key_sender=None,
+            testapp_sender=self.adb._send_testapp_text,
+            strategy="testapp_broadcast",
+        )
 
-    def _pointer(self, width, height):
-        if self._relative is None or (self._relative.width, self._relative.height) != (int(width), int(height)):
-            self._relative = RelativePointer(self.bridge, width=width, height=height)
+    def _pointer(self, width, height, mode):
+        if (
+            self._relative is None
+            or (self._relative.width, self._relative.height) != (int(width), int(height))
+            or self._relative.guarded_mode != mode
+        ):
+            self._relative = RelativePointer(
+                self.bridge, width=width, height=height, guarded_mode=mode
+            )
         return self._relative
 
     def tap(self, nx, ny, width, height):
-        if self.mode == "rel":
-            self._pointer(width, height).tap(nx, ny)
+        mode = self._refresh_status()["mode"]
+        if mode in ABSOLUTE_HID_MODES:
+            self.bridge.tap(nx, ny, mode=mode)
         else:
-            self.bridge.tap(nx, ny)
+            self._pointer(width, height, mode).tap(nx, ny)
 
     def long_press(self, nx, ny, width, height):
-        if self.mode == "rel":
-            self._pointer(width, height).hold(nx, ny, 650)
+        mode = self._refresh_status()["mode"]
+        if mode in ABSOLUTE_HID_MODES:
+            self.bridge.hold(nx, ny, 650, mode=mode)
         else:
-            self.bridge.hold(nx, ny, 650)
+            self._pointer(width, height, mode).hold(nx, ny, 650)
 
     def swipe(self, nx, ny, nx2, ny2, duration, width, height):
-        if self.mode == "rel":
-            self._pointer(width, height).swipe(nx, ny, nx2, ny2, duration)
+        mode = self._refresh_status()["mode"]
+        if mode in ABSOLUTE_HID_MODES:
+            self.bridge.swipe(nx, ny, nx2, ny2, duration, mode=mode)
         else:
-            self.bridge.swipe(nx, ny, nx2, ny2, duration)
+            self._pointer(width, height, mode).swipe(nx, ny, nx2, ny2, duration)
 
     def input_text(self, text):
         package = self.adb.current_package()
         if not input_text_allowed(package):
             raise E2EError(f"拒绝向 {package} 输入文字，仅测试 App 允许输入")
+        keyboard_enabled = self._refresh_status()["keyboard"]
         try:
-            self.router.dispatch(text, package=package)
+            self._router_for(keyboard_enabled).dispatch(text, package=package)
         except ChineseInputError as error:
             raise E2EError(str(error)) from error
 
@@ -626,7 +596,7 @@ def _release_execution_resources(adb, bridge, receiver, *, keep_sharing):
     return failures
 
 
-def execute_goal(args, *, on_observation: ObservationHook | None = None, finish_reply_only: bool = False):
+def execute_goal(args, *, on_observation: ObservationHook | None = None):
     adb = Adb(args.serial)
     base, key, model = workbuddy_config()
     adb.require_device()
@@ -677,7 +647,6 @@ def execute_goal(args, *, on_observation: ObservationHook | None = None, finish_
                 max_recoveries=args.max_recoveries,
                 vision_only=args.vision_only,
                 allow_risky=args.allow_risky,
-                finish_reply_only=finish_reply_only,
             ),
             on_step=_print_step,
             on_observation=on_observation,

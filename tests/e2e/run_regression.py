@@ -15,7 +15,9 @@ for path in (SCRIPTS_DIR, SCRIPT_DIR):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
-from agent_runtime import AgentRuntimeError, ObservationHook, RunResult, TEST_APP, UiObservation
+from agent_runtime import RunResult
+from agent_runtime_common import TEST_APP, AgentRuntimeError
+from agent_runtime_observation import ObservationHook, UiObservation
 from e2e_agent import STATE_DIR, E2EAbort, common_fault_message, execute_goal
 from hid_client import BridgeError
 
@@ -118,7 +120,15 @@ def _test_app_evidence(state: UiObservation, elements: list[dict[str, Any]]) -> 
     }
 
 
-def _oracle_failure(scenario: RegressionScenario, observations: list[PageEvidence], reply: str) -> str:
+def _explicit_finish_reply(run_result: RunResult) -> str:
+    """提取纯视觉回归所需的显式 finish reply（不接受 thought 回退）。"""
+    for record in reversed(run_result.history):
+        if record.action == "finish":
+            return record.reply
+    return run_result.reply
+
+
+def _oracle_failure(scenario: RegressionScenario, observations: list[PageEvidence], run_result: RunResult) -> str:
     if scenario.name not in (MULTI_PAGE, VISION_LIST):
         return "场景未配置独立验收判据"
 
@@ -137,7 +147,7 @@ def _oracle_failure(scenario: RegressionScenario, observations: list[PageEvidenc
 
     if not HOME <= observations[-1]:
         return "未观察到最终首页"
-    if scenario.name == VISION_LIST and reply != LIST_TITLE:
+    if scenario.name == VISION_LIST and _explicit_finish_reply(run_result) != LIST_TITLE:
         return f"模型未汇报观察到的列表标题「{LIST_TITLE}」"
     return ""
 
@@ -161,7 +171,7 @@ def run_scenarios(
             status = run_result.status
             reason = run_result.blocked_reason
             if status == "finished":
-                reason = _oracle_failure(scenario, observations, run_result.reply)
+                reason = _oracle_failure(scenario, observations, run_result)
                 if reason:
                     status = "oracle_failed"
             duration_ms = round((time.monotonic() - started) * 1000)
@@ -244,7 +254,6 @@ def _device_runner_factory(args: argparse.Namespace) -> Callable[[RegressionScen
         return execute_goal(
             run_args,
             on_observation=observe,
-            finish_reply_only=scenario.name == VISION_LIST,
         )
 
     return _run

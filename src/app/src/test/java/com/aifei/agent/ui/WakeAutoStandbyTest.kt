@@ -9,6 +9,7 @@ import android.os.Looper
 import android.widget.Button
 import android.widget.TextView
 import com.aifei.agent.R
+import com.aifei.agent.agent.InMemorySecretStore
 import com.aifei.agent.net.ReceiverPairing
 import com.aifei.agent.service.AiFeiAccessibilityService
 import com.aifei.agent.service.StopSharingReceiver
@@ -40,6 +41,8 @@ class WakeAutoStandbyTest {
 
     @Before
     fun pairTestReceiver() {
+        val secrets = InMemorySecretStore()
+        MainActivity.secretStoreFactory = { secrets }
         val cert = checkNotNull(javaClass.getResourceAsStream("/share_test_cert.pem"))
             .bufferedReader().use { it.readText() }
         val token = ByteArray(32).also { SecureRandom().nextBytes(it) }
@@ -54,6 +57,7 @@ class WakeAutoStandbyTest {
 
     @After
     fun destroyService() {
+        MainActivity.secretStoreFactory = null
         service?.destroy()
         idle()
     }

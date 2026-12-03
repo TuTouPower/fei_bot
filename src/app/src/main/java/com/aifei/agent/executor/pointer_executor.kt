@@ -5,7 +5,6 @@ import com.aifei.agent.bridge.HidMode
 import com.aifei.agent.bridge.HidProtocol
 import kotlin.math.abs
 import kotlin.math.ceil
-import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 class ExecutorAborted(message: String) : Exception(message)
@@ -18,31 +17,28 @@ data class ExecutorConfig(
     val diagStep: Int = 2,
     val maxAxisChunk: Int = 600,
     val maxDiagChunk: Int = 300,
-    val homeDelta: Int = -656,
-    val homeStep: Int = 40,
     val maxSteps: Int = 400,
-    val tolerancePx: Double = 6.0,
-    val maxCorrections: Int = 3,
 )
 
 /**
  * 三路径统一执行器：
  * - 有线连接优先使用 USB 绝对直点（`USB_ABS`）；
- * - 蓝牙无线默认优先使用蓝牙绝对触控（`BLE_ABS`），并在首轮通过能力探测验证目标机型是否响应；
- * - 探测确认目标机型不响应或用户手动切回相对模式时，自动切回蓝牙相对鼠标步进（`BLE_REL`）并持久化偏好。
- * 任一路径切换都会清空相对光标记忆，异常或断连立即释放按住状态，绝不盲点。
+ * - 蓝牙无线默认优先使用蓝牙绝对触控（`BLE_ABS`），并在首轮通过能力探测验证当前已连接外设；
+ * - 探测确认不响应或用户手动切回相对模式时，切回蓝牙相对鼠标步进（`BLE_REL`）并按设备持久化偏好。
+ * 所有指针动作强制校验固件 `path_guard=true` 并以 `in_mode` 下发；屏幕几何变更或路径切换均清空相对光标记忆并调用固件 `home` 归零。
  */
 class PointerExecutor(
     private val client: BleHidClient,
     private val config: ExecutorConfig = ExecutorConfig(),
-    private val cursorReader: (() -> Pair<Double, Double>)? = null,
     private val sleeper: (Long) -> Unit = { Thread.sleep(it) },
     private val preferenceStore: BlePointerPreferenceStore? = null,
     private val deviceKey: String = SharedPrefsBlePointerPreferenceStore.DEFAULT_DEVICE_KEY,
     private val bleAbsProbe: BleAbsProbe? = null,
+    private val screenSizeProvider: () -> Pair<Int, Int> = { config.width to config.height },
 ) {
     private var cursorCounts: Pair<Int, Int>? = null
     private var lastEffectiveMode: HidMode? = null
+    private var lastScreenSize: Pair<Int, Int>? = null
     private var lastDisconnectCount = client.disconnectCount
     private var steps = 0
     private var gestureEpoch = 0
@@ -101,17 +97,24 @@ class PointerExecutor(
             safeRelease()
             throw ExecutorAborted("未知执行模式，拒绝动作")
         }
+        if (!status.pathGuard) {
+            safeRelease()
+            throw ExecutorAborted("外设固件不支持路径保护，拒绝执行")
+        }
         steps = 0
         try {
             val effectiveMode = resolveEffectiveMode(status.mode, status.bleAbsCapable)
+            val currentScreen = currentScreenSize()
             if (status.mode != lastEffectiveMode || effectiveMode != lastEffectiveMode ||
-                isAbsolute(effectiveMode) || lastDisconnectCount != client.disconnectCount
+                isAbsolute(effectiveMode) || lastDisconnectCount != client.disconnectCount ||
+                lastScreenSize != currentScreen
             ) {
                 cursorCounts = null
             }
             lastEffectiveMode = effectiveMode
+            lastScreenSize = currentScreen
             lastDisconnectCount = client.disconnectCount
-            guardedMode = effectiveMode.takeIf { status.pathGuard }
+            guardedMode = effectiveMode
             action(effectiveMode)
         } catch (error: ExecutorAborted) {
             safeRelease()
@@ -122,6 +125,14 @@ class PointerExecutor(
         } finally {
             guardedMode = null
         }
+    }
+
+    private fun currentScreenSize(): Pair<Int, Int> {
+        val (w, h) = screenSizeProvider()
+        if (w <= 0 || h <= 0) {
+            throw ExecutorAborted("当前屏幕尺寸无效: ${w}x${h}")
+        }
+        return w to h
     }
 
     private fun resolveEffectiveMode(reported: HidMode, bleAbsCapable: Boolean): HidMode {
@@ -172,16 +183,19 @@ class PointerExecutor(
 
     private fun switchBleMode(mode: String): HidMode {
         client.sendInGesture("ble_mode $mode", gestureEpoch)
-        val actual = client.status()
-        if (actual == HidMode.UNKNOWN) throw ExecutorAborted("模式切换后无法确认执行路径")
-        return actual
+        val actualStatus = client.statusInfo()
+        if (actualStatus.mode == HidMode.UNKNOWN || !actualStatus.pathGuard) {
+            throw ExecutorAborted("模式切换后无法确认路径保护状态")
+        }
+        return actualStatus.mode
     }
 
     private fun targetCounts(nx: Int, ny: Int): Pair<Int, Int> {
-        val x = HidProtocol.axis(nx).toDouble() / 32767.0 * config.width / config.gain
-        val y = HidProtocol.axis(ny).toDouble() / 32767.0 * config.height / config.gain
-        val maxX = (config.width / config.gain).roundToInt()
-        val maxY = (config.height / config.gain).roundToInt()
+        val (screenW, screenH) = lastScreenSize ?: currentScreenSize()
+        val x = HidProtocol.axis(nx).toDouble() / 32767.0 * screenW / config.gain
+        val y = HidProtocol.axis(ny).toDouble() / 32767.0 * screenH / config.gain
+        val maxX = (screenW / config.gain).roundToInt()
+        val maxY = (screenH / config.gain).roundToInt()
         return Pair(x.roundToInt().coerceIn(0, maxX), y.roundToInt().coerceIn(0, maxY))
     }
 
@@ -191,14 +205,10 @@ class PointerExecutor(
         val current = cursorCounts!!
         moveAxis(target.first - current.first, target.second - current.second)
         cursorCounts = target
-        if (cursorReader != null) calibrate(target)
     }
 
     private fun home() {
-        sendMove(config.homeDelta, config.homeDelta, config.homeStep)
-        sleeper(30)
-        sendMove(config.homeDelta, config.homeDelta, config.homeStep)
-        sleeper(30)
+        sendPointer("home")
         cursorCounts = Pair(0, 0)
     }
 
@@ -240,26 +250,6 @@ class PointerExecutor(
         }
     }
 
-    private fun calibrate(target: Pair<Int, Int>) {
-        val reader = cursorReader ?: return
-        val targetPx = Pair(target.first * config.gain, target.second * config.gain)
-        repeat(config.maxCorrections.coerceAtLeast(0)) {
-            val (actualX, actualY) = reader()
-            val errorX = targetPx.first - actualX
-            val errorY = targetPx.second - actualY
-            if (hypot(errorX, errorY) <= config.tolerancePx) return
-            val correctionX = (errorX / config.gain).roundToInt()
-            val correctionY = (errorY / config.gain).roundToInt()
-            if (correctionX == 0 && correctionY == 0) return
-            moveAxis(correctionX, correctionY)
-        }
-        val (actualX, actualY) = reader()
-        val error = hypot(targetPx.first - actualX, targetPx.second - actualY)
-        if (error > config.tolerancePx) {
-            throw ExecutorAborted("相对鼠标校准超限: 偏差 ${error.toInt()} px > ${config.tolerancePx.toInt()} px")
-        }
-    }
-
     private fun sendMove(dx: Int, dy: Int, step: Int) {
         if (steps >= config.maxSteps) {
             throw ExecutorAborted("相对移动步数超限（上限 ${config.maxSteps}）")
@@ -269,9 +259,8 @@ class PointerExecutor(
     }
 
     private fun sendPointer(command: String) {
-        val mode = guardedMode
-        val request = if (mode == null) command else "in_mode ${mode.name.lowercase()} $command"
-        client.sendInGesture(request, gestureEpoch)
+        val mode = guardedMode ?: throw ExecutorAborted("缺少路径保护模式，拒绝发送指针指令")
+        client.sendInGesture("in_mode ${mode.name.lowercase()} $command", gestureEpoch)
     }
 
     private fun safeRelease() {

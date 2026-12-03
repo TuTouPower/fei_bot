@@ -5,6 +5,7 @@ import android.widget.RadioGroup
 import com.aifei.agent.R
 import com.aifei.agent.ui.bindBlePointerPolicy
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -63,5 +64,23 @@ class BlePointerPreferenceStoreTest {
             listOf(BlePointerPolicy.FORCE_REL, BlePointerPolicy.FORCE_ABS, BlePointerPolicy.AUTO),
             observed,
         )
+    }
+
+    @Test
+    fun `currentDeviceKey isolates probe outcomes per peripheral MAC and clearAllDeviceProbes resets all`() {
+        val context = RuntimeEnvironment.getApplication()
+        val store = SharedPrefsBlePointerPreferenceStore(context)
+        val boardA = SharedPrefsBlePointerPreferenceStore.currentDeviceKey("AA:BB:CC:DD:EE:01")
+        val boardB = SharedPrefsBlePointerPreferenceStore.currentDeviceKey("AA:BB:CC:DD:EE:02")
+        assertTrue(boardA != boardB)
+
+        store.saveDeviceProbe(boardA, BleAbsProbeOutcome.SUPPORTED)
+        store.saveDeviceProbe(boardB, BleAbsProbeOutcome.UNSUPPORTED)
+        assertEquals(BleAbsProbeOutcome.SUPPORTED, store.loadDeviceProbe(boardA))
+        assertEquals(BleAbsProbeOutcome.UNSUPPORTED, store.loadDeviceProbe(boardB))
+
+        store.clearAllDeviceProbes()
+        assertEquals(BleAbsProbeOutcome.UNKNOWN, store.loadDeviceProbe(boardA))
+        assertEquals(BleAbsProbeOutcome.UNKNOWN, store.loadDeviceProbe(boardB))
     }
 }

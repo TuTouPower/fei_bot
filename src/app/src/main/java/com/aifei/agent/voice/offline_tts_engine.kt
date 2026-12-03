@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -46,8 +47,12 @@ internal class OfflineTtsEngine(context: Context) : TtsEngine {
             onError("TTS 未就绪")
             return
         }
-        val availability = tts.setLanguage(TtsLanguagePolicy.preferredLocale)
-        if (availability == TextToSpeech.LANG_MISSING_DATA || availability == TextToSpeech.LANG_NOT_SUPPORTED) {
+        val offlineVoice = selectOfflineVoice()
+        if (offlineVoice == null) {
+            onError(TtsLanguagePolicy.unavailableMessage())
+            return
+        }
+        if (tts.setVoice(offlineVoice) != TextToSpeech.SUCCESS) {
             onError(TtsLanguagePolicy.unavailableMessage())
             return
         }
@@ -70,7 +75,10 @@ internal class OfflineTtsEngine(context: Context) : TtsEngine {
     }
 
     override fun chineseOfflineAvailable(): Boolean =
-        initialized.get() && tts.isLanguageAvailable(TtsLanguagePolicy.preferredLocale) >= TextToSpeech.LANG_AVAILABLE
+        initialized.get() && selectOfflineVoice() != null
+
+    private fun selectOfflineVoice(): Voice? =
+        TtsLanguagePolicy.selectOfflineChineseVoice(runCatching { tts.voices }.getOrNull())
 
     internal fun shutdown() {
         val pending = callbacks.values.toList()
@@ -78,28 +86,4 @@ internal class OfflineTtsEngine(context: Context) : TtsEngine {
         pending.forEach { it.second("播报已释放") }
         tts.shutdown()
     }
-}
-
-internal class VoiceBridge(
-    config: AsrConfig,
-    private val feedback: VoiceFeedback,
-    mute: MuteControl,
-    engine: TtsEngine
-) {
-    private val speech = SpeechCoordinator(engine, mute, feedback)
-    private val session = VoiceSession(VoiceStreamAssembler(), AsrClient(config), speech, feedback)
-
-    fun onAudioStart() = session.start()
-
-    fun onAudioFrame(seq: Int, payload: ByteArray): FrameAcceptance =
-        session.onFrame(AudioFrame(seq, payload))
-
-    fun onAudioEnd(): VoiceSession.Outcome = session.finish()
-
-    fun onAudioTimeout() {
-        session.discard()
-        feedback.notify("录音超时，已丢弃本次语音，请重试")
-    }
-
-    fun cancelFeedback() = speech.cancel()
 }

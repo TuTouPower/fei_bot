@@ -6,14 +6,10 @@ from types import SimpleNamespace
 import pytest
 
 import e2e_agent
-from agent_runtime import (
-    AgentRuntimeError,
-    RunResult,
-    RuntimeConfig,
-    TEST_APP,
-    UiObservation,
-    WorkBuddyClient,
-)
+from agent_runtime import RunResult, RuntimeConfig
+from agent_runtime_common import TEST_APP, AgentRuntimeError
+from agent_runtime_model import WorkBuddyClient
+from agent_runtime_observation import UiObservation
 from e2e_agent import E2EAbort
 from hid_client import BridgeError
 from run_regression import (
@@ -232,6 +228,9 @@ def test_vision_only_requires_exact_title_in_explicit_reply(run_offline, finish)
     assert summary["failed"] == 1
     assert summary["results"][0]["status"] == "oracle_failed"
     assert "汇报" in summary["results"][0]["blocked_reason"]
+    if not finish.get("reply") and finish.get("thought"):
+        # Uniform generic runtime keeps thought fallback in RunResult.reply; regression layer still rejects missing explicit reply
+        assert summary["results"][0]["reply"] == finish["thought"]
 
 
 def test_vision_only_does_not_treat_matching_text_on_another_control_as_page_evidence(run_offline):

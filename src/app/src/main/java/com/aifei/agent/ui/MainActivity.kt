@@ -44,6 +44,8 @@ class MainActivity : AppCompatActivity() {
         LocalAgentStore(this, secrets)
     }
     private var pairing: ReceiverPairing? = null
+    private var localConfigReady = false
+    private var localDataError: String? = null
     private var message: String? = null
     private var pendingAutoStandby = false
     private var pendingStandaloneStart = false
@@ -89,9 +91,7 @@ class MainActivity : AppCompatActivity() {
         binding.root.applyEdgeToEdgeInsets()
         setContentView(binding.root)
 
-        pairing = prefs.getString("pairing", null)?.let { saved ->
-            runCatching { ReceiverPairing.fromJson(saved) }.getOrNull()
-        }
+        reloadLocalSettings()
         binding.btnImport.setOnClickListener { importFile.launch(arrayOf("*/*")) }
         binding.btnAgentSettings.setOnClickListener {
             startActivity(Intent(this, AgentSettingsActivity::class.java))
@@ -114,7 +114,10 @@ class MainActivity : AppCompatActivity() {
                 showMessage("请输入要执行的任务内容")
                 return@setOnClickListener
             }
-            val cfg = agentStore.loadConfig()
+            val cfg = runCatching { agentStore.loadConfig() }.getOrElse {
+                showMessage("无法读取本机配置，请在设置中验证并恢复备份。")
+                return@setOnClickListener
+            }
             val needsBluetooth = cfg.hidToken.isNotBlank() && !StandaloneAgentHost.peripheralState.value.connected
             if (needsBluetooth && !hasBluetoothConnectPermission()) {
                 pendingGoal = goal
@@ -156,12 +159,14 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        reloadLocalSettings()
         render()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        reloadLocalSettings()
         handleWakeIntent(intent)
     }
 
@@ -200,7 +205,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun autoStandby() {
         val service = AiFeiAccessibilityService.instance
-        val localReady = isLocalConfigReady()
+        val localReady = localConfigReady
         val macPairing = pairing
         when {
             service == null -> {
@@ -234,7 +239,7 @@ class MainActivity : AppCompatActivity() {
             showMessage("请先开启无障碍取屏权限")
             return
         }
-        if (!isLocalConfigReady()) {
+        if (!localConfigReady) {
             showMessage("请先在「端侧 Agent 设置」填写多模态模型配置")
             return
         }
@@ -251,7 +256,17 @@ class MainActivity : AppCompatActivity() {
         service.startStandaloneStandby()
     }
 
-    private fun isLocalConfigReady(): Boolean = agentStore.loadConfig().isStandaloneReady()
+    private fun reloadLocalSettings() {
+        localDataError = null
+        localConfigReady = runCatching { agentStore.loadConfig().isStandaloneReady() }.getOrElse {
+            localDataError = "无法读取本机配置，请在设置中验证并恢复备份。"
+            false
+        }
+        pairing = runCatching { agentStore.loadPairing()?.let(ReceiverPairing::fromJson) }.getOrElse {
+            if (localDataError == null) localDataError = "无法读取调试配对，请重新导入有效配对文件。"
+            null
+        }
+    }
 
     private fun notificationGranted(): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
@@ -260,15 +275,15 @@ class MainActivity : AppCompatActivity() {
     private fun importPairing(uri: Uri) {
         lifecycleScope.launch {
             try {
-                val (json, config) = withContext(Dispatchers.IO) {
+                val config = withContext(Dispatchers.IO) {
                     val content = contentResolver.openInputStream(uri)?.source()?.buffer()?.use {
                         require(!it.request(8193))
                         it.readUtf8()
                     } ?: error("无法读取配对文件")
-                    content to ReceiverPairing.fromJson(content)
+                    agentStore.savePairing(content)
                 }
-                prefs.edit().putString("pairing", json).apply()
                 pairing = config
+                localDataError = null
                 showMessage(null)
             } catch (e: CancellationException) {
                 throw e
@@ -310,7 +325,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun render() {
         val state = AiFeiAccessibilityService.state.value
-        val localReady = isLocalConfigReady()
+        val localReady = localConfigReady
         val peripheral = StandaloneAgentHost.peripheralState.value
         val receiver = pairing?.url
 
@@ -334,7 +349,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnAccessibility.text = if (state.connected) "取屏权限已开启" else getString(R.string.enable_capture)
         binding.btnShare.isEnabled = state.connected && pairing != null
         binding.btnShare.text = if (state.standbyMode == StandbyMode.MAC_SHARE) "停止共享" else getString(R.string.start_sharing)
-        binding.tvStatus.text = message ?: state.message
+        binding.tvStatus.text = message ?: localDataError ?: state.message
         val detail = if (message == null) state.detail else null
         binding.tvDetail.text = detail
         binding.tvDetail.visibility = if (detail.isNullOrBlank()) View.GONE else View.VISIBLE

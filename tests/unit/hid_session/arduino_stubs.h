@@ -151,7 +151,11 @@ inline bool tud_mounted() { return usb_mounted; }
 inline bool tud_suspended() { return !usb_ready; }
 inline bool tud_hid_n_ready(uint8_t) { return usb_ready; }
 inline int usb_wakeups = 0;
-inline void tud_remote_wakeup() { ++usb_wakeups; }
+inline std::function<void()> on_usb_wakeup;
+inline void tud_remote_wakeup() {
+    ++usb_wakeups;
+    if (on_usb_wakeup) on_usb_wakeup();
+}
 struct esp_task_wdt_config_t { uint32_t timeout_ms; int idle_core_mask; bool trigger_panic; };
 inline void esp_task_wdt_reconfigure(const esp_task_wdt_config_t*) {}
 inline void esp_task_wdt_add(void*) {}
@@ -163,7 +167,6 @@ inline constexpr uint8_t KEY_RETURN = 0xb0, KEY_ESC = 2, KEY_TAB = 3, KEY_BACKSP
 inline constexpr uint8_t KEY_UP_ARROW = 5, KEY_DOWN_ARROW = 6, KEY_LEFT_ARROW = 7, KEY_RIGHT_ARROW = 8;
 inline constexpr uint8_t KEY_LEFT_CTRL = 9, KEY_LEFT_ALT = 10, KEY_LEFT_SHIFT = 11, KEY_LEFT_GUI = 12;
 
-#if USE_BLE_HID || DUAL_MODE
 #define HID_REPORT_ID(id) id
 #define TUD_HID_REPORT_DESC_KEYBOARD(id) id
 #define TUD_HID_REPORT_DESC_MOUSE(id) id
@@ -183,7 +186,6 @@ struct Preferences {
     size_t putString(const char*, const String& value) { phone = value; return phone.length(); }
     static inline String phone;
 };
-#endif
 
 struct USBHIDDevice {
     virtual uint16_t _onGetDescriptor(uint8_t*) = 0;

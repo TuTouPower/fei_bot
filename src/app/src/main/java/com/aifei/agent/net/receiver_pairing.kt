@@ -65,7 +65,13 @@ internal class ReceiverPairing private constructor(
         }
 
     companion object {
-        fun fromJson(input: String): ReceiverPairing {
+        private data class Credentials(val url: HttpUrl, val token: String, val certificate: X509Certificate)
+
+        fun validateStored(input: String) {
+            parse(input)
+        }
+
+        private fun parse(input: String): Credentials {
             val json = JSONObject(input)
             val url = json.getString("url").toHttpUrl()
             require(url.isHttps && url.encodedPath == "/frame" && url.query == null &&
@@ -77,6 +83,11 @@ internal class ReceiverPairing private constructor(
 
             val certificate = CertificateFactory.getInstance("X.509")
                 .generateCertificate(json.getString("certificate").byteInputStream()) as X509Certificate
+            return Credentials(url, token, certificate)
+        }
+
+        fun fromJson(input: String): ReceiverPairing {
+            val (url, token, certificate) = parse(input)
             certificate.checkValidity()
             val store = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
                 load(null)

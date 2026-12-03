@@ -101,6 +101,7 @@ class BleGattTransport(
     private val context: Context,
 ) : HidTransport {
     @Volatile private var gatt: BluetoothGatt? = null
+    @Volatile private var connectedDevice: PeripheralIdentity? = null
     @Volatile private var writeCharacteristic: BluetoothGattCharacteristic? = null
     @Volatile private var voiceControlCharacteristic: BluetoothGattCharacteristic? = null
     @Volatile private var mtu = BleControlGatt.DEFAULT_MTU
@@ -261,6 +262,7 @@ class BleGattTransport(
         close()
         ready = CountDownLatch(1)
         serviceDiscoveryStarted.set(false)
+        connectedDevice = PeripheralIdentity(address = device.address, name = device.name)
         gatt = device.connectGatt(context, false, callback)
         val ok = try {
             gatt != null && ready.await(BleControlGatt.CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS) && connected.get()
@@ -272,6 +274,8 @@ class BleGattTransport(
         close()
         return false
     }
+
+    override fun peripheralIdentity(): PeripheralIdentity? = connectedDevice
 
     override fun write(line: String): String = writeCurrent(line) { true }
 
@@ -381,6 +385,7 @@ class BleGattTransport(
         connected.set(false)
         val current = gatt
         gatt = null
+        connectedDevice = null
         writeCharacteristic = null
         voiceControlCharacteristic = null
         mtu = BleControlGatt.DEFAULT_MTU

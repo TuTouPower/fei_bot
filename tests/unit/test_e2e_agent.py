@@ -10,18 +10,17 @@ import pytest
 
 import e2e_agent
 
+from agent_runtime_action import describe, element_signature
+from agent_runtime_common import TEST_APP
+from agent_runtime_model import WorkBuddyClient, clamp_int, normalize_decision
+from agent_runtime_observation import UiObservation, package_allowed
 from hid_client import BridgeError
 
 from e2e_agent import (
     Adb,
     E2EError,
     HidGestures,
-    clamp_int,
-    describe,
-    element_signature,
     frame_is_fresh,
-    normalize_decision,
-    package_allowed,
 )
 
 
@@ -98,12 +97,17 @@ def test_adb_input_text_allowed_on_test_app():
     assert adb.shell.call_args.args == ("input text hello",)
 
 
-def test_hid_input_text_rejected_on_system_ui_before_sending():
+def test_hid_input_text_enforces_testapp_guard_and_explicit_keyboard_flag():
     adb = Adb()
     adb.current_package = Mock(return_value="com.android.systemui")
     adb._send_testapp_text = Mock()
     bridge = Mock()
-    bridge.status.return_value = {"mode": "abs"}
+    bridge.status.return_value = {
+        "mode": "usb_abs",
+        "ble_abs": True,
+        "path_guard": True,
+        "keyboard": True,
+    }
 
     with pytest.raises(E2EError, match="测试 App"):
         HidGestures(adb, bridge).input_text("hello")
@@ -112,15 +116,8 @@ def test_hid_input_text_rejected_on_system_ui_before_sending():
     bridge.send.assert_not_called()
     adb._send_testapp_text.assert_not_called()
 
-
-def test_hid_input_text_allowed_on_test_app():
-    adb = Adb()
     adb.current_package = Mock(return_value="com.aifei.testapp")
-    bridge = Mock()
-    bridge.status.return_value = {"mode": "abs"}
-
     HidGestures(adb, bridge).input_text("hello")
-
     bridge.type_text.assert_called_once_with("hello")
 
 
@@ -397,34 +394,55 @@ def test_adb_run_wraps_command_timeouts(monkeypatch):
         adb.run("shell", "uiautomator dump")
 
 
-def _bridge_with_mode(mode):
+def _bridge_with_mode(mode, *, path_guard=True, keyboard=False, ble_abs=True):
     bridge = Mock()
-    bridge.status.return_value = {"mode": mode}
+    bridge.status.return_value = {
+        "mode": mode,
+        "ble_abs": ble_abs,
+        "path_guard": path_guard,
+        "keyboard": keyboard,
+    }
     return bridge
 
 
-def test_hid_gestures_absolute_mode_executes_tap_long_press_and_swipe():
+def test_hid_gestures_unified_abs_refreshes_mode_per_gesture_with_path_guard():
     adb = Adb()
-    bridge = _bridge_with_mode("abs")
+    bridge = _bridge_with_mode("usb_abs")
     gestures = HidGestures(adb, bridge)
 
     gestures.tap(250, 500, 1080, 2400)
     gestures.long_press(250, 500, 1080, 2400)
     gestures.swipe(100, 200, 800, 900, 450, 1080, 2400)
 
-    bridge.status.assert_called_once_with()
-    bridge.tap.assert_called_once_with(250, 500)
-    bridge.hold.assert_called_once_with(250, 500, 650)
-    bridge.swipe.assert_called_once_with(100, 200, 800, 900, 450)
+    # 1 status on init + 1 status refresh before each of the 3 gestures
+    assert bridge.status.call_count == 4
+    bridge.tap.assert_called_once_with(250, 500, mode="usb_abs")
+    bridge.hold.assert_called_once_with(250, 500, 650, mode="usb_abs")
+    bridge.swipe.assert_called_once_with(100, 200, 800, 900, 450, mode="usb_abs")
 
 
-@pytest.mark.parametrize("status", [{}, {"mode": "unknown"}, None, {"mode": ["abs"]}, {"mode": {"x": 1}}])
-def test_hid_gestures_rejects_unknown_firmware_mode(status):
+@pytest.mark.parametrize(
+    "status",
+    [
+        {},
+        {"mode": "abs", "ble_abs": True, "path_guard": True, "keyboard": False},
+        {"mode": "rel", "ble_abs": False, "path_guard": True, "keyboard": False},
+        {"mode": "unknown", "ble_abs": True, "path_guard": True, "keyboard": False},
+        {"mode": "usb_abs", "ble_abs": True, "path_guard": False, "keyboard": False},
+        {"mode": "usb_abs", "ble_abs": True, "keyboard": False},
+        {"mode": "usb_abs", "ble_abs": True, "path_guard": True},
+        {"mode": "usb_abs", "path_guard": True, "keyboard": False},
+        {"mode": "usb_abs", "ble_abs": "true", "path_guard": True, "keyboard": False},
+        None,
+        {"mode": ["usb_abs"], "ble_abs": True, "path_guard": True, "keyboard": False},
+    ],
+)
+def test_hid_gestures_rejects_legacy_unknown_or_unguarded_status(status):
     adb = Adb()
     bridge = Mock()
     bridge.status.return_value = status
 
-    with pytest.raises(E2EError, match="HID 固件模式"):
+    with pytest.raises(E2EError, match="HID 固件"):
         HidGestures(adb, bridge)
 
     bridge.tap.assert_not_called()
@@ -435,12 +453,12 @@ def test_hid_gestures_rejects_unknown_firmware_mode(status):
 @pytest.mark.parametrize(
     "error", [BridgeError("连接已断开"), TimeoutError("timeout"), ValueError("bad json")]
 )
-def test_hid_gestures_reports_status_query_failure(error):
+def test_hid_gestures_reports_unified_status_query_failure(error):
     adb = Adb()
     bridge = Mock()
     bridge.status.side_effect = error
 
-    with pytest.raises(E2EError, match="无法读取 HID 固件模式"):
+    with pytest.raises(E2EError, match="无法读取或校验 HID 固件状态"):
         HidGestures(adb, bridge)
 
 
@@ -476,16 +494,26 @@ def test_main_reports_common_faults_as_diagnostic_errors_without_traceback(
     assert "Traceback" not in stderr
 
 
-def test_mock_bridge_status_reports_absolute_mode():
+def test_mock_bridge_reports_unified_usb_abs_status_and_enforces_in_mode_and_mouse_only():
     import json
 
     from mock_hid_bridge import MockBridge
 
     adb = Mock()
     adb.screen_size.return_value = (1080, 2400)
-    reply = MockBridge(adb).run("status")
+    bridge = MockBridge(adb)
+    reply = bridge.run("status")
     assert reply.startswith("ok ")
-    assert json.loads(reply[3:])["mode"] == "abs"
+    status = json.loads(reply[3:])
+    assert status["mode"] == "usb_abs"
+    assert status["path_guard"] is True
+    assert status["keyboard"] is False
+    assert bridge.run("in_mode ble_rel tap 100 100") == "err pointer path changed"
+    assert bridge.run("in_mode usb_abs tap 16384 16384") == "ok"
+    assert bridge.run("type hello") == "err keyboard disabled"
+    assert bridge.run("key ctrl+v") == "err keyboard disabled"
+    adb.type_text.assert_not_called()
+    adb.key.assert_not_called()
 
 
 class _StartupAdb:
@@ -527,7 +555,7 @@ class _StartupBridge:
 
     def status(self):
         self.calls.append("status")
-        return {"mode": "abs"}
+        return {"mode": "usb_abs", "ble_abs": True, "path_guard": True, "keyboard": False}
 
     def type_text(self, text):
         return "ok"
@@ -743,13 +771,13 @@ class _CliRuntimeApp:
         self._sequence = 0
 
     def ui_state(self):
-        return e2e_agent.UiObservation(e2e_agent.TEST_APP, True, 1000, 1000)
+        return UiObservation(TEST_APP, True, 1000, 1000)
 
     def ui_elements(self, width, height):
         return [
             {
                 "label": "当前页面：首页",
-                "package": e2e_agent.TEST_APP,
+                "package": TEST_APP,
                 "resource_id": "",
                 "text": "当前页面：首页",
                 "class": "TextView",
@@ -776,7 +804,7 @@ class _CliRuntimeApp:
     require_device = ensure_test_app = ensure_accessibility = home = start_test_app = stop_sharing = lambda self: None
 
 
-class _CliWorkBuddy(e2e_agent.WorkBuddy):
+class _CliWorkBuddy(WorkBuddyClient):
     def __init__(self, *args, **kwargs):
         pass
 
@@ -878,7 +906,7 @@ def test_main_real_blocked_runtime_exits_one(cli_runtime, monkeypatch, tmp_path,
     risk_elements = [
         {
             "label": "确认支付",
-            "package": e2e_agent.TEST_APP,
+            "package": TEST_APP,
             "resource_id": "",
             "text": "确认支付",
             "class": "Button",
@@ -910,13 +938,13 @@ def test_main_real_blocked_runtime_exits_one(cli_runtime, monkeypatch, tmp_path,
     assert "高风险" in capsys.readouterr().err
 
 
-def test_hid_gestures_relative_mode_executes_tap_long_press_and_swipe(monkeypatch):
+def test_hid_gestures_ble_rel_uses_firmware_home_and_path_guard(monkeypatch):
     import hid_client
 
     monkeypatch.setattr(hid_client.time, "sleep", lambda *_: None)
     monkeypatch.setenv("AIFEI_REL_MOUSE_GAIN", "2.0")
     adb = Adb()
-    bridge = _bridge_with_mode("rel")
+    bridge = _bridge_with_mode("ble_rel")
     sent = []
     bridge.send.side_effect = lambda cmd: sent.append(cmd) or "ok"
 
@@ -925,36 +953,68 @@ def test_hid_gestures_relative_mode_executes_tap_long_press_and_swipe(monkeypatc
     gestures.long_press(500, 500, 1000, 2000)
     gestures.swipe(500, 500, 500, 250, 450, 1000, 2000)
 
-    bridge.status.assert_called_once_with()
+    assert bridge.status.call_count == 4
     bridge.tap.assert_not_called()
     bridge.hold.assert_not_called()
     bridge.swipe.assert_not_called()
     assert sent == [
-        "move -656 -656 40",
-        "move -656 -656 40",
-        "move 250 0 4",
-        "move 0 500 4",
-        "click",
-        "press",
-        "release",
-        "press",
-        "move 0 -250 4",
-        "release",
+        "in_mode ble_rel home",
+        "in_mode ble_rel move 250 0 4",
+        "in_mode ble_rel move 0 500 4",
+        "in_mode ble_rel click",
+        "in_mode ble_rel press",
+        "in_mode ble_rel release",
+        "in_mode ble_rel press",
+        "in_mode ble_rel move 0 -250 4",
+        "in_mode ble_rel release",
     ]
 
 
-def test_hid_gestures_relative_mode_cleans_up_on_error_and_rehomes_next(monkeypatch):
+def test_hid_gestures_hotplug_mode_switch_invalidates_relative_cache_and_guards_path(monkeypatch):
     import hid_client
 
     monkeypatch.setattr(hid_client.time, "sleep", lambda *_: None)
     monkeypatch.setenv("AIFEI_REL_MOUSE_GAIN", "2.0")
     adb = Adb()
-    bridge = _bridge_with_mode("rel")
+    bridge = Mock()
+    modes = iter(["ble_rel", "ble_rel", "usb_abs", "ble_rel"])
+    bridge.status.side_effect = lambda: {
+        "mode": next(modes),
+        "ble_abs": True,
+        "path_guard": True,
+        "keyboard": False,
+    }
+    sent = []
+    bridge.send.side_effect = lambda cmd: sent.append(cmd) or "ok"
+
+    gestures = HidGestures(adb, bridge)
+    gestures.tap(500, 500, 1000, 2000)
+    assert sent[0] == "in_mode ble_rel home"
+
+    # Hotplug USB -> dispatches guarded usb_abs tap and clears relative cache
+    sent.clear()
+    gestures.tap(250, 250, 1000, 2000)
+    bridge.tap.assert_called_once_with(250, 250, mode="usb_abs")
+    assert sent == []
+
+    # Unplug USB back to ble_rel -> MUST re-home via firmware home
+    gestures.tap(500, 500, 1000, 2000)
+    assert sent[0] == "in_mode ble_rel home"
+    assert sent[-1] == "in_mode ble_rel click"
+
+
+def test_hid_gestures_ble_rel_cleans_up_on_error_and_rehomes_via_firmware_home(monkeypatch):
+    import hid_client
+
+    monkeypatch.setattr(hid_client.time, "sleep", lambda *_: None)
+    monkeypatch.setenv("AIFEI_REL_MOUSE_GAIN", "2.0")
+    adb = Adb()
+    bridge = _bridge_with_mode("ble_rel")
     sent = []
 
     def send(cmd):
         sent.append(cmd)
-        if cmd == "move 0 -250 4":
+        if cmd == "in_mode ble_rel move 0 -250 4":
             raise BridgeError("err disconnected")
         return "ok"
 
@@ -964,44 +1024,46 @@ def test_hid_gestures_relative_mode_cleans_up_on_error_and_rehomes_next(monkeypa
     with pytest.raises(BridgeError, match="err disconnected"):
         gestures.swipe(500, 500, 500, 250, 350, 1000, 2000)
 
-    assert "press" in sent
+    assert "in_mode ble_rel press" in sent
     assert sent[-1] == "release"
 
     sent.clear()
     bridge.send.side_effect = lambda cmd: sent.append(cmd) or "ok"
     gestures.tap(250, 250, 1000, 2000)
-    assert sent[:2] == ["move -656 -656 40", "move -656 -656 40"]
+    assert sent[0] == "in_mode ble_rel home"
 
 
-def test_relative_and_absolute_mode_compatibility_documented():
+def test_unified_three_path_pointer_contract_documented():
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[2]
     readme = (root / "README.md").read_text(encoding="utf-8")
     firmware = (root / "src" / "firmware" / "hid_bridge" / "README.md").read_text(encoding="utf-8")
     architecture = (root / "docs" / "blueprint" / "architecture.md").read_text(encoding="utf-8")
+    testing = (root / "docs" / "blueprint" / "testing.md").read_text(encoding="utf-8")
 
-    assert "status.mode" in readme
-    assert "它不编译 `tap`/`hold`/`swipe`" in readme
-    assert "自动移动" in readme or "相对移动" in readme
-    assert "status.mode" in firmware
-    assert "omits `tap`/`hold`/`swipe`" in firmware
-    assert "err unknown command" in firmware
-    assert "vertical-only" in firmware
-    assert "status.mode" in architecture
-    assert "rel" in architecture
-    assert "未知或缺失模式直接报错拒绝启动" in architecture
+    for doc in (readme, firmware, architecture):
+        assert "usb_abs" in doc
+        assert "ble_abs" in doc
+        assert "ble_rel" in doc
+        assert "in_mode" in doc
+    assert "err keyboard disabled" in firmware
+    assert "firmware_flash.py" in firmware
+    assert "firmware_flash.py" in testing
+    assert "USE_ABS_MOUSE=0" not in readme
+    assert "USE_BLE_HID=1" not in readme
+    assert "ENABLE_KEYBOARD" not in readme
 
 
-def test_hid_gestures_relative_mode_executes_execute_action_input_text(monkeypatch):
+def test_hid_gestures_ble_rel_executes_execute_action_input_text_with_keyboard_flag(monkeypatch):
     import hid_client
     from agent_runtime_action import execute_action
 
     monkeypatch.setattr(hid_client.time, "sleep", lambda *_: None)
     monkeypatch.setenv("AIFEI_REL_MOUSE_GAIN", "2.0")
     adb = Mock()
-    adb.current_package.return_value = e2e_agent.TEST_APP
-    bridge = _bridge_with_mode("rel")
+    adb.current_package.return_value = TEST_APP
+    bridge = _bridge_with_mode("ble_rel", keyboard=True)
     sent = []
     bridge.send.side_effect = lambda cmd: sent.append(cmd) or "ok"
 
@@ -1015,22 +1077,20 @@ def test_hid_gestures_relative_mode_executes_execute_action_input_text(monkeypat
     )
 
     assert sent == [
-        "move -656 -656 40",
-        "move -656 -656 40",
-        "move 250 0 4",
-        "move 0 500 4",
-        "click",
+        "in_mode ble_rel home",
+        "in_mode ble_rel move 250 0 4",
+        "in_mode ble_rel move 0 500 4",
+        "in_mode ble_rel click",
     ]
     bridge.type_text.assert_called_once_with("Fei 42!")
 
 
-@pytest.mark.parametrize("mode", ["abs", "rel", "usb_abs", "ble_abs", "ble_rel"])
-def test_hid_gestures_mouse_only_mode_never_sends_keyboard_commands(mode):
+@pytest.mark.parametrize("mode", ["usb_abs", "ble_abs", "ble_rel"])
+def test_hid_gestures_unified_three_path_mouse_only_never_sends_keyboard_commands(mode):
     adb = Adb()
     adb.current_package = Mock(return_value="com.aifei.testapp")
     adb._send_testapp_text = Mock()
-    bridge = Mock()
-    bridge.status.return_value = {"mode": mode, "keyboard": False}
+    bridge = _bridge_with_mode(mode, keyboard=False)
 
     gestures = HidGestures(adb, bridge)
     gestures.input_text("Hello 123")
@@ -1042,20 +1102,3 @@ def test_hid_gestures_mouse_only_mode_never_sends_keyboard_commands(mode):
     ]
     bridge.type_text.assert_not_called()
     bridge.send.assert_not_called()
-
-
-def test_mock_bridge_defaults_to_mouse_only_and_rejects_keyboard_commands():
-    import json
-
-    from mock_hid_bridge import MockBridge
-
-    adb = Mock()
-    adb.screen_size.return_value = (1080, 2400)
-    bridge = MockBridge(adb)
-    status = json.loads(bridge.run("status")[3:])
-    assert status["mode"] == "abs"
-    assert status["keyboard"] is False
-    assert bridge.run("type hello") == "err keyboard disabled"
-    assert bridge.run("key ctrl+v") == "err keyboard disabled"
-    adb.type_text.assert_not_called()
-    adb.key.assert_not_called()

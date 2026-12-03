@@ -8,6 +8,7 @@
     } \
 } while (false)
 
+#if ENABLE_WIFI_DEBUG
 std::shared_ptr<Connection> connect(const std::string& input = "") {
     auto connection = std::make_shared<Connection>();
     connection->input = input;
@@ -20,12 +21,10 @@ std::shared_ptr<Connection> openAuthenticatedSession() {
     auto connection = connect(std::string("hello ") + HID_TOKEN + "\n");
     CHECK(connection->replied("ok hello"));
     mouse.press(MOUSE_LEFT);
-#if ENABLE_KEYBOARD
-    keyboard.press(KEY_RETURN);
-#endif
     consumer.press(AC_HOME);
     return connection;
 }
+#endif
 
 void checkReleased() {
     CHECK(mouse_buttons == 0);
@@ -34,36 +33,27 @@ void checkReleased() {
     CHECK(!touch_pressed);
 }
 
-#if USE_BLE_HID || DUAL_MODE
 const char* phone = "12:34:56:78:9a:bc";
 
-void pairPhone(uint16_t handle) {
+void pairPhone(uint16_t handle, bool subscribeTouch = true) {
     ble_sdk::connect(handle, phone);
     CHECK(ble_sdk::securityRequest(ble_sdk::peer));
     ble_sdk::approve();
-#if ENABLE_KEYBOARD
-    ble_sdk::subscribe(BleHid::Keyboard, true);
-#endif
     ble_sdk::subscribe(BleHid::Mouse, true);
     ble_sdk::subscribe(BleHid::Consumer, true);
-#if ENABLE_BLE_TOUCH
-    ble_sdk::subscribe(BleHid::Touch, true);
-#endif
+    if (subscribeTouch) ble_sdk::subscribe(BleHid::Touch, true);
     clock_ms += 20;
 }
-#endif
 
 int main(int argc, char** argv) {
     CHECK(argc == 2);
     const std::string scenario = argv[1];
-#if DUAL_MODE
-#if !ENABLE_KEYBOARD
     if (scenario == "dual_touch_and_mouse_without_keyboard") {
         setup();
         CHECK(!usb_keyboard_begun);
         CHECK(ble_sdk::appearance == BLE_APPEARANCE_HID_MOUSE);
-        CHECK(!ble_sdk::created_input_reports[BleHid::Keyboard]);
-        CHECK(!ble_sdk::created_output_reports[BleHid::Keyboard]);
+        CHECK(!ble_sdk::created_input_reports[1]);
+        CHECK(!ble_sdk::created_output_reports[1]);
         CHECK(ble_sdk::created_input_reports[BleHid::Mouse]);
         CHECK(ble_sdk::created_input_reports[BleHid::Consumer]);
         CHECK(ble_sdk::created_input_reports[BleHid::Touch]);
@@ -131,7 +121,7 @@ int main(int argc, char** argv) {
         CHECK(ble_sdk::sent_by_id[BleHid::Mouse] == beforeResetMouse + 1);
         CHECK(ble_sdk::sent_by_id[BleHid::Consumer] > beforeResetConsumer);
         CHECK(ble_sdk::sent_by_id[BleHid::Touch] == beforeResetTouch + 1);
-        CHECK(ble_sdk::sent_by_id[BleHid::Keyboard] == 0);
+        CHECK(ble_sdk::sent_by_id[1] == 0);
         checkReleased();
 
         // USB path also reports keyboard=false, rejects keyboard commands, and handles gestures + reset.
@@ -440,7 +430,6 @@ int main(int argc, char** argv) {
               "err keyboard disabled");
         return 0;
     }
-#endif
     if (scenario == "dual_gatt_disconnect_releases_usb_hid") {
         setup();
         pairPhone(1);
@@ -477,44 +466,126 @@ int main(int argc, char** argv) {
         checkReleased();
         return 0;
     }
-#if ENABLE_KEYBOARD
-    if (scenario == "dual_kbd_ble_arms_before_touch_subscription") {
+    if (scenario == "unified_usb_suspended_wakes_on_command") {
+        setup();
+        usb_mounted = true;
+        usb_ready = true;
+        pairPhone(1);
+        loop();
+        // USB enters suspend while mounted; idle loop() must not deadlock USB priority.
+        usb_ready = false;
+        loop();
+        CHECK(lastActivePath != aifei::ActivePath::kUsbAbs);
+        on_usb_wakeup = [] { usb_ready = true; };
+        const uint32_t link = bleHid.ownerLink();
+        const String status = runGattCommand(aifei::parseGuardedCommand("status").command, "1", link);
+        on_usb_wakeup = {};
+        CHECK(usb_wakeups >= 1);
+        CHECK(std::string(status.c_str()).find("\"mode\":\"usb_abs\"") != std::string::npos);
+        CHECK(runGattCommand(aifei::parseGuardedCommand("in_mode usb_abs tap 100 200").command, "2", link) == "ok");
+        CHECK(usb_abs_presses >= 1);
+        return 0;
+    }
+    if (scenario == "unified_release_clears_ble_state_when_usb_suspended") {
         setup();
         usb_mounted = false;
-        ble_sdk::connect(1, phone);
-        CHECK(ble_sdk::securityRequest(ble_sdk::peer));
-        ble_sdk::approve();
-        ble_sdk::subscribe(BleHid::Mouse, true);
-        ble_sdk::subscribe(BleHid::Consumer, true);
-        clock_ms += 20;
+        pairPhone(1);
         loop();
-        CHECK(!hidReady());
-        CHECK(ble_sdk::sent_by_id[BleHid::Keyboard] == 0);
-        ble_sdk::subscribe(BleHid::Keyboard, true);
-        clock_ms += 20;
+        const uint32_t link = bleHid.ownerLink();
+        CHECK(runGattCommand(aifei::parseGuardedCommand("ble_mode rel").command, "1", link) == "ok");
+        CHECK(runGattCommand(aifei::parseGuardedCommand("press").command, "2", link) == "ok");
+        CHECK(mouse_buttons == MOUSE_LEFT);
+        // Simulate USB mounted but suspended/not-ready when reset triggers releaseAll().
+        usb_mounted = true;
+        usb_ready = false;
+        CHECK(runGattCommand(aifei::parseGuardedCommand("reset").command, "3", link) == "ok");
+        CHECK(usbReleasePending);
+        CHECK(mouse_buttons == 0);
+        // Subsequent BLE relative move must NOT re-assert MOUSE_LEFT (stale BleMouse::buttons_ bug).
+        usb_mounted = false;
         loop();
-        CHECK(hidReady());
-        CHECK(ble_sdk::sent_by_id[BleHid::Keyboard] == 1);
-        CHECK(ble_sdk::sent_by_id[BleHid::Touch] == 0);
-        ble_sdk::subscribe(BleHid::Touch, true);
-        clock_ms += 20;
+        const size_t beforeMove = ble_sdk::mouse_reports.size();
+        CHECK(runGattCommand(aifei::parseGuardedCommand("move 10 0 10").command, "4", link) == "ok");
+        CHECK(ble_sdk::mouse_reports.size() > beforeMove);
+        CHECK(ble_sdk::mouse_reports.back()[0] == 0);
+        return 0;
+    }
+    if (scenario == "unified_ble_home_and_move_interrupted_by_gatt_reset") {
+        setup();
+        usb_mounted = false;
+        pairPhone(1, false);
         loop();
-        CHECK(hidReady());
-        CHECK(ble_sdk::sent_by_id[BleHid::Touch] == 1);
-        checkReleased();
-        WiFi.state = 0;
-        const size_t keyboardBefore = ble_sdk::sent_by_id[BleHid::Keyboard];
-        CHECK(runGattCommand(aifei::parseCommand("type a").command, "1", bleHid.ownerLink()) == "ok");
-        CHECK(ble_sdk::sent_by_id[BleHid::Keyboard] == keyboardBefore + 2);
+        const uint32_t link = bleHid.ownerLink();
+        const std::string hello = std::string("hello ") + HID_TOKEN;
+        ble_sdk::control_value = hello;
+        BLECharacteristic ch;
+        ble_sdk::control_write(ch, ble_sdk::peer);
+        loop();
+        auto interruptOnDelay = [&](const char* cmd) {
+            bool queued = false;
+            on_delay = [&] {
+                if (!queued) {
+                    queued = true;
+                    ble_sdk::control_value = "99 reset";
+                    ble_sdk::control_write(ch, ble_sdk::peer);
+                }
+            };
+            const String reply = runGattCommand(aifei::parseGuardedCommand(cmd).command, "1", link);
+            on_delay = {};
+            CHECK(queued);
+            CHECK(reply == "err gesture interrupted");
+            checkReleased();
+        };
+        interruptOnDelay("home");
+        interruptOnDelay("move 200 0 10");
+        interruptOnDelay("flick 200 0 10");
+        return 0;
+    }
+#if ENABLE_WIFI_DEBUG
+    if (scenario == "tcp_in_mode_guard_and_unified_home") {
+        setup();
+        usb_mounted = true;
+        auto conn = connect(std::string("hello ") + HID_TOKEN + "\n");
+        CHECK(conn->replied("ok hello"));
+        conn->input += "1 status\n2 in_mode ble_rel click\n3 in_mode usb_abs tap 100 200\n"
+                       "4 type hello\n5 key enter\n";
+        loop();
+        bool sawUnifiedStatus = false;
+        for (const auto& line : conn->output) {
+            const std::string s(line.c_str());
+            if (s.rfind("1 ok ", 0) == 0 &&
+                s.find("\"mode\":\"usb_abs\"") != std::string::npos &&
+                s.find("\"ble_abs\":true") != std::string::npos &&
+                s.find("\"path_guard\":true") != std::string::npos &&
+                s.find("\"keyboard\":false") != std::string::npos) {
+                sawUnifiedStatus = true;
+            }
+        }
+        CHECK(sawUnifiedStatus);
+        CHECK(conn->replied("2 err pointer path changed"));
+        CHECK(conn->replied("3 ok"));
+        CHECK(conn->replied("4 err keyboard disabled"));
+        CHECK(conn->replied("5 err keyboard disabled"));
+
+        usb_mounted = false;
+        pairPhone(1, false);
+        loop();
+        const size_t beforeHome = ble_sdk::mouse_reports.size();
+        conn->input += "6 in_mode usb_abs tap 100 200\n7 in_mode ble_rel home\n";
+        loop();
+        CHECK(conn->replied("6 err pointer path changed"));
+        CHECK(conn->replied("7 ok"));
+        CHECK(ble_sdk::mouse_reports.size() > beforeHome);
         checkReleased();
         return 0;
     }
-#endif
-#endif
-#if USE_BLE_HID
+    const bool bleScenario = scenario.rfind("unified_ble_", 0) == 0;
     setup();
-    pairPhone(1);
-#endif
+    if (bleScenario) {
+        usb_mounted = false;
+        pairPhone(1, false);
+        loop();
+    }
     auto previous = openAuthenticatedSession();
 
     if (scenario == "tcp_close") {
@@ -560,7 +631,7 @@ int main(int argc, char** argv) {
         auto waiting = connect();
         CHECK(waiting->connected);
         CHECK(previous->connected);
-        CHECK(mouse_buttons && keyboard_pressed && consumer_pressed);
+        CHECK(mouse_buttons && consumer_pressed);
         previous->input += "1 ping\n";
         loop();
         CHECK(previous->replied("1 ok"));
@@ -569,14 +640,14 @@ int main(int argc, char** argv) {
         CHECK(rejected->replied("err auth"));
         CHECK(!rejected->connected);
         CHECK(previous->connected);
-        CHECK(mouse_buttons && keyboard_pressed && consumer_pressed);
+        CHECK(mouse_buttons && consumer_pressed);
     } else if (scenario == "auth_timeout") {
         auto waiting = connect();
         clock_ms += 3000;
         loop();
         CHECK(!waiting->connected);
         CHECK(previous->connected);
-        CHECK(mouse_buttons && keyboard_pressed && consumer_pressed);
+        CHECK(mouse_buttons && consumer_pressed);
     } else if (scenario == "verified_handover") {
         previous->input += "1 press_for 60000\n2 pi";
         loop();
@@ -590,44 +661,48 @@ int main(int argc, char** argv) {
         CHECK(holdUntil == 0);
         loop();
         CHECK(next->replied("2 ok"));
-#if USE_BLE_HID
-    } else if (scenario == "ble_reconnect") {
+    } else if (scenario == "unified_ble_reconnect") {
         previous->input += "1 press_for 60000\n";
         loop();
         CHECK(holdUntil != 0);
         CHECK(BLEServer{}.disconnect(1));
+        loop();
         previous->input += "2 press\n";
         loop();
-        CHECK(previous->replied("2 err phone ble unavailable"));
+        CHECK(previous->replied("2 err hid unavailable"));
         CHECK(holdUntil == 0);
-        pairPhone(2);
+        pairPhone(2, false);
+        loop();
         previous->input += "3 move 10 0\n";
         loop();
         CHECK(previous->replied("3 ok"));
         checkReleased();
-    } else if (scenario == "ble_unavailable_at_auth") {
+    } else if (scenario == "unified_ble_unavailable_at_auth") {
         CHECK(BLEServer{}.disconnect(1));
+        loop();
         auto next = connect(std::string("hello ") + HID_TOKEN + "\n1 ping\n2 click\n");
         CHECK(next->replied("ok hello"));
         CHECK(next->replied("1 ok"));
-        CHECK(next->replied("2 err phone ble unavailable"));
+        CHECK(next->replied("2 err hid unavailable"));
         CHECK(!previous->connected);
-        pairPhone(2);
+        pairPhone(2, false);
         loop();
         checkReleased();
-    } else if (scenario == "ble_partial_subscription") {
+    } else if (scenario == "unified_ble_partial_subscription") {
         ble_sdk::subscribe(BleHid::Consumer, false);
         previous->connected = false;
         loop();
+        CHECK(!bleHid.ready());
+        CHECK(!hidReady());
         CHECK(mouse_buttons == 0);
-        CHECK(!keyboard_pressed);
         CHECK(consumer_pressed);
-        CHECK(releasePending);
         ble_sdk::subscribe(BleHid::Consumer, true);
         clock_ms += 20;
         loop();
+        CHECK(bleHid.ready());
+        CHECK(hidReady());
         checkReleased();
-    } else if (scenario == "ble_home_burst") {
+    } else if (scenario == "unified_ble_home_burst") {
         ble_sdk::min_notify_interval_ms = 8;
         clock_ms += 20;
         for (int i = 1; i <= 10; ++i) previous->input += std::to_string(i) + " home\n";
@@ -637,18 +712,21 @@ int main(int argc, char** argv) {
             CHECK(previous->replied(expected.c_str()));
         }
         CHECK(ble_sdk::notify_failures == 0);
-    } else if (scenario == "ble_notify_failure") {        ble_sdk::failReport = BleHid::Mouse;
+    } else if (scenario == "unified_ble_notify_failure") {
+        ble_sdk::failReport = BleHid::Mouse;
         previous->input += "1 reset\n";
         loop();
-        CHECK(previous->replied("1 err phone ble release pending"));
+        CHECK(previous->replied("1 ok"));
+        CHECK(releasePending);
+        CHECK(!hidReady());
         CHECK(mouse_buttons != 0);
-        CHECK(!keyboard_pressed);
         CHECK(!consumer_pressed);
         ble_sdk::failReport = 0;
         clock_ms += 20;
         loop();
+        CHECK(hidReady());
         checkReleased();
-    } else if (scenario == "ble_owner_and_timeout") {
+    } else if (scenario == "unified_ble_owner_and_timeout") {
         CHECK(Preferences::phone == phone);
         CHECK(BLEServer{}.disconnect(1));
         ble_sdk::connect(2, "12:34:56:00:00:02");
@@ -662,12 +740,14 @@ int main(int argc, char** argv) {
         clock_ms += 10000;
         loop();
         CHECK(ble_sdk::peer.handle == 0xffff);
-        pairPhone(4);
+        pairPhone(4, false);
         loop();
         CHECK(hidReady());
         checkReleased();
-#endif
     } else {
         CHECK(false);
     }
+#else
+    CHECK(false);
+#endif
 }

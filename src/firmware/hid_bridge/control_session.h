@@ -26,36 +26,6 @@ struct GattFrameResult {
   Command command;
 };
 
-inline Parsed parseGattCommand(const std::string &request) {
-  const std::string body = trimSpaces(request);
-  constexpr char prefix[] = "in_mode ";
-  if (body.rfind(prefix, 0) != 0) return parseCommand(request);
-
-  constexpr std::size_t modeStart = sizeof(prefix) - 1;
-  const std::size_t modeEnd = body.find(' ', modeStart);
-  constexpr char usage[] = "usage: in_mode usb_abs|ble_abs|ble_rel POINTER_COMMAND";
-  if (modeEnd == std::string::npos) return {false, {}, usage};
-  const std::string mode = body.substr(modeStart, modeEnd - modeStart);
-  if (mode != "usb_abs" && mode != "ble_abs" && mode != "ble_rel") {
-    return {false, {}, usage};
-  }
-  Parsed parsed = parseCommand(body.substr(modeEnd + 1));
-  if (!parsed.ok) return parsed;
-  switch (parsed.command.kind) {
-    case Kind::kTap:
-    case Kind::kHold:
-    case Kind::kSwipe:
-    case Kind::kMove:
-    case Kind::kPress:
-    case Kind::kRelease:
-    case Kind::kClick:
-      parsed.command.expectedPath = mode;
-      return parsed;
-    default:
-      return {false, {}, usage};
-  }
-}
-
 class GattControlSession {
  public:
   explicit GattControlSession(std::string token, uint32_t timeout_ms = kGattSessionTimeoutMs)
@@ -104,7 +74,7 @@ class GattControlSession {
       out.reply = "err missing request id";
       return out;
     }
-    const Parsed parsed = parseGattCommand(rest);
+    const Parsed parsed = parseGuardedCommand(rest);
     if (!parsed.ok) {
       out.kind = GattFrameResult::Kind::kRejected;
       out.reply = "err " + parsed.error;

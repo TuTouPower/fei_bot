@@ -11,6 +11,8 @@ internal sealed class CaptureShotResult {
         val jpegBase64: String,
         val digest: String,
         val capturedAtMs: Long,
+        val width: Int = 1080,
+        val height: Int = 2400,
     ) : CaptureShotResult()
 
     object RateLimited : CaptureShotResult()
@@ -74,6 +76,8 @@ internal class OnDemandFrameSource(
                         jpegBase64 = result.jpegBase64,
                         digest = result.digest,
                         capturedAtMs = result.capturedAtMs,
+                        width = result.width,
+                        height = result.height,
                     )
                 }
                 CaptureShotResult.SecureBlocked -> {

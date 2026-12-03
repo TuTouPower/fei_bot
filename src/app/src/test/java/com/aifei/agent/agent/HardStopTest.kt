@@ -3,6 +3,10 @@ package com.aifei.agent.agent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 class HardStopTest {
@@ -29,6 +33,32 @@ class HardStopTest {
         assertEquals(1, late)
         assertEquals(0, removed)
         assertTrue(controller.isStopped())
+    }
+
+    @Test
+    fun `concurrent register and trigger never drops cancellation`() {
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            repeat(400) {
+                val controller = HardStopController()
+                val gate = CountDownLatch(1)
+                val cancelled = AtomicInteger(0)
+                val f1 = pool.submit {
+                    gate.await(2, TimeUnit.SECONDS)
+                    controller.register { cancelled.incrementAndGet() }
+                }
+                val f2 = pool.submit {
+                    gate.await(2, TimeUnit.SECONDS)
+                    controller.trigger()
+                }
+                gate.countDown()
+                f1.get(2, TimeUnit.SECONDS)
+                f2.get(2, TimeUnit.SECONDS)
+                assertEquals("Every callback registered concurrently with trigger must be cancelled", 1, cancelled.get())
+            }
+        } finally {
+            pool.shutdownNow()
+        }
     }
 
     @Test

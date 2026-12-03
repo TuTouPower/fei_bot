@@ -7,7 +7,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Optional
 
-from agent_runtime_common import ROOT, AgentRuntimeError
+from agent_runtime_common import ROOT, AgentRuntimeError, load_properties
 
 SYSTEM_PROMPT = """
 你是通过屏幕截图控制 Android 手机的测试代理。执行器是 ADB，扮演 ESP32 HID 外设。
@@ -44,19 +44,6 @@ SYSTEM_PROMPT = """
 8. 需要用户本人决定时使用 ask_user。
 9. 允许返回桌面和下拉状态栏，但不要修改系统设置或操作其他应用。
 """.strip()
-
-
-def load_properties(root: Path = ROOT) -> dict[str, str]:
-    """读取 src/local.properties 中的键值对。"""
-    values: dict[str, str] = {}
-    path = root / "src" / "local.properties"
-    if path.exists():
-        for line in path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                key, value = line.split("=", 1)
-                values[key.strip()] = value.strip()
-    return values
 
 
 def workbuddy_config(root: Path = ROOT) -> tuple[str, str, str]:

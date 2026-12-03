@@ -20,6 +20,12 @@ Android 11+ 随身语音 AI 手机助手：由「带麦克风的单块外接小�
 
 Gradle 工程在 `src/`，根目录用 `./src/gradlew -p src <task>` 调用；本地配置在 `src/local.properties`。
 
+## 端侧备份与恢复
+
+在「端侧 Agent 与外设设置」选择「导出加密备份」，指定目标文件并输入独立备份口令。页面提示回读验证成功后，保存备份文件和口令。备份包含设置、密钥、任务历史、偏好记忆和 Mac 调试配对。板载唤醒词由外设自身保存。
+
+换机或恢复本机数据前先导出当前数据并确认回读成功。在目标手机选择「从加密备份恢复」，选定文件并确认替换范围。文件格式、完整性和口令验证通过后，App 一次替换本机快照。恢复后核对设置页，并按需重新连接外设。口令错误或文件损坏时，保留现有数据和备份文件。
+
 ## 手机与 Mac 联调
 
 1. 用 JDK 17 和 Android SDK 35 构建 APK，再通过 ADB 安装到手机。
@@ -121,7 +127,7 @@ python3 tests/e2e/e2e_agent.py run --executor hid --hid-host 127.0.0.1 --hid-por
 
 ## ESP32 HID 固件与语音
 
-ESP32-S3 N16R8 接上 INMP441 和实体按键后，单板共用蓝牙连接回传语音并执行输入。默认关停 Wi-Fi，默认只以纯鼠标 + 返回/回桌面功能键身份连接手机（不注册实体键盘，常连时不压制搜狗等屏幕软键盘），USB 插入时支持绝对坐标，独立供电时使用蓝牙相对鼠标。板载模型支持 13 套无品牌名唤醒词（默认「你好小智」，以及 Sophia、Hi Andy、Hi Jason、Hi Joy、Hi Telly、Hi Jolly、小宇同学、嗨小欧、嗨小象、Hi 小巫、Hi 小星、Hi 喵喵），通过蓝牙控制指令切换并掉电保留。
+ESP32-S3 N16R8 接上 INMP441 和实体按键后，单一合一镜像同时承担蓝牙语音回传与三路径纯指针硬件执行（不注册实体键盘，常连时不压制搜狗等屏幕软键盘）。默认关停 Wi-Fi；有线接入优先 `usb_abs` 绝对直点，拔线独立供电后默认优先 `ble_abs` 蓝牙直驱绝对触控，不兼容机型自动切换 `ble_rel` 蓝牙相对鼠标回退。板载模型支持 13 套无品牌名唤醒词（默认「你好小智」，以及 Sophia、Hi Andy、Hi Jason、Hi Joy、Hi Telly、Hi Jolly、小宇同学、嗨小欧、嗨小象、Hi 小巫、Hi 小星、Hi 喵喵），通过蓝牙控制指令切换并掉电保留。
 
 ```bash
 brew install arduino-cli
@@ -130,7 +136,7 @@ arduino-cli core install esp32:esp32@4.0.0
 ./src/firmware/build.sh
 ```
 
-首次下载模型后可离线构建。Mac 调试可选相对鼠标单模固件。它不编译 `tap`/`hold`/`swipe`，Mac 客户端读取 `status.mode=rel` 后自动把坐标手势换算成相对移动。N16R8 已验证 13 词合一镜像烧录、魅族 20 蓝牙切换与重启保留及同连接输入控制，接麦后的声学唤醒、收音清晰度和录音并发待 INMP441 到货后补验（见 `docs/pending/p034_t034_device_audio_verify.md`）。未烧录的控制板按 [固件说明](src/firmware/hid_bridge/README.md) 准备。
+首次下载模型后可离线构建。Mac 局域网调试可通过 `ENABLE_WIFI_DEBUG=1` 在同一合一镜像上开启 TCP 通道，所有客户端统一校验 `status.mode`（`usb_abs` / `ble_abs` / `ble_rel`）、`path_guard=true` 与 `keyboard=false`，并在每次手势前按当前模式以 `in_mode` 保护下发；切至 `ble_rel` 时使用固件 `home` 归零与有界相对移动。N16R8 已验证 13 词合一镜像烧录、魅族 20 蓝牙直驱触控与相对回退、唤醒词切换与重启保留及同连接输入控制，接麦后的声学唤醒、收音清晰度和录音并发待 INMP441 到货后补验（见 `docs/pending/p034_t034_device_audio_verify.md`）。未烧录或需升级的控制板须先按 [固件说明](src/firmware/hid_bridge/README.md) 通过 `scripts/firmware_flash.py` 完成全盘备份与校验。
 
 ## 接收接口
 

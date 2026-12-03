@@ -3,12 +3,18 @@ package com.aifei.agent.executor
 import com.aifei.agent.bridge.BleHidClient
 import com.aifei.agent.bridge.HidTransport
 import com.aifei.agent.bridge.LinkState
+import com.aifei.agent.bridge.PeripheralIdentity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [32])
 class BleAbsFallbackExecutorTest {
 
     private class FakeDualBleTransport(
@@ -16,8 +22,10 @@ class BleAbsFallbackExecutorTest {
         var bleAbsCapable: Boolean = true,
         var bleAbsActive: Boolean = true,
         var touchSubscribed: Boolean = true,
-        val pathGuard: Boolean = false,
+        val pathGuard: Boolean = true,
         val hotplugAtClick: Boolean = false,
+        var onAfterWrite: ((String) -> Unit)? = null,
+        private val identity: PeripheralIdentity? = PeripheralIdentity("AA:BB:CC:DD:EE:01", "AI Fei HID"),
     ) : HidTransport {
         var state = LinkState.CONNECTED
         val sent = mutableListOf<String>()
@@ -41,7 +49,7 @@ class BleAbsFallbackExecutorTest {
             if (guarded && mode() != modeAndCommand.substringBefore(' ')) {
                 return "$id err pointer path changed"
             }
-            return when {
+            val reply = when {
                 command == "status" -> {
                     "$id ok {\"mode\":\"${mode()}\",\"ble_abs\":$bleAbsCapable," +
                         "\"path_guard\":$pathGuard,\"keyboard\":false}"
@@ -71,9 +79,13 @@ class BleAbsFallbackExecutorTest {
                 }
                 else -> "$id ok"
             }
+            onAfterWrite?.invoke(wire)
+            return reply
         }
 
         override fun state(): LinkState = state
+
+        override fun peripheralIdentity(): PeripheralIdentity? = identity
 
         override fun close() {
             state = LinkState.DISCONNECTED
@@ -81,7 +93,7 @@ class BleAbsFallbackExecutorTest {
     }
 
     @Test
-    fun `ble_abs executes direct tap hold and swipe without relative homing`() {
+    fun `ble_abs executes guarded in_mode tap hold and swipe without relative homing`() {
         val transport = FakeDualBleTransport(usbMounted = false, bleAbsCapable = true, bleAbsActive = true)
         val client = BleHidClient(transport, "tok", 8).apply { connect() }
         val store = InMemoryBlePointerPreferenceStore()
@@ -90,7 +102,7 @@ class BleAbsFallbackExecutorTest {
             client = client,
             sleeper = {},
             preferenceStore = store,
-            deviceKey = "meizu-20",
+            deviceKey = "meizu-20@aa:bb",
             bleAbsProbe = BleAbsProbe {
                 probeCalls++
                 true
@@ -102,15 +114,15 @@ class BleAbsFallbackExecutorTest {
         executor.swipe(100, 200, 900, 200, 350)
 
         assertEquals(1, probeCalls)
-        assertEquals(BleAbsProbeOutcome.SUPPORTED, store.loadDeviceProbe("meizu-20"))
-        assertTrue(transport.sent.contains("tap 16384 8192"))
-        assertTrue(transport.sent.contains("hold 8192 16384 600"))
-        assertTrue(transport.sent.contains("swipe 3277 6553 29490 6553 350"))
-        assertFalse(transport.sent.any { it.startsWith("move ") })
+        assertEquals(BleAbsProbeOutcome.SUPPORTED, store.loadDeviceProbe("meizu-20@aa:bb"))
+        assertTrue(transport.sent.contains("in_mode ble_abs tap 16384 8192"))
+        assertTrue(transport.sent.contains("in_mode ble_abs hold 8192 16384 600"))
+        assertTrue(transport.sent.contains("in_mode ble_abs swipe 3277 6553 29490 6553 350"))
+        assertFalse(transport.sent.any { it.contains("move ") || it.endsWith(" home") })
     }
 
     @Test
-    fun `failed ble_abs probe auto falls back to ble_rel and persists device preference`() {
+    fun `failed ble_abs probe auto falls back to ble_rel with firmware home and persists device preference`() {
         val transport = FakeDualBleTransport(usbMounted = false, bleAbsCapable = true, bleAbsActive = true)
         val client = BleHidClient(transport, "tok", 8).apply { connect() }
         val store = InMemoryBlePointerPreferenceStore()
@@ -119,7 +131,7 @@ class BleAbsFallbackExecutorTest {
             client = client,
             sleeper = {},
             preferenceStore = store,
-            deviceKey = "incompatible-rom",
+            deviceKey = "incompatible-rom@aa:bb",
             bleAbsProbe = BleAbsProbe {
                 probeCalls++
                 false
@@ -129,20 +141,19 @@ class BleAbsFallbackExecutorTest {
         executor.tap(500, 500)
 
         assertEquals(1, probeCalls)
-        assertEquals(BleAbsProbeOutcome.UNSUPPORTED, store.loadDeviceProbe("incompatible-rom"))
+        assertEquals(BleAbsProbeOutcome.UNSUPPORTED, store.loadDeviceProbe("incompatible-rom@aa:bb"))
         assertFalse(transport.bleAbsActive)
         assertTrue(transport.sent.contains("ble_mode rel"))
-        assertTrue(transport.sent.contains("move -656 -656 40"))
-        assertEquals("click", transport.sent.last())
-        assertFalse(transport.sent.any { it.startsWith("tap ") })
+        assertTrue(transport.sent.contains("in_mode ble_rel home"))
+        assertEquals("in_mode ble_rel click", transport.sent.last())
+        assertFalse(transport.sent.any { it.contains("tap ") })
 
-        // New executor instance with same persisted store skips probe and stays on ble_rel.
         transport.sent.clear()
         val nextExecutor = PointerExecutor(
             client = client,
             sleeper = {},
             preferenceStore = store,
-            deviceKey = "incompatible-rom",
+            deviceKey = "incompatible-rom@aa:bb",
             bleAbsProbe = BleAbsProbe {
                 probeCalls++
                 true
@@ -150,12 +161,12 @@ class BleAbsFallbackExecutorTest {
         )
         nextExecutor.tap(400, 400)
         assertEquals(1, probeCalls)
-        assertEquals("click", transport.sent.last())
-        assertFalse(transport.sent.any { it.startsWith("tap ") })
+        assertEquals("in_mode ble_rel click", transport.sent.last())
+        assertFalse(transport.sent.any { it.contains("tap ") })
     }
 
     @Test
-    fun `missing touch subscription stays relative even when enumeration probe succeeds`() {
+    fun `missing touch subscription stays guarded ble_rel even when enumeration probe succeeds`() {
         val transport = FakeDualBleTransport(touchSubscribed = false)
         val client = BleHidClient(transport, "tok", 8).apply { connect() }
         val store = InMemoryBlePointerPreferenceStore()
@@ -169,25 +180,26 @@ class BleAbsFallbackExecutorTest {
 
         executor.tap(500, 500)
 
-        assertEquals("click", transport.sent.last())
-        assertFalse(transport.sent.any { it.startsWith("tap ") })
+        assertEquals("in_mode ble_rel click", transport.sent.last())
+        assertFalse(transport.sent.any { it.contains("tap ") })
         assertEquals(BleAbsProbeOutcome.UNKNOWN, store.loadDeviceProbe("touch-not-ready"))
     }
 
     @Test
-    fun `cached relative mode reuses calibration until route changes`() {
+    fun `cached relative mode reuses firmware-homed calibration until route changes`() {
         val transport = FakeDualBleTransport(bleAbsActive = false)
         val client = BleHidClient(transport, "tok", 8).apply { connect() }
         val store = InMemoryBlePointerPreferenceStore()
         store.savePolicy(BlePointerPolicy.FORCE_REL)
         val executor = PointerExecutor(client = client, sleeper = {}, preferenceStore = store)
         executor.tap(500, 500)
+        assertTrue(transport.sent.contains("in_mode ble_rel home"))
         transport.sent.clear()
 
         executor.tap(510, 510)
 
-        assertEquals("click", transport.sent.last())
-        assertFalse(transport.sent.contains("move -656 -656 40"))
+        assertEquals("in_mode ble_rel click", transport.sent.last())
+        assertFalse(transport.sent.contains("in_mode ble_rel home"))
     }
 
     @Test
@@ -210,21 +222,29 @@ class BleAbsFallbackExecutorTest {
     }
 
     @Test
-    fun `emergency between relative steps aborts the still running gesture`() {
+    fun `emergency between relative steps aborts the still running guarded gesture`() {
         val transport = FakeDualBleTransport(bleAbsActive = false)
         val client = BleHidClient(transport, "tok").apply { connect() }
-        val executor = PointerExecutor(client = client, sleeper = { client.emergencyStop() })
+        var stopped = false
+        transport.onAfterWrite = { wire ->
+            if (!stopped && wire.startsWith("in_mode ble_rel move ")) {
+                stopped = true
+                client.emergencyStop()
+            }
+        }
+        val executor = PointerExecutor(client = client, sleeper = {})
 
         val error = runCatching { executor.tap(500, 500) }.exceptionOrNull()
 
         assertTrue(error?.message?.contains("急停") == true)
         assertTrue(transport.sent.contains("reset"))
         assertTrue(transport.clickModes.isEmpty())
-        assertEquals(1, transport.sent.count { it.startsWith("move ") })
+        assertTrue(transport.sent.contains("in_mode ble_rel home"))
+        assertEquals(1, transport.sent.count { it.startsWith("in_mode ble_rel move ") })
     }
 
     @Test
-    fun `manual policy overrides force relative or force absolute cleanly`() {
+    fun `manual policy overrides force relative or force absolute cleanly with path guard`() {
         val transport = FakeDualBleTransport(usbMounted = false, bleAbsCapable = true, bleAbsActive = true)
         val client = BleHidClient(transport, "tok", 8).apply { connect() }
         val store = InMemoryBlePointerPreferenceStore()
@@ -239,16 +259,15 @@ class BleAbsFallbackExecutorTest {
         )
         executor.tap(500, 500)
         assertTrue(transport.sent.contains("ble_mode rel"))
-        assertEquals("click", transport.sent.last())
-        assertFalse(transport.sent.any { it.startsWith("tap ") })
+        assertEquals("in_mode ble_rel click", transport.sent.last())
+        assertFalse(transport.sent.any { it.contains("tap ") })
 
-        // Now force absolute even if previous auto probe was UNSUPPORTED.
         transport.sent.clear()
         store.saveDeviceProbe("meizu-20", BleAbsProbeOutcome.UNSUPPORTED)
         store.savePolicy(BlePointerPolicy.FORCE_ABS)
         executor.tap(500, 250)
         assertTrue(transport.sent.contains("ble_mode abs"))
-        assertEquals("tap 16384 8192", transport.sent.last())
+        assertEquals("in_mode ble_abs tap 16384 8192", transport.sent.last())
     }
 
     @Test
@@ -270,11 +289,11 @@ class BleAbsFallbackExecutorTest {
         } catch (e: ExecutorAborted) {
             assertTrue(e.message!!.contains("绝对"))
         }
-        assertFalse(transport.sent.any { it.startsWith("tap ") || it == "click" })
+        assertFalse(transport.sent.any { it.contains("tap ") || it.contains("click") })
     }
 
     @Test
-    fun `runtime transitions across usb_abs ble_abs and ble_rel rehome relative state cleanly`() {
+    fun `runtime transitions across usb_abs ble_abs and ble_rel rehome via firmware home cleanly`() {
         val transport = FakeDualBleTransport(usbMounted = true, bleAbsCapable = true, bleAbsActive = true)
         val client = BleHidClient(transport, "tok", 8).apply { connect() }
         val store = InMemoryBlePointerPreferenceStore()
@@ -286,37 +305,113 @@ class BleAbsFallbackExecutorTest {
             bleAbsProbe = BleAbsProbe { true },
         )
 
-        // 1) Wired USB absolute
         executor.tap(500, 500)
-        assertEquals("tap 16384 16384", transport.sent.last())
+        assertEquals("in_mode usb_abs tap 16384 16384", transport.sent.last())
 
-        // 2) Unplug USB -> BLE absolute
         transport.sent.clear()
         transport.usbMounted = false
         executor.tap(250, 500)
-        assertEquals("tap 8192 16384", transport.sent.last())
-        assertFalse(transport.sent.any { it.startsWith("move ") })
+        assertEquals("in_mode ble_abs tap 8192 16384", transport.sent.last())
+        assertFalse(transport.sent.any { it.contains("move ") || it.endsWith(" home") })
 
-        // 3) Switch to BLE relative -> MUST home fresh (never reuse uncalibrated state)
         transport.sent.clear()
         store.savePolicy(BlePointerPolicy.FORCE_REL)
         executor.tap(500, 500)
         assertTrue(transport.sent.contains("ble_mode rel"))
-        assertEquals(2, transport.sent.count { it == "move -656 -656 40" })
-        assertEquals("click", transport.sent.last())
+        assertEquals(1, transport.sent.count { it == "in_mode ble_rel home" })
+        assertEquals("in_mode ble_rel click", transport.sent.last())
 
-        // 4) Plug USB back in -> immediately uses usb_abs without touching relative moves
         transport.sent.clear()
         transport.usbMounted = true
         executor.tap(750, 250)
-        assertEquals("tap 24575 8192", transport.sent.last())
-        assertFalse(transport.sent.any { it.startsWith("move ") })
+        assertEquals("in_mode usb_abs tap 24575 8192", transport.sent.last())
+        assertFalse(transport.sent.any { it.contains("move ") || it.endsWith(" home") })
 
-        // 5) Unplug USB again while still FORCE_REL -> MUST re-home again (old cursorCounts was cleared on USB)
         transport.sent.clear()
         transport.usbMounted = false
         executor.tap(500, 500)
-        assertEquals(2, transport.sent.count { it == "move -656 -656 40" })
-        assertEquals("click", transport.sent.last())
+        assertEquals(1, transport.sent.count { it == "in_mode ble_rel home" })
+        assertEquals("in_mode ble_rel click", transport.sent.last())
+    }
+
+    @Test
+    fun `AndroidBleAbsProbe accepts composite single board and fails closed on unrelated or multi-board ambiguity`() {
+        val namedTransport = FakeDualBleTransport(
+            usbMounted = false,
+            bleAbsCapable = true,
+            bleAbsActive = true,
+            identity = PeripheralIdentity("AA:BB:CC:DD:EE:01", "AI Fei Bluetooth HID"),
+        )
+        val namedClient = BleHidClient(namedTransport, "tok", 8).apply { connect() }
+
+        // Real AOSP composite board: one touchscreen child + one Consumer Control / mouse child with SHA-1 descriptors
+        val compositeBoardDevices = listOf(
+            InputDeviceSnapshot(
+                "AI Fei Bluetooth HID",
+                "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+                isVirtual = false,
+                isExternal = true,
+                hasDirectTouchscreen = true,
+            ),
+            InputDeviceSnapshot(
+                "AI Fei Bluetooth HID Consumer Control",
+                "f0e1d2c3b4a5968778695a4b3c2d1e0f98765432",
+                isVirtual = false,
+                isExternal = true,
+                hasDirectTouchscreen = false,
+            ),
+            InputDeviceSnapshot(
+                "Other External Touch",
+                "0000000000000000000000000000000000000001",
+                isVirtual = false,
+                isExternal = true,
+                hasDirectTouchscreen = true,
+            ),
+        )
+        val compositeProbe = AndroidBleAbsProbe(inputDevicesProvider = { compositeBoardDevices })
+        assertTrue(compositeProbe.verifyBleAbs(namedClient))
+
+        // Even when BluetoothDevice.getName() returns null, fallback prefix must NOT collide with Consumer Control child
+        val unnamedTransport = FakeDualBleTransport(
+            usbMounted = false,
+            bleAbsCapable = true,
+            bleAbsActive = true,
+            identity = PeripheralIdentity("AA:BB:CC:DD:EE:01", null),
+        )
+        val unnamedClient = BleHidClient(unnamedTransport, "tok", 8).apply { connect() }
+        assertTrue(compositeProbe.verifyBleAbs(unnamedClient))
+
+        // Unrelated external touchscreen must NOT fool the probe for our connected board
+        val unrelatedOnlyProbe = AndroidBleAbsProbe(
+            inputDevicesProvider = {
+                listOf(InputDeviceSnapshot("Other External Touch", "1111", false, true, true))
+            }
+        )
+        assertFalse(unrelatedOnlyProbe.verifyBleAbs(namedClient))
+
+        // Two distinct external touchscreens with the same name -> SHA-1 descriptors cannot disambiguate -> fail-closed
+        val twoBoardsProbe = AndroidBleAbsProbe(
+            inputDevicesProvider = {
+                listOf(
+                    InputDeviceSnapshot("AI Fei Bluetooth HID", "sha1-board-a", false, true, true),
+                    InputDeviceSnapshot("AI Fei Bluetooth HID", "sha1-board-b", false, true, true),
+                )
+            }
+        )
+        assertFalse(twoBoardsProbe.verifyBleAbs(namedClient))
+
+        // Missing identity address, non-ble_abs firmware, or disconnected client all fail closed
+        val blankAddrClient = BleHidClient(
+            FakeDualBleTransport(identity = PeripheralIdentity("", "AI Fei Bluetooth HID")),
+            "tok",
+            8,
+        ).apply { connect() }
+        assertFalse(compositeProbe.verifyBleAbs(blankAddrClient))
+
+        namedTransport.bleAbsCapable = false
+        assertFalse(compositeProbe.verifyBleAbs(namedClient))
+        namedTransport.bleAbsCapable = true
+        namedClient.close()
+        assertFalse(compositeProbe.verifyBleAbs(namedClient))
     }
 }

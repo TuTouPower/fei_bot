@@ -1,45 +1,58 @@
 package com.aifei.agent.agent
 
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicBoolean
-
 /** Global hard stop: cancels in-flight requests and releases HID keys within one second. */
 internal class HardStopController(
     private val nowMs: () -> Long = { System.currentTimeMillis() },
 ) {
-    private val stopped = AtomicBoolean(false)
-    private val cancellables = CopyOnWriteArrayList<() -> Unit>()
+    private val lock = Any()
+    @Volatile
+    private var stopped = false
+    private val cancellables = ArrayList<() -> Unit>()
 
     fun register(cancel: () -> Unit) {
-        if (stopped.get()) {
-            cancel()
-            return
+        val cancelImmediately = synchronized(lock) {
+            if (stopped) {
+                true
+            } else {
+                cancellables.add(cancel)
+                false
+            }
         }
-        cancellables.add(cancel)
+        if (cancelImmediately) {
+            runCatching { cancel() }
+        }
     }
 
     fun unregister(cancel: () -> Unit) {
-        cancellables.remove(cancel)
+        synchronized(lock) {
+            cancellables.remove(cancel)
+        }
     }
 
-    fun isStopped(): Boolean = stopped.get()
+    fun isStopped(): Boolean = stopped
 
-    internal fun registeredCount(): Int = cancellables.size
+    internal fun registeredCount(): Int = synchronized(lock) { cancellables.size }
 
     /** Returns elapsed milliseconds; callers assert it stays below the one-second budget. */
     fun trigger(): Long {
         val started = nowMs()
-        stopped.set(true)
-        cancellables.forEach { cancel ->
+        val toCancel = synchronized(lock) {
+            stopped = true
+            val snapshot = cancellables.toList()
+            cancellables.clear()
+            snapshot
+        }
+        toCancel.forEach { cancel ->
             runCatching { cancel() }
         }
-        cancellables.clear()
         return nowMs() - started
     }
 
     fun reset() {
-        cancellables.clear()
-        stopped.set(false)
+        synchronized(lock) {
+            cancellables.clear()
+            stopped = false
+        }
     }
 }
 
@@ -48,6 +61,8 @@ internal object AgentStopHub {
     private val controller = HardStopController()
     @Volatile
     private var hid: HidControl = NoOpHidControl
+    @Volatile
+    private var onStopListener: (() -> Unit)? = null
 
     fun controller(): HardStopController = controller
 
@@ -55,11 +70,25 @@ internal object AgentStopHub {
         hid = control
     }
 
+    fun installStopListener(listener: (() -> Unit)?) {
+        onStopListener = listener
+    }
+
     fun isDefaultHid(): Boolean = hid === NoOpHidControl
 
-    fun hardStop(): Long {
+    fun triggerStopOnly(): Long {
         val elapsed = controller.trigger()
+        runCatching { onStopListener?.invoke() }
+        return elapsed
+    }
+
+    fun releaseHidOnly() {
         hid.releaseAll()
+    }
+
+    fun hardStop(): Long {
+        val elapsed = triggerStopOnly()
+        releaseHidOnly()
         return elapsed
     }
 }

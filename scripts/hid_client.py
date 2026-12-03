@@ -9,6 +9,8 @@ import sys
 import time
 from pathlib import Path
 
+from agent_runtime_common import load_properties
+
 ROOT = Path(__file__).resolve().parent.parent
 logger = logging.getLogger(__name__)
 
@@ -22,28 +24,40 @@ REL_LINEAR_AXIS_STEP = 4
 REL_LINEAR_DIAG_STEP = 2
 REL_MAX_AXIS_CHUNK = 600
 REL_MAX_DIAG_CHUNK = 300
-REL_HOME_DELTA = -656
-REL_HOME_STEP = 40
+VALID_HID_MODES = frozenset({"usb_abs", "ble_abs", "ble_rel"})
+ABSOLUTE_HID_MODES = frozenset({"usb_abs", "ble_abs"})
 
 
 class BridgeError(Exception):
     pass
 
 
-def load_properties():
-    values = {}
-    path = ROOT / "src" / "local.properties"
-    if path.exists():
-        for line in path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                key, value = line.split("=", 1)
-                values[key.strip()] = value.strip()
-    return values
+def parse_hid_status(status):
+    """解析统一的 3 路径固件状态契约，拒绝旧单模模式与缺失能力字段。"""
+    if not isinstance(status, dict):
+        raise BridgeError(f"无法识别的 HID 模式: {status!r}")
+    mode = status.get("mode")
+    if not isinstance(mode, str) or mode not in VALID_HID_MODES:
+        raise BridgeError(f"无法识别的 HID 模式: {status!r}")
+    path_guard = status.get("path_guard")
+    if not isinstance(path_guard, bool):
+        raise BridgeError(f"HID 状态缺少布尔字段 path_guard: {status!r}")
+    keyboard = status.get("keyboard")
+    if not isinstance(keyboard, bool):
+        raise BridgeError(f"HID 状态缺少布尔字段 keyboard: {status!r}")
+    ble_abs = status.get("ble_abs")
+    if not isinstance(ble_abs, bool):
+        raise BridgeError(f"HID 状态缺少布尔字段 ble_abs: {status!r}")
+    return {
+        "mode": mode,
+        "ble_abs": ble_abs,
+        "path_guard": path_guard,
+        "keyboard": keyboard,
+    }
 
 
 def bridge_config(host=None, port=None, token=None):
-    props = load_properties()
+    props = load_properties(ROOT)
     host = host or os.environ.get("HID_HOST") or props.get("hid.host", "")
     port = port or os.environ.get("HID_PORT") or props.get("hid.port", "7203")
     token = token or os.environ.get("HID_TOKEN") or props.get("hid.token", "")
@@ -155,14 +169,22 @@ class HidBridge:
         reply = self.send("status")
         return json.loads(reply)
 
-    def tap(self, x, y):
-        return self.send(f"tap {axis(x)} {axis(y)}")
+    def send_in_mode(self, mode, command):
+        if mode not in VALID_HID_MODES:
+            raise BridgeError(f"无法识别的 HID 模式: {mode!r}")
+        return self.send(f"in_mode {mode} {command}")
 
-    def swipe(self, x1, y1, x2, y2, duration=350):
-        return self.send(f"swipe {axis(x1)} {axis(y1)} {axis(x2)} {axis(y2)} {int(duration)}")
+    def tap(self, x, y, mode=None):
+        cmd = f"tap {axis(x)} {axis(y)}"
+        return self.send_in_mode(mode, cmd) if mode else self.send(cmd)
 
-    def hold(self, x, y, ms=650):
-        return self.send(f"hold {axis(x)} {axis(y)} {int(ms)}")
+    def swipe(self, x1, y1, x2, y2, duration=350, mode=None):
+        cmd = f"swipe {axis(x1)} {axis(y1)} {axis(x2)} {axis(y2)} {int(duration)}"
+        return self.send_in_mode(mode, cmd) if mode else self.send(cmd)
+
+    def hold(self, x, y, ms=650, mode=None):
+        cmd = f"hold {axis(x)} {axis(y)} {int(ms)}"
+        return self.send_in_mode(mode, cmd) if mode else self.send(cmd)
 
     def type_text(self, text):
         if any(ord(char) > 127 for char in text):
@@ -195,6 +217,7 @@ class RelativePointer:
         cursor_reader=None,
         tolerance_px=6.0,
         max_corrections=3,
+        guarded_mode="ble_rel",
     ):
         if width <= 0 or height <= 0:
             raise ValueError(f"屏幕尺寸必须为正数: {width}x{height}")
@@ -205,6 +228,8 @@ class RelativePointer:
             gain = float(gain)
         if gain <= 0:
             raise ValueError(f"相对鼠标增益必须大于 0: {gain}")
+        if guarded_mode is not None and guarded_mode not in VALID_HID_MODES:
+            raise ValueError(f"非法的路径保护模式: {guarded_mode!r}")
         self.bridge = bridge
         self.width = int(width)
         self.height = int(height)
@@ -212,8 +237,14 @@ class RelativePointer:
         self.cursor_reader = cursor_reader
         self.tolerance_px = float(tolerance_px)
         self.max_corrections = int(max_corrections)
+        self.guarded_mode = guarded_mode
         self._cursor_counts = None
         self._max_counts = (round(self.width / self.gain), round(self.height / self.gain))
+
+    def _send_pointer(self, command):
+        if self.guarded_mode:
+            return self.bridge.send(f"in_mode {self.guarded_mode} {command}")
+        return self.bridge.send(command)
 
     @staticmethod
     def _clamp_norm(value):
@@ -227,11 +258,8 @@ class RelativePointer:
         return tx, ty
 
     def home(self):
-        """用两次大步左上角移动把光标归零到 (0, 0)，避免固件 home 连发溢出 BLE 队列。"""
-        self.bridge.send(f"move {REL_HOME_DELTA} {REL_HOME_DELTA} {REL_HOME_STEP}")
-        time.sleep(0.03)
-        self.bridge.send(f"move {REL_HOME_DELTA} {REL_HOME_DELTA} {REL_HOME_STEP}")
-        time.sleep(0.03)
+        """调用固件节流归零命令把相对光标归零到 (0, 0)。"""
+        self._send_pointer("home")
         self._cursor_counts = (0, 0)
 
     def _move_axis_counts(self, dx, dy, step=REL_LINEAR_AXIS_STEP):
@@ -240,9 +268,9 @@ class RelativePointer:
             while remaining != 0:
                 chunk = max(-REL_MAX_AXIS_CHUNK, min(REL_MAX_AXIS_CHUNK, remaining))
                 if axis_name == "x":
-                    self.bridge.send(f"move {chunk} 0 {step}")
+                    self._send_pointer(f"move {chunk} 0 {step}")
                 else:
-                    self.bridge.send(f"move 0 {chunk} {step}")
+                    self._send_pointer(f"move 0 {chunk} {step}")
                 remaining -= chunk
 
     def _move_diag_counts(self, dx, dy, step=REL_LINEAR_DIAG_STEP):
@@ -260,7 +288,7 @@ class RelativePointer:
         for idx in range(1, segments + 1):
             next_x = round(dx * idx / segments)
             next_y = round(dy * idx / segments)
-            self.bridge.send(f"move {next_x - sent_x} {next_y - sent_y} {step}")
+            self._send_pointer(f"move {next_x - sent_x} {next_y - sent_y} {step}")
             sent_x = next_x
             sent_y = next_y
 
@@ -305,7 +333,7 @@ class RelativePointer:
     def tap(self, nx, ny):
         try:
             self.move_to(nx, ny)
-            return self.bridge.send("click")
+            return self._send_pointer("click")
         except (BridgeError, OSError):
             self._cursor_counts = None
             raise
@@ -314,10 +342,10 @@ class RelativePointer:
         pressed = False
         try:
             self.move_to(nx, ny)
-            self.bridge.send("press")
+            self._send_pointer("press")
             pressed = True
             time.sleep(max(0.0, float(ms) / 1000.0))
-            return self.bridge.send("release")
+            return self._send_pointer("release")
         except (BridgeError, OSError):
             if pressed:
                 self._cleanup_held_on_error()
@@ -332,14 +360,14 @@ class RelativePointer:
             tx2, ty2 = self.target_counts(nx2, ny2)
             sdx = tx2 - self._cursor_counts[0]
             sdy = ty2 - self._cursor_counts[1]
-            self.bridge.send("press")
+            self._send_pointer("press")
             pressed = True
             if sdx or sdy:
                 self._move_diag_counts(sdx, sdy)
             else:
                 time.sleep(max(0.0, float(duration) / 1000.0))
             self._cursor_counts = (tx2, ty2)
-            return self.bridge.send("release")
+            return self._send_pointer("release")
         except (BridgeError, OSError):
             if pressed:
                 self._cleanup_held_on_error()
@@ -403,15 +431,18 @@ _SIMPLE_CLI_COMMANDS = frozenset(
 
 
 def _dispatch_gesture(bridge, args):
-    status = bridge.status()
-    mode = status.get("mode") if isinstance(status, dict) else None
-    if mode == "abs":
-        target = bridge
-    elif mode == "rel":
-        width, height = parse_screen_size(args.screen)
-        target = RelativePointer(bridge, width=width, height=height)
-    else:
-        raise BridgeError(f"无法识别的 HID 模式: {status!r}")
+    info = parse_hid_status(bridge.status())
+    if not info["path_guard"]:
+        raise BridgeError("固件不支持路径保护（path_guard=false），拒绝执行手势")
+    mode = info["mode"]
+    if mode in ABSOLUTE_HID_MODES:
+        if args.command == "tap":
+            return bridge.tap(args.x, args.y, mode=mode)
+        if args.command == "swipe":
+            return bridge.swipe(args.x1, args.y1, args.x2, args.y2, args.duration, mode=mode)
+        return bridge.hold(args.x, args.y, args.ms, mode=mode)
+    width, height = parse_screen_size(args.screen)
+    target = RelativePointer(bridge, width=width, height=height, guarded_mode=mode)
     if args.command == "tap":
         return target.tap(args.x, args.y)
     if args.command == "swipe":

@@ -100,13 +100,19 @@ class BleHidDebugReceiver : BroadcastReceiver() {
                 }
                 Log.i(TAG, "connected")
                 val prefs = SharedPrefsBlePointerPreferenceStore(context.applicationContext)
-                val deviceKey = SharedPrefsBlePointerPreferenceStore.currentDeviceKey()
+                val deviceKey = SharedPrefsBlePointerPreferenceStore.currentDeviceKey(
+                    transport.peripheralIdentity()?.address
+                )
                 val probe = AndroidBleAbsProbe()
                 val executor = PointerExecutor(
                     client = session.client,
                     preferenceStore = prefs,
                     deviceKey = deviceKey,
                     bleAbsProbe = probe,
+                    screenSizeProvider = {
+                        val metrics = context.applicationContext.resources.displayMetrics
+                        metrics.widthPixels to metrics.heightPixels
+                    },
                 )
                 val pointerTapper = PointerExecutorTapper(executor)
                 val nodeWriter = AccessibilityNodeTextWriter(serviceProvider = { AiFeiAccessibilityService.instance })
@@ -333,9 +339,10 @@ class BleHidDebugReceiver : BroadcastReceiver() {
                             val speech = SpeechCoordinator(
                                 engine = tts,
                                 mute = object : com.aifei.agent.voice.MuteControl {
-                                    override fun setMuted(muted: Boolean) {
+                                    override fun setMuted(muted: Boolean): Boolean {
                                         val ok = transport.writeVoiceControl(if (muted) BleVoiceGatt.CMD_MUTE else BleVoiceGatt.CMD_UNMUTE)
                                         events += "${if (muted) "m" else "u"}=$ok"
+                                        return ok
                                     }
                                 },
                                 feedback = object : VoiceFeedback { override fun notify(message: String) = Unit },

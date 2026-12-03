@@ -1,0 +1,15 @@
+{
+  "tid": "t046",
+  "attempt": 1,
+  "execution_id": "13d929c0c2cd48dfae41183a34ba82af",
+  "status": "done",
+  "branch": "t046_standalone_runtime_boundaries",
+  "base_sha": "7d8b1437573e94e616a9e0026eb356b31fa81c4b",
+  "spec_source_sha": "fe71c6b6ece1204242c4262b8f62eda3c879f7a6",
+  "tests": "Python 456 通过；Android `:app:testDebugUnitTest`（211 通过）、`:testapp:testDebugUnitTest`（19 通过）、`:testapp:processReleaseMainManifest`、`assembleDebug`、`lintDebug` 全部通过；模板契约 393 通过、1 跳过。",
+  "blackbox": "通过 Robolectric 驱动真实 `StandaloneAgentHost`、`StandaloneVoiceRuntime`、`HardStopReceiver`、`VoiceScopeSettingsUiTest` 与 `OkHttpClient` 拦截器验证全链路；真机设备处于锁屏状态，按 `testing.md` 设备不可用分支执行软件门禁与离线回归单测（`test_e2e_regression.py` 已含于 456 项 Python 单测通过）。",
+  "review": "Round 2 独立代码与测试复审均 PASS，4 项 AC 全部 `TICK-VALID`，Round 1 全部 7 条 finding 已消除，scope `73cd1072d70935fa`。",
+  "review_scope": "73cd1072d70935fa",
+  "pending": [],
+  "findings": []
+}

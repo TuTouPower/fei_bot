@@ -9,6 +9,7 @@ import android.nfc.NfcAdapter
 import android.os.Looper
 import android.widget.Button
 import com.aifei.agent.R
+import com.aifei.agent.agent.InMemorySecretStore
 import com.aifei.agent.net.ReceiverPairing
 import com.aifei.agent.service.AiFeiAccessibilityService
 import kotlinx.coroutines.CoroutineScope
@@ -46,6 +47,8 @@ class SharingLaunchTest {
 
     @Before
     fun pairTestReceiver() {
+        val secrets = InMemorySecretStore()
+        MainActivity.secretStoreFactory = { secrets }
         val cert = checkNotNull(javaClass.getResourceAsStream("/share_test_cert.pem"))
             .bufferedReader().use { it.readText() }
         val token = ByteArray(32).also { SecureRandom().nextBytes(it) }
@@ -60,6 +63,7 @@ class SharingLaunchTest {
 
     @After
     fun destroyService() {
+        MainActivity.secretStoreFactory = null
         service?.destroy()
         idle()
     }

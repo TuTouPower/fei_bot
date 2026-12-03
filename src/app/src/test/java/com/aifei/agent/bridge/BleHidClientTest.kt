@@ -4,14 +4,21 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [32])
 class BleHidClientTest {
 
-    private class FakeTransport : HidTransport {
+    private class FakeTransport(
+        private val identity: PeripheralIdentity? = PeripheralIdentity("AA:BB:CC:DD:EE:01", "AI Fei HID"),
+    ) : HidTransport {
         var state = LinkState.CONNECTED
         val writes = mutableListOf<String>()
         var replies = mutableMapOf<String, String>()
@@ -34,6 +41,8 @@ class BleHidClientTest {
         }
 
         override fun state(): LinkState = state
+
+        override fun peripheralIdentity(): PeripheralIdentity? = identity
 
         override fun close() {
             state = LinkState.DISCONNECTED
@@ -65,13 +74,18 @@ class BleHidClientTest {
     }
 
     @Test
-    fun `send uses increasing ids and exposes status mode`() {
+    fun `send uses increasing ids and exposes unified statusInfo and peripheral identity`() {
         val transport = FakeTransport()
         val client = connectedClient(transport)
-        transport.replies["2 status"] = "ok {\"mode\":\"ble_rel\"}"
+        transport.replies["2 status"] =
+            "ok {\"mode\":\"ble_rel\",\"ble_abs\":true,\"path_guard\":true,\"keyboard\":false}"
 
         assertEquals("ok", client.send("ping"))
-        assertEquals(HidMode.BLE_REL, client.status())
+        val info = client.statusInfo()
+        assertEquals(HidMode.BLE_REL, info.mode)
+        assertTrue(info.bleAbsCapable)
+        assertTrue(info.pathGuard)
+        assertEquals(PeripheralIdentity("AA:BB:CC:DD:EE:01", "AI Fei HID"), client.peripheralIdentity)
         assertEquals("hello test-token", transport.writes[0])
         assertEquals("1 ping", transport.writes[1])
         assertEquals("2 status", transport.writes[2])
@@ -197,7 +211,7 @@ class BleHidClientTest {
     }
 
     @Test
-    fun `pending queue rejects overlapping commands`() {
+    fun `pending queue rejects overlapping commands under unified status`() {
         val transport = FakeTransport()
         val client = connectedClient(transport, maxPending = 1)
         var reentered = false
@@ -212,7 +226,8 @@ class BleHidClientTest {
                 }
             }
         }
-        transport.replies["1 status"] = "ok {\"mode\":\"abs\"}"
+        transport.replies["1 status"] =
+            "ok {\"mode\":\"usb_abs\",\"ble_abs\":true,\"path_guard\":true,\"keyboard\":false}"
         assertEquals(HidMode.USB_ABS, client.status())
     }
 }

@@ -6,26 +6,9 @@
 #include <functional>
 #include <tusb.h>
 
-#ifndef DUAL_MODE
-#define DUAL_MODE 0
-#endif
-
-#ifndef ENABLE_KEYBOARD
-#define ENABLE_KEYBOARD (!DUAL_MODE)
-#endif
-
-#ifndef ENABLE_BLE_TOUCH
-#define ENABLE_BLE_TOUCH DUAL_MODE
-#endif
-
-#if ENABLE_KEYBOARD
-#include <USBHIDKeyboard.h>
-#include <keyboardLayout/KeyboardLayout.h>
-#endif
-
 class BleHid {
 public:
-  enum Report : uint8_t { Keyboard = 1, Mouse, Consumer, Touch, TouchMax };
+  enum Report : uint8_t { Mouse = 2, Consumer = 3, Touch = 4, TouchMax = 5 };
 
   struct __attribute__((packed)) TouchReport {
     uint8_t flags;         // bit0 = Tip Switch
@@ -79,10 +62,6 @@ public:
     });
 
     static constexpr uint8_t reportMap[] = {
-#if ENABLE_KEYBOARD
-      TUD_HID_REPORT_DESC_KEYBOARD(HID_REPORT_ID(Keyboard)),
-#endif
-#if ENABLE_BLE_TOUCH
       // Relative pointer (5-byte hid_mouse_report_t: buttons, x, y, wheel, pan).
       // Wrapped in Consumer Control Application Collection with Mouse Physical
       // Collection so Linux hid-multitouch does not suppress the relative fallback
@@ -175,48 +154,27 @@ public:
       0x95, 0x01,        //   Report Count (1)
       0xB1, 0x02,        //   Feature (Data, Var, Abs)
       0xC0,              // End Collection (Application)
-#else
-      TUD_HID_REPORT_DESC_MOUSE(HID_REPORT_ID(Mouse)),
-      TUD_HID_REPORT_DESC_CONSUMER(HID_REPORT_ID(Consumer)),
-#endif
     };
     BLEHIDDevice hid(server_);
     hid.manufacturer("AI Fei");
     hid.hidInfo(0, 0x02);
     hid.reportMap(reportMap, sizeof(reportMap));
     hid.setBatteryLevel(100);
-#if ENABLE_KEYBOARD
-    reports_[Keyboard] = hid.inputReport(Keyboard);
-    auto keyboardLeds = hid.outputReport(Keyboard);
-    uint8_t leds = 0;
-    keyboardLeds.setValue(&leds, sizeof(leds));
-#endif
     reports_[Mouse] = hid.inputReport(Mouse);
     reports_[Consumer] = hid.inputReport(Consumer);
-#if ENABLE_BLE_TOUCH
     reports_[Touch] = hid.inputReport(Touch);
     auto touchMax = hid.featureReport(TouchMax);
     uint8_t maxContacts = 2;
     touchMax.setValue(&maxContacts, sizeof(maxContacts));
-#endif
-#if ENABLE_KEYBOARD
-    initReport(Keyboard, sizeof(hid_keyboard_report_t));
-#endif
     initReport(Mouse, sizeof(hid_mouse_report_t));
     initReport(Consumer, sizeof(uint16_t));
-#if ENABLE_BLE_TOUCH
     initReport(Touch, sizeof(TouchReport));
-#endif
     // 额外服务必须在 server.start() 之前注册，才能出现在 GATT 表中。
     if (configureServer) configureServer(server_);
     server_.start();
 
     auto advertising = BLE.getAdvertising();
-#if ENABLE_KEYBOARD
-    advertising.setAppearance(BLE_APPEARANCE_HID_GENERIC);
-#else
     advertising.setAppearance(BLE_APPEARANCE_HID_MOUSE);
-#endif
     advertising.setScanResponse(true);
     return static_cast<bool>(advertising.start());
   }
@@ -257,12 +215,10 @@ public:
 
   bool canRelease() const { return linkReady(peer_.load()); }
 
-#if ENABLE_BLE_TOUCH
   bool touchSubscribed() const {
     const uint32_t handle = peer_.load();
     return encryptedOwner(handle) && reports_[Touch].isSubscribed(handle);
   }
-#endif
 
   bool release() {
     armedEpoch_ = 0;
@@ -271,22 +227,12 @@ public:
     if (!encryptedOwner(handle)) return false;
     const uint8_t neutral[kMaxReportBytes] = {};
     const bool mouseReleased = neutralize(Mouse, handle, neutral, sizeof(hid_mouse_report_t));
-#if ENABLE_KEYBOARD
-    const bool keyboardReleased = neutralize(Keyboard, handle, neutral, sizeof(hid_keyboard_report_t));
-#else
-    const bool keyboardReleased = true;
-#endif
     const bool consumerReleased = neutralize(Consumer, handle, neutral, sizeof(uint16_t));
-#if ENABLE_BLE_TOUCH
     const TouchReport neutralTouch{0, 0, 0, 0, 1};
     const bool touchReleased = !reports_[Touch].isSubscribed(handle) ||
         neutralize(Touch, handle, reinterpret_cast<const uint8_t *>(&neutralTouch),
                    sizeof(TouchReport));
-#else
-    const bool touchReleased = true;
-#endif
-    if (!mouseReleased || !keyboardReleased || !consumerReleased || !touchReleased ||
-        epoch != epoch_.load()) {
+    if (!mouseReleased || !consumerReleased || !touchReleased || epoch != epoch_.load()) {
       return false;
     }
     armedEpoch_ = epoch;
@@ -305,13 +251,9 @@ public:
 
 private:
   static constexpr uint32_t NO_PEER = 0x10000;
-#if ENABLE_KEYBOARD
-  static constexpr size_t kMaxReportBytes = sizeof(hid_keyboard_report_t);
-#else
   static constexpr size_t kMaxReportBytes =
       sizeof(hid_mouse_report_t) > sizeof(TouchReport) ? sizeof(hid_mouse_report_t)
                                                        : sizeof(TouchReport);
-#endif
   Preferences preferences_;
   String owner_;
   BLEServer server_;
@@ -346,9 +288,6 @@ private:
   bool linkReady(uint32_t handle) const {
     return encryptedOwner(handle) &&
            reports_[Mouse].isSubscribed(handle) &&
-#if ENABLE_KEYBOARD
-           reports_[Keyboard].isSubscribed(handle) &&
-#endif
            reports_[Consumer].isSubscribed(handle);
   }
 
@@ -374,7 +313,6 @@ private:
   uint8_t buttons_ = 0;
 };
 
-#if ENABLE_BLE_TOUCH
 class BleTouch {
 public:
   static constexpr uint16_t FULL = 32767;
@@ -407,53 +345,6 @@ private:
   uint16_t y_ = 0;
   bool pressed_ = false;
 };
-#endif
-
-#if ENABLE_KEYBOARD
-class BleKeyboard {
-public:
-  explicit BleKeyboard(BleHid &hid) : hid_(hid) {}
-
-  bool press(uint8_t key) {
-    if (key >= 0x88) {
-      key -= 0x88;
-    } else if (key >= 0x80) {
-      report_.modifier |= 1U << (key - 0x80);
-      key = 0;
-    } else {
-      key = KeyboardLayout_en_US[key];
-      if (!key) return false;
-      if (key & SHIFT) report_.modifier |= KEYBOARD_MODIFIER_LEFTSHIFT;
-      key &= ~SHIFT;
-    }
-    if (key) {
-      uint8_t *keys = report_.keycode;
-      size_t slot = 0;
-      while (slot < sizeof(report_.keycode) && keys[slot] && keys[slot] != key) ++slot;
-      if (slot == sizeof(report_.keycode)) return false;
-      keys[slot] = key;
-    }
-    return send();
-  }
-
-  bool write(uint8_t byte) {
-    if (byte >= 128 || !press(byte)) return false;
-    delay(10);
-    const bool sent = releaseAll();
-    // Leave time for the phone's input method to consume each character.
-    delay(100);
-    return sent;
-  }
-
-  bool releaseAll() { clear(); return send(); }
-  void clear() { report_ = {}; }
-
-private:
-  BleHid &hid_;
-  hid_keyboard_report_t report_{};
-  bool send() { return hid_.send(BleHid::Keyboard, &report_, sizeof(report_)); }
-};
-#endif
 
 class BleConsumer {
 public:

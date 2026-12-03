@@ -1,6 +1,11 @@
 package com.aifei.agent.voice
 
+import com.aifei.agent.agent.HardStopController
+import java.io.IOException
 import java.net.SocketTimeoutException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -66,6 +71,49 @@ class AsrClientTest {
             "https://asr.example.com/v1/audio/transcriptions",
             AsrConfig("https://asr.example.com/v1/", "k", "m").endpoint()
         )
+    }
+
+    @Test
+    fun `base url trims surrounding whitespace via shared endpoint logic`() {
+        assertEquals(
+            "https://asr.example.com/v1/audio/transcriptions",
+            AsrConfig("  https://asr.example.com/v1/  ", "k", "m").endpoint()
+        )
+    }
+
+    @Test
+    fun `hard stop cancels in-flight asr call and unregisters afterward`() {
+        val stop = HardStopController()
+        val entered = CountDownLatch(1)
+        val released = CountDownLatch(1)
+        var seenRegistered = -1
+        var wasCancelled = false
+        val httpClient = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+            seenRegistered = stop.registeredCount()
+            entered.countDown()
+            val call = chain.call()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            while (!call.isCanceled() && System.nanoTime() < deadline) {
+                Thread.sleep(10)
+            }
+            wasCancelled = call.isCanceled()
+            released.countDown()
+            throw IOException("canceled")
+        }).build()
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            val future = pool.submit<AsrResult> { AsrClient(config, httpClient, stop).transcribe(wav) }
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            stop.trigger()
+            assertTrue(released.await(2, TimeUnit.SECONDS))
+            val result = future.get(2, TimeUnit.SECONDS) as AsrResult.Failure
+            assertEquals(AsrError.TRANSPORT_ERROR, result.error)
+            assertEquals(1, seenRegistered)
+            assertTrue(wasCancelled)
+            assertEquals(0, stop.registeredCount())
+        } finally {
+            pool.shutdownNow()
+        }
     }
 
     @Test

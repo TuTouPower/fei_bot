@@ -1,0 +1,15 @@
+{
+  "tid": "t048",
+  "attempt": 1,
+  "execution_id": "dc80620d5abd420d9ead43e443e4d89c",
+  "status": "done",
+  "branch": "t048_mac_regression_boundaries",
+  "base_sha": "71076f5f18883f9ba67fe3555bda8f01b3c0263c",
+  "spec_source_sha": "7d3eea4682cc1cda3778884fd89d2f8a0bde40dd",
+  "tests": "`python3 -m py_compile scripts/*.py tests/e2e/*.py`、`pytest tests/unit -q`（467 passed）、`./src/gradlew -p src :app:testDebugUnitTest :testapp:testDebugUnitTest :testapp:processReleaseMainManifest assembleDebug lintDebug --console=plain`（全绿）、`pytest .repo_template/tests -q -m contract`（393 passed, 1 skipped）、`git diff --check` 无输出。",
+  "blackbox": "当前真机锁屏不可交互，按 `docs/blueprint/testing.md` 设备不可用分支完成全量软件门禁与 `pytest tests/unit/test_e2e_regression.py -q`（包含在 467 passed 中）。",
+  "review": "Round 1 发现（代码 4 条、测试 4 条）已全部根因修复并重验；Round 2 双轴独立复审（[`review_code.md`](review_code.md)、[`review_test.md`](review_test.md)）均 PASS（零 finding，`reviewed_scope: 8534c8af2133d4ce`，3/3 `TICK-VALID`）。",
+  "review_scope": "8534c8af2133d4ce",
+  "pending": [],
+  "findings": []
+}

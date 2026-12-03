@@ -17,42 +17,22 @@ if [[ $# != 0 ]]; then
   exit 2
 fi
 
-DUAL_MODE="${DUAL_MODE:-1}"
-USE_BLE_HID="${USE_BLE_HID:-0}"
 ENABLE_WIFI_DEBUG="${ENABLE_WIFI_DEBUG:-0}"
-DEFAULT_ABS_MOUSE=1
-if [[ "$USE_BLE_HID" == 1 ]]; then
-  DUAL_MODE=0
-  DEFAULT_ABS_MOUSE=0
+if [[ "$ENABLE_WIFI_DEBUG" != 0 && "$ENABLE_WIFI_DEBUG" != 1 ]]; then
+  echo "ENABLE_WIFI_DEBUG 只能为 0 或 1。" >&2
+  exit 2
 fi
 if [[ "$ENABLE_WIFI_DEBUG" == 1 && ! -f secrets.h ]]; then
   echo "Wi-Fi 调试需要填写本地 secrets.h。" >&2
   exit 1
 fi
 
-FQBN_BASE=esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=cdc,FlashSize=16M,PSRAM=opi
-if [[ "$DUAL_MODE" == 1 ]]; then
-  ENABLE_VOICE=1
-  ENABLE_KEYBOARD="${ENABLE_KEYBOARD:-0}"
-  FQBN="${FQBN:-$FQBN_BASE,PartitionScheme=custom}"
-  output=build/unified
-else
-  if [[ "$ENABLE_WIFI_DEBUG" != 1 || ${#download[@]} != 0 ]]; then
-    echo "单模 HID 调试构建需要 ENABLE_WIFI_DEBUG=1。" >&2
-    exit 2
-  fi
-  ENABLE_VOICE=0
-  ENABLE_KEYBOARD="${ENABLE_KEYBOARD:-1}"
-  FQBN="${FQBN:-$FQBN_BASE,PartitionScheme=app3M_fat9M_16MB}"
-  output=build/hid_only
-fi
+FQBN="${FQBN:-esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=cdc,FlashSize=16M,PSRAM=opi,PartitionScheme=custom}"
+output=build/unified
+DEFS="-DENABLE_WIFI_DEBUG=$ENABLE_WIFI_DEBUG -DENABLE_VOICE=1"
 
-DEFS="-DDUAL_MODE=$DUAL_MODE -DUSE_BLE_HID=$USE_BLE_HID -DUSE_ABS_MOUSE=${USE_ABS_MOUSE:-$DEFAULT_ABS_MOUSE}"
-DEFS+=" -DENABLE_WIFI_DEBUG=$ENABLE_WIFI_DEBUG -DENABLE_VOICE=$ENABLE_VOICE -DENABLE_KEYBOARD=$ENABLE_KEYBOARD"
 arduino-cli compile -b "$FQBN" --build-property "compiler.cpp.extra_flags=$DEFS" \
   --output-dir "$output" .
 
-if [[ "$ENABLE_VOICE" == 1 ]]; then
-  python3 ../../../scripts/pack_wake_models.py --cache build/wake_models --build "$output" \
-    ${download[@]+"${download[@]}"}
-fi
+python3 ../../../scripts/pack_wake_models.py --cache build/wake_models --build "$output" \
+  ${download[@]+"${download[@]}"}

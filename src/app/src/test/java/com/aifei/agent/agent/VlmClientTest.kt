@@ -1,5 +1,9 @@
 package com.aifei.agent.agent
 
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -72,5 +76,75 @@ class VlmClientTest {
             "x", AgentFrame(1, "b", "d", 1), ObservationView("com.aifei.testapp"), emptyList(), 1, 1L
         )
         assertEquals("http_503", decision.error)
+    }
+
+    @Test
+    fun `sends real frame dimensions and rejects zero geometry`() {
+        var sentBody = ""
+        val client = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+            sentBody = Buffer().also { chain.request().body!!.writeTo(it) }.readUtf8()
+            response(chain.request(), tapResponse)
+        }).build()
+        val okDecision = VlmClient(config(), client).decide(
+            goal = "点击",
+            frame = AgentFrame(1, "QUJD", "d1", 1, width = 1440, height = 3120),
+            observation = ObservationView("com.aifei.testapp"),
+            memory = emptyList(),
+            step = 1,
+            frameSeq = 1L,
+        )
+        assertEquals(AgentAction.Tap(100, 200), okDecision.action)
+        assertTrue(sentBody, sentBody.contains("尺寸：1440x3120"))
+
+        val badDecision = VlmClient(config(), client).decide(
+            goal = "点击",
+            frame = AgentFrame(1, "QUJD", "d1", 1, width = 0, height = 0),
+            observation = ObservationView("com.aifei.testapp"),
+            memory = emptyList(),
+            step = 1,
+            frameSeq = 1L,
+        )
+        assertEquals("invalid_frame_geometry", badDecision.error)
+    }
+
+    @Test
+    fun `hard stop cancels in-flight vlm request immediately and unregisters callback`() {
+        val stop = HardStopController()
+        val entered = CountDownLatch(1)
+        val released = CountDownLatch(1)
+        var wasCancelled = false
+        val httpClient = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+            entered.countDown()
+            val call = chain.call()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            while (!call.isCanceled() && System.nanoTime() < deadline) {
+                Thread.sleep(10)
+            }
+            wasCancelled = call.isCanceled()
+            released.countDown()
+            throw IOException("canceled")
+        }).build()
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            val future = pool.submit<Decision> {
+                VlmClient(config(), httpClient, stop).decide(
+                    goal = "点击",
+                    frame = AgentFrame(1, "QUJD", "d1", 1, width = 1080, height = 2400),
+                    observation = ObservationView("com.aifei.testapp"),
+                    memory = emptyList(),
+                    step = 1,
+                    frameSeq = 1L,
+                )
+            }
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            stop.trigger()
+            assertTrue(released.await(2, TimeUnit.SECONDS))
+            val decision = future.get(2, TimeUnit.SECONDS)
+            assertEquals("transport", decision.error)
+            assertTrue(wasCancelled)
+            assertEquals(0, stop.registeredCount())
+        } finally {
+            pool.shutdownNow()
+        }
     }
 }

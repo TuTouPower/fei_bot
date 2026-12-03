@@ -1,5 +1,7 @@
 package com.aifei.agent.bridge
 
+import org.json.JSONException
+import org.json.JSONObject
 import kotlin.math.roundToInt
 
 class HidProtocolException(message: String) : Exception(message)
@@ -29,37 +31,67 @@ object HidProtocol {
         return line
     }
 
-    fun parseMode(statusJson: String): HidMode {
-        val match = Regex("\"mode\"\\s*:\\s*\"([^\"]+)\"").find(statusJson) ?: return HidMode.UNKNOWN
-        return when (match.groupValues[1]) {
-            "usb_abs", "abs" -> HidMode.USB_ABS
-            "ble_abs" -> HidMode.BLE_ABS
-            "ble_rel", "rel" -> HidMode.BLE_REL
-            else -> HidMode.UNKNOWN
+    fun parseStatus(statusJson: String): HidStatus {
+        val json = parseJsonObject(statusJson, "状态 JSON 非法")
+        val mode = parseModeValue(json.opt("mode") as? String)
+        if (mode == HidMode.UNKNOWN) {
+            throw HidProtocolException("未知或过期的 HID 模式: ${json.opt("mode")}")
         }
+        val bleAbs = requireBoolean(json, "ble_abs")
+        val pathGuard = requireBoolean(json, "path_guard")
+        val keyboard = requireBoolean(json, "keyboard")
+        return HidStatus(
+            mode = mode,
+            bleAbsCapable = bleAbs,
+            pathGuard = pathGuard,
+            keyboardEnabled = keyboard,
+        )
     }
 
-    fun parseBleAbsCapable(statusJson: String): Boolean =
-        parseFlag(statusJson, "ble_abs") ?: (parseMode(statusJson) == HidMode.BLE_ABS)
-
-    fun parsePathGuard(statusJson: String): Boolean =
-        parseFlag(statusJson, "path_guard") == true
-
     fun parseWakeList(rawJson: String): WakeWordCatalog {
-        val active = Regex(""""active"\s*:\s*(?:"([^"]*)"|null)""")
-            .find(rawJson)?.groupValues?.get(1)?.takeIf { it.isNotBlank() }
-        val wordsBlock = Regex(""""words"\s*:\s*\[([^\]]*)]""")
-            .find(rawJson)?.groupValues?.get(1).orEmpty()
-        val words = Regex(""""([^"]+)"""")
-            .findAll(wordsBlock)
-            .map { it.groupValues[1] }
-            .toList()
+        val json = parseJsonObject(rawJson, "唤醒词列表 JSON 非法")
+        val active = when {
+            !json.has("active") || json.isNull("active") -> null
+            else -> {
+                val rawActive = json.opt("active") as? String
+                    ?: throw HidProtocolException("唤醒词 active 字段必须为字符串或 null")
+                rawActive.takeIf { it.isNotBlank() }
+            }
+        }
+        if (!json.has("words") || json.isNull("words")) {
+            throw HidProtocolException("唤醒词列表缺少 words 数组")
+        }
+        val wordsArray = json.optJSONArray("words")
+            ?: throw HidProtocolException("唤醒词 words 字段必须为数组")
+        val words = ArrayList<String>(wordsArray.length())
+        for (index in 0 until wordsArray.length()) {
+            val item = wordsArray.opt(index) as? String
+                ?: throw HidProtocolException("唤醒词条目必须为字符串")
+            if (item.isNotBlank()) words.add(item)
+        }
         return WakeWordCatalog(active = active, words = words)
     }
 
-    private fun parseFlag(statusJson: String, key: String): Boolean? =
-        Regex(""""$key"\s*:\s*(true|false)""")
-            .find(statusJson)?.groupValues?.get(1)?.let { it == "true" }
+    private fun parseModeValue(raw: String?): HidMode = when (raw) {
+        "usb_abs" -> HidMode.USB_ABS
+        "ble_abs" -> HidMode.BLE_ABS
+        "ble_rel" -> HidMode.BLE_REL
+        else -> HidMode.UNKNOWN
+    }
+
+    private fun parseJsonObject(raw: String, errorMessage: String): JSONObject = try {
+        JSONObject(raw)
+    } catch (error: JSONException) {
+        throw HidProtocolException("$errorMessage: ${error.message}")
+    }
+
+    private fun requireBoolean(json: JSONObject, key: String): Boolean {
+        if (!json.has(key) || json.isNull(key)) {
+            throw HidProtocolException("状态缺少必需布尔字段: $key")
+        }
+        return json.opt(key) as? Boolean
+            ?: throw HidProtocolException("状态字段 $key 必须为布尔值")
+    }
 
     fun isReplyFor(line: String, id: Int): Boolean = line.startsWith("$id ")
 

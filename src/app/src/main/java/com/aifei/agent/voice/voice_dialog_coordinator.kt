@@ -2,6 +2,7 @@ package com.aifei.agent.voice
 
 import com.aifei.agent.agent.AgentFeedback
 import com.aifei.agent.agent.FeedbackCategory
+import com.aifei.agent.agent.HardStopController
 import com.aifei.agent.agent.LocalAgentRuntime
 import com.aifei.agent.agent.RunResult
 import com.aifei.agent.bridge.BleVoiceGatt
@@ -60,7 +61,7 @@ internal class FilteredVoiceFeedback(
 internal class VoiceDialogCoordinator(
     private val speech: SpeechCoordinator,
     private val voiceControl: PeripheralVoiceControl,
-    private val transcribeWav: (ByteArray) -> AsrResult,
+    private val transcribeWav: (ByteArray, HardStopController) -> AsrResult,
     private val runGoal: (String) -> RunResult,
     private val onHardStop: () -> Unit,
     private val onStatus: (String) -> Unit = {},
@@ -86,6 +87,7 @@ internal class VoiceDialogCoordinator(
 
     private var pendingFollowUp: PendingFollowUp? = null
     private var cancelFollowUpTimer: (() -> Unit)? = null
+    private var activeAsrStop: HardStopController? = null
     private var followUpToken = 0L
 
     /** 接收来自 BleGattTransport 的原始 BLE 语音通知包。 */
@@ -170,32 +172,40 @@ internal class VoiceDialogCoordinator(
         }
     }
 
-    /** 手动急停或断开时取消所有语音播报与待续听状态。 */
+    /** 手动急停或断开时取消所有语音播报、在途 ASR 请求与待续听状态。 */
     fun cancelAll() {
-        synchronized(lock) {
+        val asrToCancel = synchronized(lock) {
             followUpToken += 1
             cancelFollowUpTimerLocked()
             pendingFollowUp = null
             assembler.discard()
             state = VoiceDialogState.IDLE
+            activeAsrStop.also { activeAsrStop = null }
         }
+        asrToCancel?.trigger()
         speech.cancel()
     }
 
     private fun handleCapturedSpeech(capture: VoiceCapture?, captureToken: Long) {
-        val followUpContext = synchronized(lock) {
+        val (followUpContext, asrStop) = synchronized(lock) {
             if (followUpToken != captureToken) return
             val ctx = if (state == VoiceDialogState.AWAITING_FOLLOW_UP) pendingFollowUp else null
             if (ctx != null) cancelFollowUpTimerLocked()
-            ctx
+            val stop = HardStopController().also { activeAsrStop = it }
+            ctx to stop
         }
         if (capture == null) {
+            clearActiveAsrStop(asrStop)
             // 续听窗无有效声音或静音超时：安静退回待命，不误报错误
             if (followUpContext != null) resetToIdleIfTokenMatches(captureToken)
             return
         }
-        val asr = runCatching { transcribeWav(WavEncoder.encode(capture)) }
-            .getOrElse { err -> AsrResult.Failure(AsrError.TRANSPORT_ERROR, err.message ?: err.javaClass.simpleName) }
+        val asr = try {
+            runCatching { transcribeWav(WavEncoder.encode(capture), asrStop) }
+                .getOrElse { err -> AsrResult.Failure(AsrError.TRANSPORT_ERROR, err.message ?: err.javaClass.simpleName) }
+        } finally {
+            clearActiveAsrStop(asrStop)
+        }
         // 阻塞 ASR 期间若已发生 cancelAll()/硬急停/会话切代，立即丢弃过期转写结果
         if (synchronized(lock) { followUpToken != captureToken }) return
         val text = when (asr) {
@@ -287,6 +297,12 @@ internal class VoiceDialogCoordinator(
     private fun cancelFollowUpTimerLocked() {
         cancelFollowUpTimer?.invoke()
         cancelFollowUpTimer = null
+    }
+
+    private fun clearActiveAsrStop(stop: HardStopController) {
+        synchronized(lock) {
+            if (activeAsrStop === stop) activeAsrStop = null
+        }
     }
 
     companion object {
