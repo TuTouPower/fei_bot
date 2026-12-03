@@ -1,0 +1,15 @@
+{
+  "tid": "t049",
+  "attempt": 1,
+  "execution_id": "0465a92a253249c3ad5699372df79d00",
+  "status": "done",
+  "branch": "t049_development_rules_review_closeout",
+  "base_sha": "260ccfa7ce3e37b4528a591ca7a88423764a029e",
+  "spec_source_sha": "7d3eea4682cc1cda3778884fd89d2f8a0bde40dd",
+  "tests": "92 项处置分区与保护边界脚本校验通过；`python3 -m py_compile scripts/*.py tests/e2e/*.py`、`pytest tests/unit -q`（467 passed）、`./src/gradlew -p src :app:testDebugUnitTest :testapp:testDebugUnitTest :testapp:processReleaseMainManifest assembleDebug lintDebug --console=plain`（全绿，`:app` 214 + `:testapp` 19）、`pytest .repo_template/tests -q -m contract`（393 passed, 1 skipped）、ESP32-S3 `arduino-cli compile`（通过）、`git diff --check` 无输出、`md_format.py --changed` 通过。",
+  "blackbox": "当前真机锁屏不可交互，按 `docs/blueprint/testing.md` 设备不可用分支完成全量软件门禁与 `pytest tests/unit/test_e2e_regression.py -q`（包含在 467 passed 中）。",
+  "review": "Round 1 独立单轴复审（[`review_general.md`](review_general.md)）PASS（零 finding，`reviewed_scope: 7e25141c310a9086`，2/2 `TICK-VALID`）。",
+  "review_scope": "7e25141c310a9086",
+  "pending": [],
+  "findings": []
+}
