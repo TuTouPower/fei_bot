@@ -1,0 +1,17 @@
+{
+  "tid": "t042",
+  "attempt": 1,
+  "execution_id": "452485cbfc864c1793d922438a72f612",
+  "status": "done",
+  "branch": "t042_app_voice_dialog_and_scope_modes",
+  "base_sha": "424167b76827cd00098e9cd7cf6377866c1c60eb",
+  "spec_source_sha": "424167b76827cd00098e9cd7cf6377866c1c60eb",
+  "tests": "`py_compile` 通过；`pytest tests/unit -q` 456/456 通过（含固件续听 6000ms/1500ms 复位与语音 GATT UUID/`AudioFlags`/控制字节跨语言契约）；Gradle `:app:testDebugUnitTest :testapp:testDebugUnitTest :testapp:processReleaseMainManifest assembleDebug lintDebug` 通过；模板契约 393 passed / 1 skipped",
+  "blackbox": "ESP32-S3 刷入最新合一固件 `app0`（`0x10000`，Hash verified，保留 NVS 与 13 套唤醒模型）；魅族 20 实测 `d006`（`com.google.android.tts` 9 套本地中文音色、`onDone` 后扬声器排空 109–121ms）、`exec:voice_scope_probe`（`conn=true, hasVoice=true, ttsAvail=true, events=[m=true, u=true, l=true], dailyThird=true, devThird=false`）、`exec:standalone_demo`（强制 `DEV_TEST` 围栏，`status=finished, steps=7, etName=\"你好，独立助手\"`, `56ms` 急停）及 `tests/e2e/test_testapp.py` 11/11 通过",
+  "review": "双轴独立复审 Round 2 均 PASS（`reviewed_scope: d869b769287e7fd3`，Round 1 全部 11 条 finding 均已消除，Round 2 0 blocking / 3 minor 挂账 `p035`/`p037`，AC-001..AC-004 全部 `TICK-VALID`）",
+  "review_scope": "d869b769287e7fd3",
+  "pending": [],
+  "findings": [
+    "d006"
+  ]
+}

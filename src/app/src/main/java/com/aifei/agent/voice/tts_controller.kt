@@ -1,6 +1,8 @@
 package com.aifei.agent.voice
 
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 internal interface MuteControl {
     fun setMuted(muted: Boolean)
@@ -19,58 +21,138 @@ internal interface VoiceFeedback {
 internal class SpeechCoordinator(
     private val engine: TtsEngine,
     private val mute: MuteControl,
-    private val feedback: VoiceFeedback
+    private val feedback: VoiceFeedback,
+    private val tailGuardMs: Long = 0L,
+    private val scheduleAfter: (Long, () -> Unit) -> () -> Unit = ::defaultScheduleAfter,
 ) {
+    private val lock = Any()
     private var muted = false
     private var active = false
+    private var generation = 0L
+    private var pendingTailCancel: (() -> Unit)? = null
+    private var completionCallback: ((Boolean) -> Unit)? = null
 
-    fun speak(text: String): Boolean {
+    fun speak(text: String): Boolean = speak(text, null)
+
+    fun speak(text: String, onFinished: ((Boolean) -> Unit)?): Boolean {
         if (text.isBlank()) {
             feedback.notify("识别结果为空，请重试")
+            onFinished?.invoke(false)
             return false
         }
         if (!engine.chineseOfflineAvailable()) {
             feedback.notify("缺少离线中文语音包，请在系统设置中下载后重试")
+            onFinished?.invoke(false)
             return false
         }
-        if (active) engine.stop()
-        active = true
-        setMuted(true)
+        val currentGen: Long
+        var prevCallback: ((Boolean) -> Unit)? = null
+        var needStopPrev = false
+        synchronized(lock) {
+            cancelTailLocked()
+            if (active) {
+                prevCallback = completionCallback
+                completionCallback = null
+                needStopPrev = true
+            }
+            // 先推进 generation，使 engine.stop() 触发的旧代际 onError 回调自动失效，避免误解静音与误报错
+            generation += 1
+            currentGen = generation
+            active = true
+            completionCallback = onFinished
+            setMutedLocked(true)
+        }
+        if (needStopPrev) {
+            runCatching { engine.stop() }
+        }
+        prevCallback?.invoke(false)
         try {
             engine.speak(
                 text,
-                onDone = { finish() },
+                onDone = { onEngineDone(currentGen) },
                 onError = { message ->
-                    finish()
-                    feedback.notify("播报失败：$message，请重试")
-                }
+                    if (completeImmediately(currentGen, ok = false)) {
+                        feedback.notify("播报失败：$message，请重试")
+                    }
+                },
             )
         } catch (e: Exception) {
-            finish()
-            feedback.notify("播报异常，请重试：${e.message.orEmpty()}")
+            if (completeImmediately(currentGen, ok = false)) {
+                feedback.notify("播报异常，请重试：${e.message.orEmpty()}")
+            }
         }
         return true
     }
 
     fun cancel() {
-        if (!active) return
-        try {
-            engine.stop()
-        } finally {
-            finish()
+        val callback: ((Boolean) -> Unit)?
+        synchronized(lock) {
+            if (!active) return
+            cancelTailLocked()
+            generation += 1
+            active = false
+            callback = completionCallback
+            completionCallback = null
+            try {
+                engine.stop()
+            } finally {
+                setMutedLocked(false)
+            }
+        }
+        callback?.invoke(false)
+    }
+
+    private fun onEngineDone(expectedGen: Long) {
+        if (tailGuardMs <= 0L) {
+            completeImmediately(expectedGen, ok = true)
+            return
+        }
+        synchronized(lock) {
+            if (!active || generation != expectedGen) return
+            cancelTailLocked()
+            pendingTailCancel = scheduleAfter(tailGuardMs) {
+                completeImmediately(expectedGen, ok = true)
+            }
         }
     }
 
-    private fun finish() {
-        if (!active) return
-        active = false
-        setMuted(false)
+    private fun completeImmediately(expectedGen: Long, ok: Boolean): Boolean {
+        val callback: ((Boolean) -> Unit)?
+        synchronized(lock) {
+            if (!active || generation != expectedGen) return false
+            cancelTailLocked()
+            active = false
+            callback = completionCallback
+            completionCallback = null
+            setMutedLocked(false)
+        }
+        callback?.invoke(ok)
+        return true
     }
 
-    private fun setMuted(value: Boolean) {
+    private fun cancelTailLocked() {
+        pendingTailCancel?.invoke()
+        pendingTailCancel = null
+    }
+
+    private fun setMutedLocked(value: Boolean) {
         if (muted == value) return
         muted = value
         mute.setMuted(value)
+    }
+
+    companion object {
+        /** 魅族 20 实测 onDone 后音频排空 109–121ms + 室内余响，见 d006。 */
+        const val DEFAULT_TAIL_GUARD_MS = 220L
+
+        private val tailExecutor = Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "aifei-tts-tail").apply { isDaemon = true }
+        }
+
+        private fun defaultScheduleAfter(delayMs: Long, task: () -> Unit): () -> Unit {
+            val future = tailExecutor.schedule(task, delayMs, TimeUnit.MILLISECONDS)
+            return { future.cancel(false) }
+        }
     }
 }
 

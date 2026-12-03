@@ -91,6 +91,11 @@ python3 tests/e2e/test_testapp.py
 4. 模拟 BLE 断开与超时，确认队列被清空、重连后先发 `reset` 释放，急停时 `reset` 优先于待发指令。
 5. 观察无障碍截图是否含系统鼠标指针并记录默认速度下的指针加速曲线；记录第三方输入框搜狗软键盘弹出与瞬态页焦点恢复表现，回填 p036。
 
+## 语音交互闭环与日常/测试双模式验收
+
+1. 离线单测（`:app:testDebugUnitTest` 与 `pytest tests/unit/test_ble_gatt_uuid_contract.py tests/unit/test_firmware_wake.py`）覆盖 `AgentScopeMode`（`DAILY` 开放常规包 + 高风险拦截、`DEV_TEST` 拦第三方包）、`FilteredVoiceFeedback` 步骤默认静音/开启播报与关键反馈常播、`SpeechCoordinator` 220ms 尾音保护及中途取消、`VoiceDialogCoordinator` `ask_user` 播报→尾音保护→`'u'`→`'l'` 续听→合并上下文续跑/超时静默退出/语音取消口令急停，以及固件 `VoiceSession::triggerFollowUp`（6000ms 等待窗）与蓝牙语音服务 UUID 契约。
+2. 真机联调（魅族 20 + 烧录最新合一固件的 ESP32-S3）：确认设置页默认「日常使用模式」且「执行步骤语音提示」关闭；经 BLE 同连接验证控制服务与语音服务（`e6e2f001`）发现、离线中文 TTS（`com.google.android.tts`）播报问题后等待 220ms 尾音消散并依次写出 `'m'`→`'u'`→`'l'`；接好 INMP441 麦克风后在断电脑独立供电下实测唤醒词发起任务、提问免唤醒直接续答、日常/测试双模式切应用实测及媒体/通话通道并发（与 `p034`/`p035`/`p037` 统一销账）。
+
 ## 场景失败与退出语义
 
 多场景回归以单个场景为失败边界：HID `BridgeError`、系统 I/O `OSError`、ADB `subprocess.TimeoutExpired` 与运行时错误都记入该场景的结构化结果，`status=error` 并写可诊断原因；先前场景结果保留，后续独立场景继续执行。

@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.RadioGroup
 import android.widget.Spinner
@@ -18,6 +19,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.aifei.agent.R
 import com.aifei.agent.agent.AgentConfig
+import com.aifei.agent.agent.AgentScopeMode
 import com.aifei.agent.agent.AndroidKeystoreSecretStore
 import com.aifei.agent.agent.LocalAgentStore
 import com.aifei.agent.agent.SecretStore
@@ -98,6 +100,8 @@ class AgentSettingsActivity : AppCompatActivity() {
         val peripheralStatus = findViewById<TextView>(R.id.tvPeripheralStatus)
         val wakeSpinner = findViewById<Spinner>(R.id.spinnerWakeWord)
         val pointerGroup = findViewById<RadioGroup>(R.id.rgBlePointerPolicy)
+        val scopeGroup = findViewById<RadioGroup>(R.id.rgScopeMode)
+        val announceStepsCheck = findViewById<CheckBox>(R.id.cbAnnounceSteps)
         val status = findViewById<TextView>(R.id.tvConfigStatus)
 
         val config = store.loadConfig()
@@ -109,6 +113,13 @@ class AgentSettingsActivity : AppCompatActivity() {
         vlmModel.setText(config.vlmModel)
         maxSteps.setText(config.maxSteps.toString())
         hidToken.setText(config.hidToken)
+        scopeGroup.check(
+            when (config.scopeMode) {
+                AgentScopeMode.DAILY -> R.id.rbScopeDaily
+                AgentScopeMode.DEV_TEST -> R.id.rbScopeDevTest
+            }
+        )
+        announceStepsCheck.isChecked = config.announceSteps
 
         val wakeWords = mutableListOf<String>()
         val wakeAdapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, wakeWords).apply {
@@ -189,6 +200,11 @@ class AgentSettingsActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnSaveConfig).setOnClickListener {
             val steps = maxSteps.text.toString().toIntOrNull() ?: AgentConfig.DEFAULT_MAX_STEPS
             val selectedWord = wakeSpinner.selectedItem?.toString().orEmpty()
+            val selectedScope = if (scopeGroup.checkedRadioButtonId == R.id.rbScopeDevTest) {
+                AgentScopeMode.DEV_TEST
+            } else {
+                AgentScopeMode.DAILY
+            }
             val updated = store.loadConfig().copy(
                 asrBaseUrl = asrBase.text.toString(),
                 asrApiKey = asrKey.text.toString(),
@@ -198,6 +214,8 @@ class AgentSettingsActivity : AppCompatActivity() {
                 vlmModel = vlmModel.text.toString(),
                 hidToken = hidToken.text.toString().trim(),
                 wakeWord = selectedWord,
+                scopeMode = selectedScope,
+                announceSteps = announceStepsCheck.isChecked,
                 maxSteps = steps,
             )
             val error = updated.validationError()

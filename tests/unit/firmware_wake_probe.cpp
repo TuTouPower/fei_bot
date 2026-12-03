@@ -118,4 +118,29 @@ int main() {
   assert(!voice.recording() && packets.size() == beforeMute + 1 &&
          packets.back()[3] == AudioFlags::kEnd);
   voice.mute(false, 18060, send);
+
+  // t042: 免唤醒续听触发（更长等待窗 kFollowUpWaitMs=6000ms，无声超时安全结束，开口即正常收音）
+  const auto beforeFollowUp = packets.size();
+  voice.triggerFollowUp(20000, send);
+  assert(voice.recording() && packets.size() == beforeFollowUp + 1 &&
+         packets.back()[3] == AudioFlags::kStart);
+  voice.feed(silence.data(), 22000, send);  // 超过常规 1500ms 仍应保持等待续听
+  assert(voice.recording());
+  voice.feed(silence.data(), 26000, send);  // 达到 6000ms 无人开口安全结束发 kEnd
+  assert(!voice.recording() && packets.back()[3] == AudioFlags::kEnd);
+
+  voice.triggerFollowUp(30000, send);
+  assert(voice.recording());
+  voice.feed(speech.data(), 32500, send);   // 2.5s 后用户回答，正常采音编码
+  voice.feed(speech.data(), 32520, send);
+  assert(voice.recording() && packets.back()[3] == AudioFlags::kData);
+  voice.feed(silence.data(), 32540, send);
+  voice.feed(silence.data(), 32900, send);
+  assert(!voice.recording() && packets.back()[3] == AudioFlags::kEnd);
+
+  // 续听结束后，常规 trigger() 须恢复默认 1500ms 开口等待窗
+  voice.trigger(40000, send);
+  assert(voice.recording());
+  voice.feed(silence.data(), 41600, send);
+  assert(!voice.recording() && packets.back()[3] == AudioFlags::kEnd);
 }

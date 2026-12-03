@@ -34,8 +34,17 @@ internal interface Actuator {
     fun releaseAll()
 }
 
+internal enum class FeedbackCategory {
+    STEP_PROGRESS,
+    FINAL_RESULT,
+    RISK_PAUSE,
+    ASK_USER,
+    ERROR,
+}
+
 internal interface AgentFeedback {
     fun notify(message: String)
+    fun notify(message: String, category: FeedbackCategory) = notify(message)
 }
 
 internal data class AgentRunConfig(
@@ -67,7 +76,10 @@ internal class LocalAgentRuntime(
     private val memory: () -> List<String> = { emptyList() },
 ) {
     fun run(goal: String): RunResult {
-        if (goal.isBlank()) return RunResult(STATUS_BLOCKED_GOAL, blockedReason = "任务为空")
+        if (goal.isBlank()) {
+            feedback.notify("任务为空", FeedbackCategory.ERROR)
+            return RunResult(STATUS_BLOCKED_GOAL, blockedReason = "任务为空")
+        }
 
         val intent = IntentFastPath.resolve(goal)
         if (intent != null) return runFastPath(intent, goal)
@@ -80,15 +92,16 @@ internal class LocalAgentRuntime(
             if (stop.isStopped()) return@repeat
             val before = observer.snapshot()
             RiskGuard.reason(before)?.let {
-                feedback.notify("检测到$it，已暂停，请本人操作")
+                feedback.notify("检测到$it，已暂停，请本人操作", FeedbackCategory.RISK_PAUSE)
                 return RunResult(STATUS_BLOCKED_RISK, executed.size, blockedReason = it, actions = executed)
             }
             val frame = frames.latest() ?: run {
                 if (stop.isStopped()) return RunResult(STATUS_STOPPED, executed.size, actions = executed)
                 RiskGuard.reason(observer.snapshot())?.let { riskReason ->
-                    feedback.notify("检测到$riskReason，已暂停，请本人操作")
+                    feedback.notify("检测到$riskReason，已暂停，请本人操作", FeedbackCategory.RISK_PAUSE)
                     return RunResult(STATUS_BLOCKED_RISK, executed.size, blockedReason = riskReason, actions = executed)
                 }
+                feedback.notify("任务受阻：无可用屏幕帧", FeedbackCategory.ERROR)
                 return RunResult(STATUS_BLOCKED_STALE, executed.size, blockedReason = "无可用屏幕帧", actions = executed)
             }
             if (lastDigest == null) lastDigest = frame.digest
@@ -105,69 +118,80 @@ internal class LocalAgentRuntime(
             if (decision.error != null) {
                 stuck++
                 if (stuck >= config.stuckThreshold) {
-                    feedback.notify("模型连续解析失败，已停止")
+                    feedback.notify("模型连续解析失败，已停止", FeedbackCategory.ERROR)
                     return RunResult(STATUS_STOPPED_STUCK, executed.size, blockedReason = decision.error, actions = executed)
                 }
                 return@repeat
             }
 
             if (decision.frameSeq != null && decision.frameSeq != frame.seq) {
+                feedback.notify("任务受阻：决策帧已过期", FeedbackCategory.ERROR)
                 return RunResult(STATUS_BLOCKED_STALE, executed.size, blockedReason = "决策帧已过期", actions = executed)
             }
 
             if (decision.risk) {
-                feedback.notify("检测到高风险，已暂停，请本人操作")
+                feedback.notify("检测到高风险，已暂停，请本人操作", FeedbackCategory.RISK_PAUSE)
                 return RunResult(STATUS_BLOCKED_RISK, executed.size, blockedReason = "模型标记高风险", actions = executed)
             }
 
             val after = observer.snapshot()
             if (after.foregroundPackage != before.foregroundPackage || after.locked) {
+                feedback.notify("任务受阻：前台或锁屏状态已变化", FeedbackCategory.ERROR)
                 return RunResult(STATUS_BLOCKED_STALE, executed.size, blockedReason = "前台或锁屏状态已变化", actions = executed)
             }
 
             decision.askUser?.let {
-                feedback.notify(it)
+                feedback.notify(it, FeedbackCategory.ASK_USER)
                 return RunResult(STATUS_ASK_USER, executed.size, reply = it, actions = executed)
             }
 
-            val action = decision.action
-                ?: return RunResult(STATUS_BLOCKED_DECISION, executed.size, blockedReason = "模型未给出动作", actions = executed)
+            val action = decision.action ?: run {
+                feedback.notify("任务受阻：模型未给出动作", FeedbackCategory.ERROR)
+                return RunResult(STATUS_BLOCKED_DECISION, executed.size, blockedReason = "模型未给出动作", actions = executed)
+            }
 
             if (action == AgentAction.Finish) {
                 val reply = decision.reply.orEmpty()
-                feedback.notify(reply.ifBlank { "任务完成" })
+                feedback.notify(reply.ifBlank { "任务完成" }, FeedbackCategory.FINAL_RESULT)
                 return RunResult(STATUS_FINISHED, executed.size, reply = reply, actions = executed)
             }
 
             RiskGuard.reason(after.copy(suspiciousText = textOf(action)))?.let {
-                feedback.notify("检测到$it，已暂停，请本人操作")
+                feedback.notify("检测到$it，已暂停，请本人操作", FeedbackCategory.RISK_PAUSE)
                 return RunResult(STATUS_BLOCKED_RISK, executed.size, blockedReason = it, actions = executed)
             }
 
             val result = actuator.execute(action)
             if (!result.ok) {
+                val reason = result.reason.ifBlank { "执行失败" }
+                feedback.notify("任务受阻：$reason", FeedbackCategory.ERROR)
                 return RunResult(STATUS_BLOCKED_EXECUTION, executed.size, blockedReason = result.reason, actions = executed)
             }
             executed += action
+            feedback.notify(
+                decision.thought.ifBlank { "已完成第${executed.size}步" },
+                FeedbackCategory.STEP_PROGRESS,
+            )
 
             val newer = frames.waitNewerThan(frame.seq, config.frameTimeoutMs) ?: run {
                 if (stop.isStopped()) return RunResult(STATUS_STOPPED, executed.size, actions = executed)
                 RiskGuard.reason(observer.snapshot())?.let { riskReason ->
-                    feedback.notify("检测到$riskReason，已暂停，请本人操作")
+                    feedback.notify("检测到$riskReason，已暂停，请本人操作", FeedbackCategory.RISK_PAUSE)
                     return RunResult(STATUS_BLOCKED_RISK, executed.size, blockedReason = riskReason, actions = executed)
                 }
+                feedback.notify("任务受阻：执行后无新帧回读", FeedbackCategory.ERROR)
                 return RunResult(STATUS_BLOCKED_STALE, executed.size, blockedReason = "执行后无新帧回读", actions = executed)
             }
             if (newer.digest == lastDigest) stuck++ else stuck = 0
             lastDigest = newer.digest
             if (stuck >= config.stuckThreshold) {
-                feedback.notify("连续无变化，已停止")
+                feedback.notify("连续无变化，已停止", FeedbackCategory.ERROR)
                 return RunResult(STATUS_STOPPED_STUCK, executed.size, actions = executed)
             }
         }
 
         if (stop.isStopped()) return RunResult(STATUS_STOPPED, executed.size, actions = executed)
-        feedback.notify("已达步数上限，任务停止")
+        feedback.notify("已达步数上限，任务停止", FeedbackCategory.ERROR)
         return RunResult(STATUS_MAX_STEPS, executed.size, actions = executed)
     }
 
@@ -181,7 +205,7 @@ internal class LocalAgentRuntime(
 
     private fun runFastPath(intent: SystemIntent, goal: String): RunResult {
         RiskGuard.reason(observer.snapshot().copy(suspiciousText = goal))?.let {
-            feedback.notify("检测到$it，已暂停，请本人操作")
+            feedback.notify("检测到$it，已暂停，请本人操作", FeedbackCategory.RISK_PAUSE)
             return RunResult(STATUS_BLOCKED_RISK, 0, blockedReason = it)
         }
         val action = when (intent) {
@@ -192,7 +216,10 @@ internal class LocalAgentRuntime(
         }
         val result = actuator.execute(action)
         val status = if (result.ok) STATUS_FINISHED else STATUS_BLOCKED_EXECUTION
-        feedback.notify(if (result.ok) "已直达目标界面" else "直达失败：${result.reason}")
+        feedback.notify(
+            if (result.ok) "已直达目标界面" else "直达失败：${result.reason}",
+            if (result.ok) FeedbackCategory.FINAL_RESULT else FeedbackCategory.ERROR,
+        )
         return RunResult(status, 1, reply = goal, blockedReason = result.reason, actions = listOf(action))
     }
 

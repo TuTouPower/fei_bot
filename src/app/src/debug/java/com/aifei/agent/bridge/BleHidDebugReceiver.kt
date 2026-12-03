@@ -9,6 +9,7 @@ import com.aifei.agent.agent.AgentFeedback
 import com.aifei.agent.agent.AgentFrame
 import com.aifei.agent.agent.AgentPackages
 import com.aifei.agent.agent.AgentRunConfig
+import com.aifei.agent.agent.AgentScopeMode
 import com.aifei.agent.agent.AgentStopHub
 import com.aifei.agent.agent.Decider
 import com.aifei.agent.agent.Decision
@@ -16,6 +17,10 @@ import com.aifei.agent.agent.LocalAgentRuntime
 import com.aifei.agent.agent.ObservationView
 import com.aifei.agent.agent.PeripheralActuator
 import com.aifei.agent.agent.StandaloneAgentHost
+import com.aifei.agent.agent.launchAllowedTarget
+import com.aifei.agent.voice.OfflineTtsEngine
+import com.aifei.agent.voice.SpeechCoordinator
+import com.aifei.agent.voice.VoiceFeedback
 import com.aifei.agent.executor.AndroidBleAbsProbe
 import com.aifei.agent.executor.PointerExecutor
 import com.aifei.agent.executor.SharedPrefsBlePointerPreferenceStore
@@ -240,17 +245,13 @@ class BleHidDebugReceiver : BroadcastReceiver() {
                         val observer = AccessibilityUiObserver(
                             serviceProvider = { AiFeiAccessibilityService.instance },
                             secureFrameProvider = { frames.lastFrameSecure },
+                            packageAllowed = { pkg -> AgentPackages.isPackageAllowed(pkg, AgentScopeMode.DEV_TEST) },
                         )
                         val actuator = PeripheralActuator(
                             clientProvider = { StandaloneAgentHost.activeClient() },
                             pointerProvider = { StandaloneAgentHost.activePointer() },
                             textRouterProvider = { StandaloneAgentHost.activeTextRouter() },
-                            launcher = { pkg ->
-                                val launch = appContext.packageManager.getLaunchIntentForPackage(pkg)
-                                    ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) ?: return@PeripheralActuator false
-                                appContext.startActivity(launch)
-                                true
-                            },
+                            launcher = { pkg -> launchAllowedTarget(appContext, pkg, AgentScopeMode.DEV_TEST) },
                             stop = stop,
                         )
                         val steps = ArrayDeque(
@@ -313,6 +314,46 @@ class BleHidDebugReceiver : BroadcastReceiver() {
                             "standalone-hardstop elapsedMs=$elapsedMs stopped=${stop.isStopped()} err=${holdErr?.message}"
                         )
                     }.onFailure { Log.w(TAG, "standalone-demo failed: ${it.message}") }
+                    StandaloneAgentHost.disconnectPeripheral()
+                }.apply { isDaemon = true }.start()
+                return true
+            }
+            "exec:voice_scope_probe" -> {
+                Thread {
+                    runCatching {
+                        val tokenFile = File(appContext.filesDir, TOKEN_FILE)
+                        val token = try { tokenFile.readText().trim() } finally { tokenFile.delete() }
+                        val snap = StandaloneAgentHost.connectPeripheral(appContext, token)
+                        val transport = checkNotNull(StandaloneAgentHost.activeTransport()) { "transport_null" }
+                        val tts = OfflineTtsEngine(appContext)
+                        try {
+                            Thread.sleep(600)
+                            val events = mutableListOf<String>()
+                            val done = java.util.concurrent.CountDownLatch(1)
+                            val speech = SpeechCoordinator(
+                                engine = tts,
+                                mute = object : com.aifei.agent.voice.MuteControl {
+                                    override fun setMuted(muted: Boolean) {
+                                        val ok = transport.writeVoiceControl(if (muted) BleVoiceGatt.CMD_MUTE else BleVoiceGatt.CMD_UNMUTE)
+                                        events += "${if (muted) "m" else "u"}=$ok"
+                                    }
+                                },
+                                feedback = object : VoiceFeedback { override fun notify(message: String) = Unit },
+                                tailGuardMs = SpeechCoordinator.DEFAULT_TAIL_GUARD_MS,
+                            )
+                            val started = speech.speak("请问您要继续哪一步？") { ok ->
+                                val listenOk = if (ok) transport.writeVoiceControl(BleVoiceGatt.CMD_LISTEN) else false
+                                events += "l=$listenOk"
+                                done.countDown()
+                            }
+                            done.await(8, TimeUnit.SECONDS)
+                            val dailyThird = AgentPackages.isPackageAllowed("com.tencent.mm", AgentScopeMode.DAILY)
+                            val devThird = AgentPackages.isPackageAllowed("com.tencent.mm", AgentScopeMode.DEV_TEST)
+                            Log.i(TAG, "voice-scope-probe conn=${snap.connected} hasVoice=${transport.hasVoiceControl()} ttsAvail=${tts.chineseOfflineAvailable()} started=$started events=$events dailyThird=$dailyThird devThird=$devThird")
+                        } finally {
+                            tts.shutdown()
+                        }
+                    }.onFailure { Log.w(TAG, "voice-scope-probe failed: ${it.message}") }
                     StandaloneAgentHost.disconnectPeripheral()
                 }.apply { isDaemon = true }.start()
                 return true

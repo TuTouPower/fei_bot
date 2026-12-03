@@ -1,0 +1,158 @@
+package com.aifei.agent.ui
+
+import android.os.Looper
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import com.aifei.agent.R
+import com.aifei.agent.agent.AgentConfig
+import com.aifei.agent.agent.AgentScopeMode
+import com.aifei.agent.agent.AgentStopHub
+import com.aifei.agent.agent.LocalAgentRuntime
+import com.aifei.agent.agent.LocalAgentStore
+import com.aifei.agent.agent.RunResult
+import com.aifei.agent.agent.SecretStore
+import com.aifei.agent.agent.StandaloneAgentHost
+import com.aifei.agent.bridge.BleHidClient
+import com.aifei.agent.bridge.HidTransport
+import com.aifei.agent.bridge.LinkState
+import com.aifei.agent.voice.StandaloneVoiceRuntime
+import com.aifei.agent.voice.TtsEngine
+import com.aifei.agent.voice.VoiceDialogState
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [32])
+class VoiceScopeSettingsUiTest {
+    private class MemorySecrets : SecretStore {
+        val data = mutableMapOf<String, String>()
+        override fun read(key: String): String? = data[key]
+        override fun write(key: String, value: String) { data[key] = value }
+    }
+
+    private class FakeTts : TtsEngine {
+        val spoken = CopyOnWriteArrayList<String>()
+        var stopped = false
+        override fun speak(text: String, onDone: () -> Unit, onError: (String) -> Unit) {
+            spoken += text
+        }
+        override fun stop() { stopped = true }
+        override fun chineseOfflineAvailable(): Boolean = true
+    }
+
+    @Before
+    fun setUp() {
+        StandaloneAgentHost.resetForTest()
+    }
+
+    @After
+    fun tearDown() {
+        AgentSettingsActivity.secretStoreFactory = null
+        StandaloneAgentHost.resetForTest()
+    }
+
+    @Test
+    fun `settings activity defaults to daily scope mode and muted steps, and persists toggling to dev-test with step voice`() {
+        val secrets = MemorySecrets()
+        AgentSettingsActivity.secretStoreFactory = { secrets }
+
+        val first = Robolectric.buildActivity(AgentSettingsActivity::class.java).setup()
+        val act1 = first.get()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val rgScope = act1.findViewById<RadioGroup>(R.id.rgScopeMode)
+        val cbSteps = act1.findViewById<CheckBox>(R.id.cbAnnounceSteps)
+        assertEquals(R.id.rbScopeDaily, rgScope.checkedRadioButtonId)
+        assertFalse("执行步骤语音提示默认必须关闭静音", cbSteps.isChecked)
+
+        // 使用真实点击交互切换为开发测试模式 + 开启步骤语音提示并保存
+        act1.findViewById<RadioButton>(R.id.rbScopeDevTest).performClick()
+        cbSteps.performClick()
+        act1.findViewById<EditText>(R.id.etVlmBase).setText("https://vlm.example.com")
+        act1.findViewById<EditText>(R.id.etVlmKey).setText("vlm-secret")
+        act1.findViewById<EditText>(R.id.etVlmModel).setText("vlm-1")
+        act1.findViewById<Button>(R.id.btnSaveConfig).performClick()
+
+        val reloaded = LocalAgentStore(RuntimeEnvironment.getApplication(), secrets).loadConfig()
+        assertEquals(AgentScopeMode.DEV_TEST, reloaded.scopeMode)
+        assertTrue(reloaded.announceSteps)
+        first.pause().stop().destroy()
+
+        // 重新打开设置页，忠实回显已保存的模式与步骤语音开关
+        val second = Robolectric.buildActivity(AgentSettingsActivity::class.java).setup()
+        val act2 = second.get()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(R.id.rbScopeDevTest, act2.findViewById<RadioGroup>(R.id.rgScopeMode).checkedRadioButtonId)
+        assertTrue(act2.findViewById<CheckBox>(R.id.cbAnnounceSteps).isChecked)
+        second.pause().stop().destroy()
+    }
+
+    @Test
+    fun `StandaloneAgentHost hardStop cancels active SPEAKING_QUESTION voice state and triggers HID reset`() {
+        val app = RuntimeEnvironment.getApplication()
+        val secrets = MemorySecrets()
+        val store = LocalAgentStore(app, secrets)
+        store.saveConfig(
+            AgentConfig(
+                vlmBaseUrl = "https://vlm.example.com",
+                vlmApiKey = "k",
+                vlmModel = "m",
+                scopeMode = AgentScopeMode.DEV_TEST,
+                announceSteps = false,
+            )
+        )
+        val resetLatch = CountDownLatch(1)
+        val transport = object : HidTransport {
+            override fun write(line: String): String {
+                if (line.startsWith("hello ")) return "ok hello"
+                val id = line.substringBefore(' ')
+                if (line.endsWith(" reset")) resetLatch.countDown()
+                return "$id ok"
+            }
+            override fun writeEmergency(line: String): String = write(line)
+            override fun state(): LinkState = LinkState.CONNECTED
+            override fun close() = Unit
+        }
+        val client = BleHidClient(transport, "tok").apply { connect() }
+        StandaloneAgentHost.ensureInitialized()
+        StandaloneAgentHost.installTestPeripheral(client)
+
+        val fakeTts = FakeTts()
+        val voice = StandaloneVoiceRuntime(
+            context = app,
+            transportProvider = { null },
+            configProvider = { store.loadConfig() },
+            runGoal = { RunResult(LocalAgentRuntime.STATUS_FINISHED, 1) },
+            onHardStop = { StandaloneAgentHost.hardStop() },
+            ttsEngine = fakeTts,
+        )
+        StandaloneAgentHost.installTestVoiceRuntime(voice)
+        // 先令语音状态机真实进入 SPEAKING_QUESTION 非空闲态
+        voice.onGoalFinished("填表任务", RunResult(LocalAgentRuntime.STATUS_ASK_USER, 1, reply = "请确认提交？"))
+        assertEquals(VoiceDialogState.SPEAKING_QUESTION, voice.coordinator.state)
+        assertEquals(listOf("请确认提交？"), fakeTts.spoken.toList())
+
+        // 仅触发生产 StandaloneAgentHost.hardStop()：应自动取消非空闲语音态、停止 TTS 且外设收到 reset
+        StandaloneAgentHost.hardStop()
+        assertEquals(VoiceDialogState.IDLE, voice.coordinator.state)
+        assertTrue("急停必须停止正在播报的离线 TTS", fakeTts.stopped)
+        assertTrue(AgentStopHub.controller().isStopped())
+        assertTrue("生产急停必须下发外设 reset", resetLatch.await(2, TimeUnit.SECONDS))
+    }
+}
