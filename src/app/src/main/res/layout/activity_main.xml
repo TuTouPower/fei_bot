@@ -18,36 +18,29 @@
             android:textStyle="bold" />
 
         <TextView
-            android:id="@+id/tvReceiver"
+            android:id="@+id/tvStandaloneSummary"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
+            android:layout_marginTop="12dp"
             android:textColor="@color/text_secondary"
-            android:textSize="16sp" />
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnImport"
-            style="@style/Widget.Material3.Button.OutlinedButton"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="@string/import_pairing" />
+            android:textSize="15sp" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnAccessibility"
             style="@style/Widget.Material3.Button.OutlinedButton"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
             android:text="@string/enable_capture" />
 
         <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnShare"
+            android:id="@+id/btnStandaloneStandby"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
+            android:layout_marginTop="12dp"
             android:minHeight="54dp"
-            android:text="@string/start_sharing"
-            android:textSize="18sp" />
+            android:text="@string/start_standalone_standby"
+            android:textSize="17sp" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnAgentSettings"
@@ -56,6 +49,37 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:text="@string/agent_settings" />
+
+        <EditText
+            android:id="@+id/etQuickGoal"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:hint="输入本地任务（如：打开表单页并输入你好，测试）"
+            android:importantForAutofill="no"
+            android:inputType="text" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnRunGoal"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="发起本地任务" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnMainHardStop"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:text="急停" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/tvStatus"
@@ -75,5 +99,37 @@
             android:textColor="@color/text_secondary"
             android:textSize="14sp"
             android:visibility="gone" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="22dp"
+            android:text="开发调试：连接电脑共享画面（可选）"
+            android:textColor="@color/text_secondary"
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/tvReceiver"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:textColor="@color/text_secondary"
+            android:textSize="14sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnImport"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="@string/import_pairing" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnShare"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="@string/start_sharing" />
     </LinearLayout>
 </ScrollView>

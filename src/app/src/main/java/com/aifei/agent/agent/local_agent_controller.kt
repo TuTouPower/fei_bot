@@ -19,19 +19,24 @@ internal class LocalAgentController(
 
     fun startGoal(goal: String) {
         scope.launch(Dispatchers.IO) {
-            val result = runtime().run(goal)
-            store.append(
-                TaskRecord(
-                    id = UUID.randomUUID().toString(),
-                    goal = goal,
-                    status = result.status,
-                    reply = result.reply,
-                    steps = result.stepsExecuted,
-                    createdAtMs = System.currentTimeMillis(),
-                )
-            )
-            store.cleanupScreenshots()
+            runGoalBlocking(goal)
         }
+    }
+
+    internal fun runGoalBlocking(goal: String): RunResult {
+        val result = runtime().run(goal)
+        store.append(
+            TaskRecord(
+                id = UUID.randomUUID().toString(),
+                goal = goal,
+                status = result.status,
+                reply = result.reply,
+                steps = result.stepsExecuted,
+                createdAtMs = System.currentTimeMillis(),
+            )
+        )
+        store.cleanupScreenshots()
+        return result
     }
 
     fun hardStop() {

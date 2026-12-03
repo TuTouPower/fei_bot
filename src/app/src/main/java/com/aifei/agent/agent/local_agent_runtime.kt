@@ -83,8 +83,14 @@ internal class LocalAgentRuntime(
                 feedback.notify("检测到$it，已暂停，请本人操作")
                 return RunResult(STATUS_BLOCKED_RISK, executed.size, blockedReason = it, actions = executed)
             }
-            val frame = frames.latest()
-                ?: return RunResult(STATUS_BLOCKED_STALE, executed.size, blockedReason = "无可用屏幕帧", actions = executed)
+            val frame = frames.latest() ?: run {
+                if (stop.isStopped()) return RunResult(STATUS_STOPPED, executed.size, actions = executed)
+                RiskGuard.reason(observer.snapshot())?.let { riskReason ->
+                    feedback.notify("检测到$riskReason，已暂停，请本人操作")
+                    return RunResult(STATUS_BLOCKED_RISK, executed.size, blockedReason = riskReason, actions = executed)
+                }
+                return RunResult(STATUS_BLOCKED_STALE, executed.size, blockedReason = "无可用屏幕帧", actions = executed)
+            }
             if (lastDigest == null) lastDigest = frame.digest
 
             val observation = ObservationView(
@@ -144,8 +150,14 @@ internal class LocalAgentRuntime(
             }
             executed += action
 
-            val newer = frames.waitNewerThan(frame.seq, config.frameTimeoutMs)
-                ?: return RunResult(STATUS_BLOCKED_STALE, executed.size, blockedReason = "执行后无新帧回读", actions = executed)
+            val newer = frames.waitNewerThan(frame.seq, config.frameTimeoutMs) ?: run {
+                if (stop.isStopped()) return RunResult(STATUS_STOPPED, executed.size, actions = executed)
+                RiskGuard.reason(observer.snapshot())?.let { riskReason ->
+                    feedback.notify("检测到$riskReason，已暂停，请本人操作")
+                    return RunResult(STATUS_BLOCKED_RISK, executed.size, blockedReason = riskReason, actions = executed)
+                }
+                return RunResult(STATUS_BLOCKED_STALE, executed.size, blockedReason = "执行后无新帧回读", actions = executed)
+            }
             if (newer.digest == lastDigest) stuck++ else stuck = 0
             lastDigest = newer.digest
             if (stuck >= config.stuckThreshold) {

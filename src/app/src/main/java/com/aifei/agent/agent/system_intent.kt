@@ -14,7 +14,9 @@ internal object AgentPackages {
         SETTINGS, LAUNCHER, "com.meizu.flyme.launcher",
     )
 
-    val ALLOWED_PACKAGES = setOf(TEST_APP) + SYSTEM_PACKAGES
+    val ALLOWED_PACKAGES = setOf(TEST_APP, "com.aifei.agent") + SYSTEM_PACKAGES
+
+    fun isAllowed(packageName: String): Boolean = packageName in ALLOWED_PACKAGES
 }
 
 internal sealed class SystemIntent {

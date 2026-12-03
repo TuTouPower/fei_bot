@@ -4,6 +4,18 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import com.aifei.agent.agent.AgentAction
+import com.aifei.agent.agent.AgentFeedback
+import com.aifei.agent.agent.AgentFrame
+import com.aifei.agent.agent.AgentPackages
+import com.aifei.agent.agent.AgentRunConfig
+import com.aifei.agent.agent.AgentStopHub
+import com.aifei.agent.agent.Decider
+import com.aifei.agent.agent.Decision
+import com.aifei.agent.agent.LocalAgentRuntime
+import com.aifei.agent.agent.ObservationView
+import com.aifei.agent.agent.PeripheralActuator
+import com.aifei.agent.agent.StandaloneAgentHost
 import com.aifei.agent.executor.AndroidBleAbsProbe
 import com.aifei.agent.executor.PointerExecutor
 import com.aifei.agent.executor.SharedPrefsBlePointerPreferenceStore
@@ -17,7 +29,11 @@ import com.aifei.agent.input.NormalizedPoint
 import com.aifei.agent.input.PointerExecutorTapper
 import com.aifei.agent.input.TextInputRouter
 import com.aifei.agent.input.TextInputTarget
+import com.aifei.agent.service.AccessibilityUiObserver
 import com.aifei.agent.service.AiFeiAccessibilityService
+import com.aifei.agent.service.CaptureShotResult
+import com.aifei.agent.service.HardStopReceiver
+import com.aifei.agent.service.OnDemandFrameSource
 import java.io.File
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
@@ -30,6 +46,9 @@ class BleHidDebugReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ACTION) return
         val commands = intent.getStringArrayExtra(EXTRA_COMMANDS) ?: return
+        if (commands.size == 1 && handleStandaloneCommand(context.applicationContext, commands[0])) {
+            return
+        }
         Thread {
             val transport = BleGattTransport(context.applicationContext)
             runCatching {
@@ -175,6 +194,131 @@ class BleHidDebugReceiver : BroadcastReceiver() {
             }.onFailure { Log.w(TAG, "failed: ${it.message}") }
             transport.close()
         }.apply { isDaemon = true }.start()
+    }
+
+    private fun handleStandaloneCommand(appContext: Context, command: String): Boolean {
+        when (command) {
+            "exec:standalone_status" -> {
+                val st = AiFeiAccessibilityService.state.value
+                val periph = StandaloneAgentHost.peripheralState.value
+                Log.i(
+                    TAG,
+                    "standalone-status connected=${st.connected} sharing=${st.sharing} mode=${st.standbyMode} " +
+                        "captures=${st.onDemandCaptures} periph=${periph.connected} wake=${periph.activeWakeWord} words=${periph.wakeWords.size}"
+                )
+                return true
+            }
+            "exec:standalone_standby" -> {
+                AiFeiAccessibilityService.instance?.startStandaloneStandby()
+                val st = AiFeiAccessibilityService.state.value
+                Log.i(TAG, "standalone-standby mode=${st.standbyMode} captures=${st.onDemandCaptures}")
+                return true
+            }
+            "exec:standalone_demo" -> {
+                Thread {
+                    runCatching {
+                        val tokenFile = File(appContext.filesDir, TOKEN_FILE)
+                        val token = try {
+                            tokenFile.readText().trim()
+                        } finally {
+                            tokenFile.delete()
+                        }
+                        val snap = StandaloneAgentHost.connectPeripheral(appContext, token)
+                        Log.i(TAG, "standalone-connect connected=${snap.connected} summary=${snap.linkSummary} wake=${snap.activeWakeWord} words=${snap.wakeWords.size}")
+                        check(snap.connected) { "外设连接失败: ${snap.lastError}" }
+
+                        val stop = AgentStopHub.controller()
+                        stop.reset()
+                        val frames = OnDemandFrameSource(
+                            captureOneShot = {
+                                AiFeiAccessibilityService.instance?.captureOnDemandShot()
+                                    ?: CaptureShotResult.Failed("service_null")
+                            },
+                            canCapture = { AiFeiAccessibilityService.instance?.canCaptureNow() == true },
+                            stop = stop,
+                        )
+                        val observer = AccessibilityUiObserver(
+                            serviceProvider = { AiFeiAccessibilityService.instance },
+                            secureFrameProvider = { frames.lastFrameSecure },
+                        )
+                        val actuator = PeripheralActuator(
+                            clientProvider = { StandaloneAgentHost.activeClient() },
+                            pointerProvider = { StandaloneAgentHost.activePointer() },
+                            textRouterProvider = { StandaloneAgentHost.activeTextRouter() },
+                            launcher = { pkg ->
+                                val launch = appContext.packageManager.getLaunchIntentForPackage(pkg)
+                                    ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) ?: return@PeripheralActuator false
+                                appContext.startActivity(launch)
+                                true
+                            },
+                            stop = stop,
+                        )
+                        val steps = ArrayDeque(
+                            listOf(
+                                AgentAction.Launch(AgentPackages.TEST_APP),
+                                AgentAction.Wait(600),
+                                AgentAction.Tap(500, 273),
+                                AgentAction.Wait(500),
+                                AgentAction.Tap(500, 115),
+                                AgentAction.Type("你好，独立助手"),
+                                AgentAction.Swipe(500, 620, 500, 420, 280),
+                                AgentAction.Finish,
+                            )
+                        )
+                        val decider = object : Decider {
+                            override fun decide(
+                                goal: String,
+                                frame: AgentFrame,
+                                observation: ObservationView,
+                                memory: List<String>,
+                                step: Int,
+                            ): Decision {
+                                val action = steps.removeFirstOrNull() ?: AgentAction.Finish
+                                return Decision(action = action, reply = "多步中文任务完成", frameSeq = frame.seq)
+                            }
+                        }
+                        val runtime = LocalAgentRuntime(
+                            config = AgentRunConfig(maxSteps = 10, stuckThreshold = 5, frameTimeoutMs = 4_000L),
+                            frames = frames,
+                            observer = observer,
+                            decider = decider,
+                            actuator = actuator,
+                            feedback = object : AgentFeedback {
+                                override fun notify(message: String) {
+                                    Log.i(TAG, "standalone-feedback $message")
+                                }
+                            },
+                            stop = stop,
+                        )
+                        val result = runtime.run("在表单中输入中文并滑动")
+                        Log.i(
+                            TAG,
+                            "standalone-demo status=${result.status} steps=${result.stepsExecuted} " +
+                                "frames=${frames.captureCount} svcCaptures=${AiFeiAccessibilityService.state.value.onDemandCaptures} reason=${result.blockedReason}"
+                        )
+                        // 验证通知栏急停可立即中止长按并释放按键
+                        stop.reset()
+                        val holdExecutor = checkNotNull(StandaloneAgentHost.activePointer())
+                        val holdFuture = FutureTask {
+                            runCatching { holdExecutor.longPress(500, 500, 5_000) }
+                        }
+                        Thread(holdFuture).start()
+                        Thread.sleep(250)
+                        val t0 = System.nanoTime()
+                        HardStopReceiver().onReceive(appContext, Intent())
+                        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0)
+                        val holdErr = holdFuture.get(2, TimeUnit.SECONDS).exceptionOrNull()
+                        Log.i(
+                            TAG,
+                            "standalone-hardstop elapsedMs=$elapsedMs stopped=${stop.isStopped()} err=${holdErr?.message}"
+                        )
+                    }.onFailure { Log.w(TAG, "standalone-demo failed: ${it.message}") }
+                    StandaloneAgentHost.disconnectPeripheral()
+                }.apply { isDaemon = true }.start()
+                return true
+            }
+            else -> return false
+        }
     }
 
     private fun parseDebugTextCommand(payload: String): Pair<TextInputTarget, String> {

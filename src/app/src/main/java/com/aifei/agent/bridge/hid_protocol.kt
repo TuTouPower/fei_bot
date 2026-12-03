@@ -6,6 +6,11 @@ class HidProtocolException(message: String) : Exception(message)
 
 enum class HidMode { USB_ABS, BLE_ABS, BLE_REL, UNKNOWN }
 
+data class WakeWordCatalog(
+    val active: String?,
+    val words: List<String>,
+)
+
 object HidProtocol {
     const val MAX_REQUEST_BYTES = 512
 
@@ -39,6 +44,18 @@ object HidProtocol {
 
     fun parsePathGuard(statusJson: String): Boolean =
         parseFlag(statusJson, "path_guard") == true
+
+    fun parseWakeList(rawJson: String): WakeWordCatalog {
+        val active = Regex(""""active"\s*:\s*(?:"([^"]*)"|null)""")
+            .find(rawJson)?.groupValues?.get(1)?.takeIf { it.isNotBlank() }
+        val wordsBlock = Regex(""""words"\s*:\s*\[([^\]]*)]""")
+            .find(rawJson)?.groupValues?.get(1).orEmpty()
+        val words = Regex(""""([^"]+)"""")
+            .findAll(wordsBlock)
+            .map { it.groupValues[1] }
+            .toList()
+        return WakeWordCatalog(active = active, words = words)
+    }
 
     private fun parseFlag(statusJson: String, key: String): Boolean? =
         Regex(""""$key"\s*:\s*(true|false)""")

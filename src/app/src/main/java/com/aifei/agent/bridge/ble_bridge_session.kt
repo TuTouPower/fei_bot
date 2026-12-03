@@ -15,22 +15,29 @@ class BleBridgeSession(
 ) {
     val client: BleHidClient = BleHidClient(transport, token)
     private val reconnecting = AtomicBoolean(false)
+    private val closed = AtomicBoolean(false)
+    @Volatile
+    private var reconnectThread: Thread? = null
 
     init {
         transport.onDisconnected = {
-            client.onDisconnected()
-            onStateChanged("disconnected")
-            autoReconnect()
+            if (!closed.get()) {
+                client.onDisconnected()
+                onStateChanged("disconnected")
+                autoReconnect()
+            }
         }
     }
 
     fun connect(): Boolean {
+        if (closed.get()) return false
         val device = discovery.resolveLastDevice() ?: discovery.bondedCandidates().firstOrNull()
             ?: return false
         return connect(device)
     }
 
     fun connect(device: BluetoothDevice): Boolean {
+        if (closed.get()) return false
         if (!transport.connect(device)) {
             onStateChanged("connect_failed")
             return false
@@ -41,22 +48,65 @@ class BleBridgeSession(
         return true
     }
 
+    /** 显式关闭会话并终止后台重连线程，防止旧会话重连后污染新会话状态。 */
+    fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        transport.onDisconnected = {}
+        reconnectThread?.interrupt()
+        reconnectThread = null
+        runCatching { client.close() }
+    }
+
     private fun autoReconnect() {
-        if (!reconnecting.compareAndSet(false, true)) return
-        Thread {
-            repeat(BleControlGatt.MAX_RECONNECT_ATTEMPTS) {
-                Thread.sleep(BleControlGatt.RECONNECT_DELAY_MS)
-                val device = discovery.resolveLastDevice() ?: return@repeat
-                if (transport.connect(device)) {
-                    discovery.remember(device.address)
-                    client.connect()
-                    onStateChanged("reconnected")
-                    reconnecting.set(false)
-                    return@Thread
+        if (closed.get() || !reconnecting.compareAndSet(false, true)) return
+        val thread = Thread {
+            try {
+                repeat(BleControlGatt.MAX_RECONNECT_ATTEMPTS) {
+                    if (closed.get()) return@Thread
+                    try {
+                        Thread.sleep(BleControlGatt.RECONNECT_DELAY_MS)
+                    } catch (_: InterruptedException) {
+                        return@Thread
+                    }
+                    if (closed.get()) return@Thread
+                    val device = discovery.resolveLastDevice() ?: return@repeat
+                    val reconnected = try {
+                        if (!transport.connect(device)) {
+                            false
+                        } else if (closed.get()) {
+                            runCatching { transport.close() }
+                            return@Thread
+                        } else {
+                            discovery.remember(device.address)
+                            client.connect()
+                            if (closed.get()) {
+                                runCatching { client.close() }
+                                return@Thread
+                            }
+                            true
+                        }
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        runCatching { client.close() }
+                        return@Thread
+                    } catch (_: Exception) {
+                        runCatching { transport.close() }
+                        if (closed.get()) return@Thread
+                        false
+                    }
+                    if (reconnected) {
+                        onStateChanged("reconnected")
+                        return@Thread
+                    }
                 }
+                if (!closed.get()) {
+                    onStateChanged("reconnect_failed")
+                }
+            } finally {
+                reconnecting.set(false)
             }
-            onStateChanged("reconnect_failed")
-            reconnecting.set(false)
-        }.apply { isDaemon = true }.start()
+        }.apply { isDaemon = true }
+        reconnectThread = thread
+        thread.start()
     }
 }

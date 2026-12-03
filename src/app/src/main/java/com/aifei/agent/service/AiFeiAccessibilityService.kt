@@ -12,7 +12,9 @@ import android.os.Build
 import android.os.Handler
 import android.os.PowerManager
 import android.os.SystemClock
+import android.util.Base64
 import android.util.Log
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import com.aifei.agent.net.ConnectionPhase
 import com.aifei.agent.net.ReceiverPairing
@@ -26,22 +28,31 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.security.MessageDigest
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
+
+internal enum class StandbyMode { NONE, STANDALONE, MAC_SHARE }
 
 internal data class SharingState(
     val connected: Boolean = false,
     val sharing: Boolean = false,
+    val standbyMode: StandbyMode = StandbyMode.NONE,
     val phase: ConnectionPhase = ConnectionPhase.IDLE,
-    val message: String = "未共享",
-    val detail: String? = null
+    val message: String = "未待命",
+    val detail: String? = null,
+    val onDemandCaptures: Long = 0L,
 )
 
 class AiFeiAccessibilityService : AccessibilityService() {
@@ -51,6 +62,7 @@ class AiFeiAccessibilityService : AccessibilityService() {
     private val keyguard by lazy { getSystemService(KeyguardManager::class.java) }
     private val power by lazy { getSystemService(PowerManager::class.java) }
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
+    private val onDemandCaptureCounter = AtomicLong(0L)
     private var sharingJob: Job? = null
 
     override fun onServiceConnected() {
@@ -78,14 +90,113 @@ class AiFeiAccessibilityService : AccessibilityService() {
 
     internal fun canShowControls(): Boolean = controls.isEnabled()
 
-    internal fun startSharing(pairing: ReceiverPairing) {
-        if (sharingJob != null || !canShowControls()) return
-        showForeground()
+    internal fun canCaptureNow(): Boolean = canCapture()
+
+    internal fun isDeviceLocked(): Boolean = keyguard.isKeyguardLocked || !power.isInteractive
+
+    internal fun onDemandCaptureCount(): Long = onDemandCaptureCounter.get()
+
+    /**
+     * 独立助手低功耗待命（闭眼休眠）：
+     * 无需电脑配对、无需局域网 Wi-Fi，不启动任何定时截图协程，空闲期严格零截图。
+     */
+    internal fun startStandaloneStandby() {
+        if (!canShowControls()) return
+        val existingJob = sharingJob
+        sharingJob = null
+        existingJob?.cancel()
+        showForeground(standalone = true)
         status.value = SharingState(
             connected = true,
             sharing = true,
+            standbyMode = StandbyMode.STANDALONE,
+            phase = ConnectionPhase.CONNECTED,
+            message = "独立待命中（闭眼休眠）",
+            detail = "空闲零截图；收到任务时按需实时看屏",
+            onDemandCaptures = onDemandCaptureCounter.get(),
+        )
+    }
+
+    internal var onDemandShotHook: (((CaptureShotResult) -> Unit) -> Unit)? = null
+
+    /** 仅在本地任务步内显式调用的单次按需截图，完成后立即释放 Bitmap，不做轮询。 */
+    internal fun captureOnDemandShot(timeoutMs: Long = CAPTURE_TIMEOUT_MS): CaptureShotResult {
+        if (!canCapture()) return CaptureShotResult.Failed("屏幕已锁定或熄屏")
+        val latch = CountDownLatch(1)
+        val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
+        var outcome: CaptureShotResult = CaptureShotResult.Failed("截图超时")
+        val hook = onDemandShotHook
+        if (hook != null) {
+            hook { result ->
+                if (!timedOut.get()) {
+                    if (result is CaptureShotResult.Success) {
+                        val count = onDemandCaptureCounter.incrementAndGet()
+                        status.update { it.copy(onDemandCaptures = count) }
+                    }
+                    outcome = result
+                }
+                latch.countDown()
+            }
+        } else {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                screenshotExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(result: ScreenshotResult) {
+                        val captured = captureFromScreenshot(result, active = !timedOut.get())
+                        outcome = if (captured == null) {
+                            CaptureShotResult.Failed("当前画面无法解码")
+                        } else {
+                            try {
+                                val encoded = encode(captured.bitmap)
+                                if (encoded == null) {
+                                    CaptureShotResult.Failed("当前画面编码失败")
+                                } else {
+                                    val count = onDemandCaptureCounter.incrementAndGet()
+                                    status.update { it.copy(onDemandCaptures = count) }
+                                    CaptureShotResult.Success(
+                                        jpegBase64 = Base64.encodeToString(encoded.jpeg, Base64.NO_WRAP),
+                                        digest = sha256Hex(encoded.jpeg),
+                                        capturedAtMs = SystemClock.elapsedRealtime(),
+                                    )
+                                }
+                            } finally {
+                                if (!captured.bitmap.isRecycled) captured.bitmap.recycle()
+                            }
+                        }
+                        latch.countDown()
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        outcome = classifyScreenshotError(errorCode)
+                        latch.countDown()
+                    }
+                },
+            )
+        }
+        if (!latch.await(timeoutMs, TimeUnit.MILLISECONDS)) {
+            timedOut.set(true)
+            return CaptureShotResult.Failed("无障碍截图超时")
+        }
+        return outcome
+    }
+
+    internal fun classifyScreenshotError(errorCode: Int): CaptureShotResult = when (errorCode) {
+        ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> CaptureShotResult.RateLimited
+        ERROR_TAKE_SCREENSHOT_SECURE_WINDOW -> CaptureShotResult.SecureBlocked
+        else -> CaptureShotResult.Failed("无障碍截图失败($errorCode)")
+    }
+
+    internal fun startSharing(pairing: ReceiverPairing) {
+        if (sharingJob != null || !canShowControls()) return
+        showForeground(standalone = false)
+        status.value = SharingState(
+            connected = true,
+            sharing = true,
+            standbyMode = StandbyMode.MAC_SHARE,
             phase = ConnectionPhase.CONNECTING,
-            message = "正在连接接收端…"
+            message = "正在连接接收端…",
+            onDemandCaptures = onDemandCaptureCounter.get(),
         )
         sharingJob = scope.launch(start = CoroutineStart.LAZY) {
             val wifiNetworks = linkedSetOf<Network>()
@@ -191,7 +302,7 @@ class AiFeiAccessibilityService : AccessibilityService() {
         sharingJob?.start()
     }
 
-    internal fun stopSharing(message: String = "未共享") {
+    internal fun stopSharing(message: String = "未待命") {
         val job = sharingJob
         sharingJob = null
         job?.cancel()
@@ -199,14 +310,17 @@ class AiFeiAccessibilityService : AccessibilityService() {
         controls.hide()
         status.value = SharingState(
             connected = instance === this,
+            sharing = false,
+            standbyMode = StandbyMode.NONE,
             phase = ConnectionPhase.IDLE,
             message = message,
-            detail = null
+            detail = null,
+            onDemandCaptures = onDemandCaptureCounter.get(),
         )
     }
 
-    private fun showForeground() {
-        val notification = controls.build()
+    private fun showForeground(standalone: Boolean) {
+        val notification = controls.build(standalone)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
                 SharingNotification.ID,
@@ -219,7 +333,7 @@ class AiFeiAccessibilityService : AccessibilityService() {
     }
 
     private fun report(phase: ConnectionPhase, message: String, detail: String? = null) {
-        status.value = status.value.copy(phase = phase, message = message, detail = detail)
+        status.update { it.copy(phase = phase, message = message, detail = detail) }
     }
 
     private fun canCapture(): Boolean =
@@ -246,12 +360,18 @@ class AiFeiAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+
     private data class JpegFrame(val jpeg: ByteArray, val screenWidth: Int, val screenHeight: Int)
 
     companion object {
         private const val TAG = "AiFeiScreen"
         private const val IDLE_POLL_INTERVAL_MS = 1_000L
         private const val CAPTURE_TIMEOUT_MS = 4_000L
+        private const val ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT = 3
+        private const val ERROR_TAKE_SCREENSHOT_SECURE_WINDOW = 6
         private val TIME_FORMATTER = DateTimeFormatter.ofPattern("HH:mm:ss")
         private val status = MutableStateFlow(SharingState())
         internal val state = status.asStateFlow()

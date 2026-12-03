@@ -55,6 +55,8 @@ internal object AgentStopHub {
         hid = control
     }
 
+    fun isDefaultHid(): Boolean = hid === NoOpHidControl
+
     fun hardStop(): Long {
         val elapsed = controller.trigger()
         hid.releaseAll()

@@ -1,19 +1,33 @@
 package com.aifei.agent.ui
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.RadioGroup
+import android.widget.Spinner
 import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.aifei.agent.R
 import com.aifei.agent.agent.AgentConfig
-import com.aifei.agent.agent.AgentStopHub
 import com.aifei.agent.agent.AndroidKeystoreSecretStore
 import com.aifei.agent.agent.LocalAgentStore
+import com.aifei.agent.agent.SecretStore
+import com.aifei.agent.agent.StandaloneAgentHost
 import com.aifei.agent.executor.BlePointerPolicy
 import com.aifei.agent.executor.BlePointerPreferenceStore
 import com.aifei.agent.executor.SharedPrefsBlePointerPreferenceStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal fun bindBlePointerPolicy(
     pointerGroup: RadioGroup,
@@ -46,11 +60,31 @@ internal fun bindBlePointerPolicy(
 }
 
 class AgentSettingsActivity : AppCompatActivity() {
-    private val store by lazy { LocalAgentStore(this, AndroidKeystoreSecretStore(this)) }
+    private val store by lazy {
+        val secrets = secretStoreFactory?.invoke(this) ?: AndroidKeystoreSecretStore(this)
+        LocalAgentStore(this, secrets)
+    }
     private val blePointerPrefs by lazy { SharedPrefsBlePointerPreferenceStore(this) }
+    private var pendingConnectAction: (() -> Unit)? = null
+    private val bluetoothConnectPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val action = pendingConnectAction
+        pendingConnectAction = null
+        if (granted) {
+            action?.invoke()
+        } else {
+            findViewById<TextView>(R.id.tvConfigStatus)?.text = "请允许「附近设备」蓝牙权限以连接外设。"
+        }
+    }
+
+    private fun hasBluetoothConnectPermission(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        StandaloneAgentHost.ensureInitialized()
         setContentView(R.layout.activity_agent_settings)
 
         val asrBase = findViewById<EditText>(R.id.etAsrBase)
@@ -60,6 +94,9 @@ class AgentSettingsActivity : AppCompatActivity() {
         val vlmKey = findViewById<EditText>(R.id.etVlmKey)
         val vlmModel = findViewById<EditText>(R.id.etVlmModel)
         val maxSteps = findViewById<EditText>(R.id.etMaxSteps)
+        val hidToken = findViewById<EditText>(R.id.etHidToken)
+        val peripheralStatus = findViewById<TextView>(R.id.tvPeripheralStatus)
+        val wakeSpinner = findViewById<Spinner>(R.id.spinnerWakeWord)
         val pointerGroup = findViewById<RadioGroup>(R.id.rgBlePointerPolicy)
         val status = findViewById<TextView>(R.id.tvConfigStatus)
 
@@ -71,21 +108,96 @@ class AgentSettingsActivity : AppCompatActivity() {
         vlmKey.setText(config.vlmApiKey)
         vlmModel.setText(config.vlmModel)
         maxSteps.setText(config.maxSteps.toString())
+        hidToken.setText(config.hidToken)
+
+        val wakeWords = mutableListOf<String>()
+        val wakeAdapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, wakeWords).apply {
+            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
+        wakeSpinner.adapter = wakeAdapter
+
+        fun renderPeripheral() {
+            val snap = StandaloneAgentHost.peripheralState.value
+            val desired = if (snap.connected) {
+                snap.activeWakeWord
+            } else {
+                store.loadConfig().wakeWord.ifBlank { snap.activeWakeWord }
+            }
+            peripheralStatus.text = buildString {
+                append(snap.linkSummary)
+                if (desired.isNotBlank()) append(" ｜ 当前唤醒词：").append(desired)
+            }
+            if (wakeWords != snap.wakeWords) {
+                wakeWords.clear()
+                wakeWords.addAll(snap.wakeWords)
+                wakeAdapter.notifyDataSetChanged()
+            }
+            val selectedIndex = wakeWords.indexOf(desired).takeIf { it >= 0 } ?: 0
+            if (wakeWords.isNotEmpty() && wakeSpinner.selectedItemPosition != selectedIndex) {
+                wakeSpinner.setSelection(selectedIndex)
+            }
+        }
+        renderPeripheral()
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                StandaloneAgentHost.peripheralState.collect { renderPeripheral() }
+            }
+        }
+
         val deviceKey = SharedPrefsBlePointerPreferenceStore.currentDeviceKey()
         bindBlePointerPolicy(pointerGroup, blePointerPrefs, deviceKey) { selected ->
             status.text = "已切换蓝牙指针模式：${selected.storageValue}"
         }
-        status.text = "API Key 仅存于系统 Keystore，不写入明文日志。"
+        status.text = "API Key 与外设口令均存于系统 Keystore，不写入明文日志。"
+
+        fun doConnectPeripheral() {
+            val token = hidToken.text.toString().trim()
+            status.text = "正在连接外设并读取板载唤醒词…"
+            lifecycleScope.launch {
+                val snap = withContext(Dispatchers.IO) {
+                    StandaloneAgentHost.connectPeripheral(applicationContext, token)
+                }
+                status.text = snap.lastError ?: snap.linkSummary
+            }
+        }
+
+        findViewById<Button>(R.id.btnConnectPeripheral).setOnClickListener {
+            if (!hasBluetoothConnectPermission()) {
+                pendingConnectAction = ::doConnectPeripheral
+                bluetoothConnectPermission.launch(Manifest.permission.BLUETOOTH_CONNECT)
+            } else {
+                doConnectPeripheral()
+            }
+        }
+
+        findViewById<Button>(R.id.btnApplyWakeWord).setOnClickListener {
+            val selectedWord = wakeSpinner.selectedItem?.toString().orEmpty()
+            if (selectedWord.isBlank()) {
+                status.text = "暂无可切换唤醒词"
+                return@setOnClickListener
+            }
+            status.text = "正在切换板载唤醒词：$selectedWord…"
+            lifecycleScope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    StandaloneAgentHost.selectWakeWord(store, selectedWord)
+                }
+                status.text = if (ok) "已切换板载唤醒词：$selectedWord" else "外设未连接或切换唤醒词失败"
+            }
+        }
 
         findViewById<Button>(R.id.btnSaveConfig).setOnClickListener {
             val steps = maxSteps.text.toString().toIntOrNull() ?: AgentConfig.DEFAULT_MAX_STEPS
-            val updated = config.copy(
+            val selectedWord = wakeSpinner.selectedItem?.toString().orEmpty()
+            val updated = store.loadConfig().copy(
                 asrBaseUrl = asrBase.text.toString(),
                 asrApiKey = asrKey.text.toString(),
                 asrModel = asrModel.text.toString(),
                 vlmBaseUrl = vlmBase.text.toString(),
                 vlmApiKey = vlmKey.text.toString(),
                 vlmModel = vlmModel.text.toString(),
+                hidToken = hidToken.text.toString().trim(),
+                wakeWord = selectedWord,
                 maxSteps = steps,
             )
             val error = updated.validationError()
@@ -98,8 +210,12 @@ class AgentSettingsActivity : AppCompatActivity() {
         }
 
         findViewById<Button>(R.id.btnHardStop).setOnClickListener {
-            AgentStopHub.hardStop()
-            status.text = "已下发急停；HID 按键释放待 t036 集成后生效。"
+            val elapsed = StandaloneAgentHost.hardStop()
+            status.text = "已下发急停并释放外设（${elapsed}ms）。"
         }
+    }
+
+    companion object {
+        internal var secretStoreFactory: ((Context) -> SecretStore)? = null
     }
 }

@@ -50,7 +50,7 @@ internal object AesGcmCodec {
 /** AES-GCM with a hardware-backed Android Keystore key; only ciphertext hits SharedPreferences. */
 internal class AndroidKeystoreSecretStore(context: Context) : SecretStore {
     private val prefs: SharedPreferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    private val keyStore: KeyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+    private val keyStore: KeyStore by lazy { KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) } }
 
     override fun read(key: String): String? {
         val encoded = prefs.getString(key, null) ?: return null
