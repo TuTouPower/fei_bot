@@ -28,12 +28,17 @@ def session_probe(tmp_path_factory, request):
     for filename in (
         "hid_bridge.ino",
         "abs_mouse.h",
+        "audio.h",
         "protocol.h",
         "routing.h",
         "control_session.h",
         "ble_hid.h",
         "dual_hid.h",
         "gatt_control.h",
+        "pairing_window.h",
+        "voice_service.h",
+        "voice_session.h",
+        "wake_selection.h",
     ):
         shutil.copyfile(FIRMWARE / filename, directory / filename)
     (directory / "Preferences.h").write_text('#include "arduino_stubs.h"\n')
@@ -42,9 +47,14 @@ def session_probe(tmp_path_factory, request):
         (directory / "freertos" / header).write_text('#include "arduino_stubs.h"\n')
     for header in (
         "Arduino.h",
+        "ESP_I2S.h",
         "WiFi.h",
         "ESPmDNS.h",
+        "esp_heap_caps.h",
+        "esp_partition.h",
         "esp_task_wdt.h",
+        "esp_wn_models.h",
+        "model_path.h",
         "USB.h",
         "USBHID.h",
         "USBHIDMouse.h",
@@ -58,6 +68,7 @@ def session_probe(tmp_path_factory, request):
     )
     flags = {
         "prod": ["-DENABLE_VOICE=0"],
+        "voice_prod": ["-DENABLE_VOICE=1", "-DARDUINO_RUNNING_CORE=1"],
         "wifi_debug": ["-DENABLE_VOICE=0", "-DENABLE_WIFI_DEBUG=1"],
     }[request.param]
     executable = directory / "session_cases"
@@ -91,6 +102,7 @@ SESSION_CASES = (
     "auth_timeout",
     "verified_handover",
     "tcp_in_mode_guard_and_unified_home",
+    "tcp_unpair_clears_owner_and_reports_clear_failure",
 )
 USB_CASES = ("usb_suspended", "reset_while_suspended")
 UNIFIED_BLE_CASES = (
@@ -109,12 +121,25 @@ UNIFIED_GATT_CASES = (
     "unified_usb_suspended_wakes_on_command",
     "unified_release_clears_ble_state_when_usb_suspended",
     "unified_ble_home_and_move_interrupted_by_gatt_reset",
+    "pairing_window_closes_at_180s_when_unbound",
+    "pairing_within_180s_binds_owner_and_persists_after_timeout",
+    "pairing_unauthenticated_unpair_rejected_and_authenticated_unpair_reopens_window",
+    "pairing_button_long_press_unpairs_and_reopens_window",
+    "pairing_recovers_dropped_advertising_and_unpair_stays_discoverable",
+    "pairing_restores_persisted_owner_across_reboot_and_uses_authenticated_control",
+    "pairing_unpair_persistence_failure_reports_error_and_keeps_owner",
+    "pairing_unpair_disconnect_during_nvs_clear_still_finishes_cleanup",
+    "pairing_handshake_timestamp_underflow_does_not_drop_connection",
+)
+VOICE_CASES = (
+    "pairing_voice_service_button_unpair_respects_speech_and_resets_after_abort",
 )
 
 
 @pytest.mark.parametrize(
     ("session_probe", "scenario"),
     [("prod", case) for case in UNIFIED_GATT_CASES]
+    + [("voice_prod", case) for case in UNIFIED_GATT_CASES + VOICE_CASES]
     + [
         ("wifi_debug", case)
         for case in SESSION_CASES + USB_CASES + UNIFIED_BLE_CASES + UNIFIED_GATT_CASES

@@ -31,6 +31,7 @@ enum class Kind {
   kWakeList,
   kWakeSet,
   kBleMode,
+  kUnpair,
   kReset,
   kHome,
   kAbs,
@@ -65,6 +66,8 @@ inline const char *kindName(Kind kind) {
       return "wake_set";
     case Kind::kBleMode:
       return "ble_mode";
+    case Kind::kUnpair:
+      return "unpair";
     case Kind::kReset:
       return "reset";
     case Kind::kHome:
@@ -247,6 +250,7 @@ inline Parsed parseCommand(const std::string &line) {
     parsed.command.text = token;
     return finish(Kind::kBleMode);
   }
+  if (name == "unpair") return noArgs() ? finish(Kind::kUnpair) : fail("usage: unpair");
   if (name == "reset") return noArgs() ? finish(Kind::kReset) : fail("usage: reset");
   if (name == "home") return noArgs() ? finish(Kind::kHome) : fail("usage: home");
   if (name == "press") return noArgs() ? finish(Kind::kPress) : fail("usage: press");

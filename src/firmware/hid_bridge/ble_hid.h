@@ -4,7 +4,11 @@
 #include <Preferences.h>
 #include <atomic>
 #include <functional>
+#include <mutex>
+#include <string>
 #include <tusb.h>
+
+#include "pairing_window.h"
 
 class BleHid {
 public:
@@ -20,32 +24,61 @@ public:
 
   bool begin(const std::function<void(BLEServer)> &configureServer = {}) {
     if (!preferences_.begin("ble_hid", false) || !BLE.begin("AI Fei Bluetooth HID")) return false;
-    owner_ = preferences_.getString("phone");
+    {
+      std::lock_guard<std::mutex> lock(stateMux_);
+      pairing_.begin(preferences_.getString("phone").c_str(), millis());
+    }
     auto security = BLE.getSecurity();
     security.setIOCapability(BLEIOCapability::NoInputNoOutput);
     security.setAuthenticationMode(true, false, true);
+    // On Bluedroid this rejects strangers early; on ESP32-S3 NimBLE (esp32:esp32@4.0.0)
+    // securityRequestCb is not invoked, so onIdentity + pruneUnauthorizedBonds() enforce owner lock.
     security.onSecurityRequest([this](const BLEConnInfo &peer) {
-      return owner_.isEmpty() || matchesOwner(peer);
+      std::lock_guard<std::mutex> lock(stateMux_);
+      return pairing_.allowsSecurityRequest(peer.getAddress().toString().c_str(),
+                                            peer.getIdAddress().toString().c_str(), millis());
     });
 
     server_ = BLE.createServer();
     server_.onConnect([this](BLEServer server, const BLEConnInfo &peer) {
-      if (peer_.load() != NO_PEER) {
+      bool allowed = false;
+      {
+        std::lock_guard<std::mutex> lock(stateMux_);
+        allowed = pairing_.allowsConnection(millis());
+      }
+      if (!allowed || peer_.load(std::memory_order_acquire) != NO_PEER) {
         server.disconnect(peer.getHandle());
         return;
       }
-      handshakeStarted_.store(millis());
+      handshakeStarted_.store(millis(), std::memory_order_release);
       ++linkEpoch_;
-      peer_.store(peer.getHandle());
+      peer_.store(peer.getHandle(), std::memory_order_release);
       ++epoch_;
     });
     server_.onIdentity([this](BLEServer &server, const BLEConnInfo &peer) {
       if (peer.getHandle() != peer_.load() || !peer.isEncrypted()) return;
-      if (owner_.isEmpty() && peer.isBonded()) {
-        const String address(peer.getIdAddress().toString().c_str());
-        if (preferences_.putString("phone", address)) owner_ = address;
+      const uint32_t now = millis();
+      bool accepted = false;
+      bool shouldPrune = false;
+      {
+        std::lock_guard<std::mutex> lock(stateMux_);
+        pairing_.refresh(now);
+        if (!pairing_.hasOwner()) {
+          if (peer.isBonded() && pairing_.canClaimOwner(now)) {
+            const String address(peer.getIdAddress().toString().c_str());
+            if (!address.isEmpty() && preferences_.putString("phone", address) > 0) {
+              accepted = pairing_.claimOwner(address.c_str(), now);
+            }
+          }
+          shouldPrune = !accepted && peer.isBonded();
+        } else {
+          accepted = pairing_.matchesOwner(peer.getAddress().toString().c_str(),
+                                           peer.getIdAddress().toString().c_str());
+          shouldPrune = !accepted && peer.isBonded();
+        }
       }
-      if (!matchesOwner(peer)) {
+      if (shouldPrune) pruneBonds_.store(true);
+      if (!accepted) {
         server.disconnect(peer.getHandle());
         return;
       }
@@ -57,7 +90,13 @@ public:
         authorized_.store(NO_PEER);
         ++linkEpoch_;
         ++epoch_;
-        BLE.startAdvertising();
+        bool shouldAdv = false;
+        if (!unpairing_.load()) {
+          std::lock_guard<std::mutex> lock(stateMux_);
+          pairing_.refresh(millis());
+          shouldAdv = pairing_.shouldAdvertise(millis());
+        }
+        if (shouldAdv) reAdvertisePending_.store(true);
       }
     });
 
@@ -176,16 +215,107 @@ public:
     auto advertising = BLE.getAdvertising();
     advertising.setAppearance(BLE_APPEARANCE_HID_MOUSE);
     advertising.setScanResponse(true);
-    return static_cast<bool>(advertising.start());
+    // Drive restarts from service() outside GAP callbacks so NimBLE disconnect
+    // cleanup cannot collide with inline or expired-window re-advertising.
+    server_.advertiseOnDisconnect(false);
+    lastAdvAttemptMs_ = millis();
+    advertisingWanted_ = static_cast<bool>(advertising.start());
+    return advertisingWanted_;
   }
 
   void service() {
-    const uint32_t handle = peer_.load();
-    if (handle != NO_PEER && handle != authorized_.load() &&
-        millis() - handshakeStarted_.load() >= 10000) {
-      handshakeStarted_.store(millis());
-      server_.disconnect(handle);
+    const uint32_t now = millis();
+    bool wantAdv = false;
+    {
+      std::lock_guard<std::mutex> lock(stateMux_);
+      pairing_.refresh(now);
+      wantAdv = pairing_.shouldAdvertise(now);
     }
+    if (pruneBonds_.exchange(false)) {
+      pruneUnauthorizedBonds();
+    }
+    const uint32_t handle = peer_.load(std::memory_order_acquire);
+    if (handle != NO_PEER && handle != authorized_.load(std::memory_order_acquire)) {
+      const uint32_t started = handshakeStarted_.load(std::memory_order_acquire);
+      const uint32_t handshakeNow = millis();
+      if (!wantAdv || static_cast<int32_t>(handshakeNow - started) >= 10000) {
+        handshakeStarted_.store(handshakeNow, std::memory_order_release);
+        server_.disconnect(handle);
+      }
+    }
+    const bool idle = peer_.load(std::memory_order_acquire) == NO_PEER;
+    auto advertising = BLE.getAdvertising();
+    if (!wantAdv) {
+      reAdvertisePending_.store(false);
+      if (advertisingWanted_ || advertising.isAdvertising()) {
+        advertisingWanted_ = false;
+        server_.advertiseOnDisconnect(false);
+        advertising.stop();
+      }
+    } else if (idle &&
+               (reAdvertisePending_.exchange(false) ||
+                (!advertising.isAdvertising() &&
+                 static_cast<uint32_t>(now - lastAdvAttemptMs_) >= 200))) {
+      lastAdvAttemptMs_ = now;
+      advertisingWanted_ = static_cast<bool>(advertising.start());
+    }
+  }
+
+  bool clearStoredOwner() {
+    std::lock_guard<std::mutex> lock(stateMux_);
+    return preferences_.clear();
+  }
+
+  void finishUnpair() {
+    unpairing_.store(true);
+    reAdvertisePending_.store(false);
+    authorized_.store(NO_PEER);
+    armedEpoch_ = 0;
+    ++linkEpoch_;
+    ++epoch_;
+    advertisingWanted_ = false;
+    server_.advertiseOnDisconnect(false);
+    const uint32_t handle = peer_.load(std::memory_order_acquire);
+    if (handle != NO_PEER) {
+      server_.disconnect(handle);
+      peer_.store(NO_PEER, std::memory_order_release);
+    }
+    {
+      std::lock_guard<std::mutex> lock(stateMux_);
+      pairing_.reopenWindow(millis());
+    }
+    auto security = BLE.getSecurity();
+    const auto bonded = security.getBondedDevices();
+    for (const auto &addr : bonded) {
+      security.deleteBond(addr);
+    }
+    if (!security.getBondedDevices().empty()) {
+      security.deleteAllBonds();
+    }
+    unpairing_.store(false);
+    lastAdvAttemptMs_ = millis();
+    advertisingWanted_ = static_cast<bool>(BLE.getAdvertising().start());
+  }
+
+  bool unpair() {
+    if (!clearStoredOwner()) return false;
+    finishUnpair();
+    return true;
+  }
+
+  bool paired() const {
+    std::lock_guard<std::mutex> lock(stateMux_);
+    return pairing_.hasOwner();
+  }
+
+  bool pairingWindowOpen() const {
+    std::lock_guard<std::mutex> lock(stateMux_);
+    return pairing_.pairingWindowOpen(millis());
+  }
+
+  uint32_t pairingWindowRemainingSec() const {
+    std::lock_guard<std::mutex> lock(stateMux_);
+    return pairing_.pairingWindowRemainingSec(millis());
   }
 
   bool ready() const {
@@ -254,8 +384,9 @@ private:
   static constexpr size_t kMaxReportBytes =
       sizeof(hid_mouse_report_t) > sizeof(TouchReport) ? sizeof(hid_mouse_report_t)
                                                        : sizeof(TouchReport);
+  mutable std::mutex stateMux_;
   Preferences preferences_;
-  String owner_;
+  aifei::PairingWindow pairing_;
   BLEServer server_;
   BLECharacteristic reports_[Touch + 1];
   std::atomic<uint32_t> peer_{NO_PEER};
@@ -263,6 +394,11 @@ private:
   std::atomic<uint32_t> handshakeStarted_{0};
   std::atomic<uint32_t> epoch_{1};
   std::atomic<uint32_t> linkEpoch_{1};
+  std::atomic<bool> pruneBonds_{false};
+  std::atomic<bool> unpairing_{false};
+  std::atomic<bool> reAdvertisePending_{false};
+  bool advertisingWanted_ = false;
+  uint32_t lastAdvAttemptMs_ = 0;
   uint32_t armedEpoch_ = 0;
 
   void initReport(Report report, size_t size) {
@@ -276,9 +412,19 @@ private:
         });
   }
 
-  bool matchesOwner(const BLEConnInfo &peer) const {
-    return !owner_.isEmpty() && (owner_ == peer.getIdAddress().toString().c_str() ||
-                                owner_ == peer.getAddress().toString().c_str());
+  void pruneUnauthorizedBonds() {
+    std::string owner;
+    {
+      std::lock_guard<std::mutex> lock(stateMux_);
+      owner = pairing_.owner();
+    }
+    auto security = BLE.getSecurity();
+    const auto bonded = security.getBondedDevices();
+    for (const auto &addr : bonded) {
+      if (owner.empty() || owner != addr.toString().c_str()) {
+        security.deleteBond(addr);
+      }
+    }
   }
 
   bool encryptedOwner(uint32_t handle) const {

@@ -33,6 +33,16 @@ void checkReleased() {
     CHECK(!touch_pressed);
 }
 
+void stepBoard() {
+#if ENABLE_VOICE
+    static I2SClass testMic;
+    static Preferences testVoicePrefs;
+    static VoiceService::CaptureState testVoiceState;
+    voice.captureStep(testVoiceState, testMic, false, testVoicePrefs, false);
+#endif
+    loop();
+}
+
 const char* phone = "12:34:56:78:9a:bc";
 
 void pairPhone(uint16_t handle, bool subscribeTouch = true) {
@@ -541,6 +551,442 @@ int main(int argc, char** argv) {
         interruptOnDelay("flick 200 0 10");
         return 0;
     }
+    if (scenario == "pairing_window_closes_at_180s_when_unbound") {
+        Preferences::phone = "";
+        usb_mounted = false;
+        setup();
+        loop();
+        CHECK(!bleHid.paired());
+        CHECK(bleHid.pairingWindowOpen());
+        CHECK(bleHid.pairingWindowRemainingSec() == 180);
+        CHECK(ble_sdk::advertising);
+        const std::string statusOpen(statusJson().c_str());
+        CHECK(statusOpen.find("\"ble_paired\":false") != std::string::npos);
+        CHECK(statusOpen.find("\"pairing_window_open\":true") != std::string::npos);
+        CHECK(statusOpen.find("\"pairing_window_remaining_sec\":180") != std::string::npos);
+
+        clock_ms = 179000;
+        loop();
+        CHECK(bleHid.pairingWindowOpen());
+        CHECK(bleHid.pairingWindowRemainingSec() == 1);
+        CHECK(ble_sdk::advertising);
+
+        clock_ms = 180000;
+        loop();
+        CHECK(!bleHid.pairingWindowOpen());
+        CHECK(bleHid.pairingWindowRemainingSec() == 0);
+        CHECK(!ble_sdk::advertising);
+        CHECK(!ble_sdk::advertise_on_disconnect);
+        const std::string statusClosed(statusJson().c_str());
+        CHECK(statusClosed.find("\"ble_paired\":false") != std::string::npos);
+        CHECK(statusClosed.find("\"pairing_window_open\":false") != std::string::npos);
+        CHECK(statusClosed.find("\"pairing_window_remaining_sec\":0") != std::string::npos);
+
+        clock_ms = 180500;
+        ble_sdk::connect(1, "aa:bb:cc:dd:ee:01");
+        CHECK(ble_sdk::peer.handle == 0xffff);
+        CHECK(!ble_sdk::securityRequest({1, {"aa:bb:cc:dd:ee:01"}, false}));
+        CHECK(Preferences::phone.isEmpty());
+        CHECK(!hidReady());
+        CHECK(ble_sdk::sent == 0);
+        return 0;
+    }
+    if (scenario == "pairing_within_180s_binds_owner_and_persists_after_timeout") {
+        Preferences::phone = "";
+        usb_mounted = false;
+        setup();
+        clock_ms = 10000;
+        pairPhone(1);
+        loop();
+        CHECK(bleHid.paired());
+        CHECK(!bleHid.pairingWindowOpen());
+        CHECK(bleHid.pairingWindowRemainingSec() == 0);
+        CHECK(Preferences::phone == phone);
+        const std::string pairedStatus(
+            runGattCommand(aifei::parseCommand("status").command, "1", bleHid.ownerLink()).c_str());
+        CHECK(pairedStatus.find("\"ble_paired\":true") != std::string::npos);
+        CHECK(pairedStatus.find("\"pairing_window_open\":false") != std::string::npos);
+        CHECK(pairedStatus.find("\"pairing_window_remaining_sec\":0") != std::string::npos);
+
+        BLEServer{}.disconnect(1);
+        clock_ms = 250000;
+        loop();
+        CHECK(ble_sdk::advertising);
+
+        ble_sdk::connect(2, "aa:bb:cc:dd:ee:02");
+        CHECK(!ble_sdk::securityRequest(ble_sdk::peer));
+        ble_sdk::approve();
+        loop();
+        CHECK(ble_sdk::peer.handle == 0xffff);
+        CHECK(Preferences::phone == phone);
+        CHECK(std::none_of(ble_sdk::bonded_devices.begin(), ble_sdk::bonded_devices.end(),
+                           [](const TestAddress& addr) { return addr.value == "aa:bb:cc:dd:ee:02"; }));
+
+        clock_ms = 260000;
+        pairPhone(3);
+        loop();
+        CHECK(hidReady());
+        CHECK(runGattCommand(aifei::parseCommand("tap 500 500").command, "2", bleHid.ownerLink()) == "ok");
+        return 0;
+    }
+    if (scenario == "pairing_unauthenticated_unpair_rejected_and_authenticated_unpair_reopens_window") {
+        Preferences::phone = "";
+        usb_mounted = false;
+        setup();
+        pairPhone(1);
+        loop();
+        CHECK(runGattCommand(aifei::parseCommand("press").command, "1", bleHid.ownerLink()) == "ok");
+        CHECK(mouse_buttons == MOUSE_LEFT);
+
+        ble_sdk::writeControl("1 unpair");
+        loop();
+        CHECK(ble_sdk::control_replies.back() == "err auth");
+        CHECK(bleHid.paired());
+        CHECK(Preferences::phone == phone);
+        CHECK(mouse_buttons == MOUSE_LEFT);
+
+        ble_sdk::writeControl(std::string("hello ") + HID_TOKEN);
+        loop();
+        CHECK(ble_sdk::control_replies.back() == "ok hello");
+        ble_sdk::writeControl("2 unpair");
+        loop();
+        CHECK(ble_sdk::control_replies.back() == "2 ok");
+        checkReleased();
+        CHECK(ble_sdk::peer.handle == 0xffff);
+        CHECK(!bleHid.paired());
+        CHECK(Preferences::phone.isEmpty());
+        CHECK(ble_sdk::bonded_devices.empty());
+        CHECK(bleHid.pairingWindowOpen());
+        CHECK(bleHid.pairingWindowRemainingSec() == 180);
+        CHECK(ble_sdk::advertising);
+
+        ble_sdk::connect(5, "22:33:44:55:66:77");
+        CHECK(ble_sdk::securityRequest(ble_sdk::peer));
+        ble_sdk::approve();
+        ble_sdk::subscribe(BleHid::Mouse, true);
+        ble_sdk::subscribe(BleHid::Consumer, true);
+        ble_sdk::subscribe(BleHid::Touch, true);
+        clock_ms += 20;
+        loop();
+        CHECK(Preferences::phone == "22:33:44:55:66:77");
+        CHECK(hidReady());
+
+        BLEServer{}.disconnect(5);
+        ble_sdk::connect(6, phone);
+        CHECK(!ble_sdk::securityRequest(ble_sdk::peer));
+        ble_sdk::approve();
+        loop();
+        CHECK(ble_sdk::peer.handle == 0xffff);
+        return 0;
+    }
+    if (scenario == "pairing_button_long_press_unpairs_and_reopens_window") {
+        Preferences::phone = "";
+        usb_mounted = false;
+        setup();
+        pairPhone(1);
+        loop();
+        CHECK(runGattCommand(aifei::parseCommand("press").command, "1", bleHid.ownerLink()) == "ok");
+        CHECK(mouse_buttons == MOUSE_LEFT);
+
+        button_pressed = true;
+        stepBoard();
+        clock_ms += 20;
+        stepBoard();
+        clock_ms += 5000;
+        stepBoard();
+        button_pressed = false;
+        stepBoard();
+        clock_ms += 20;
+        stepBoard();
+        CHECK(bleHid.paired());
+        CHECK(Preferences::phone == phone);
+        CHECK(mouse_buttons == MOUSE_LEFT);
+
+        button_pressed = true;
+        stepBoard();
+        clock_ms += 30;
+        stepBoard();
+        clock_ms += 7900;
+        stepBoard();
+        CHECK(bleHid.paired());
+        clock_ms += 200;
+        stepBoard();
+        button_pressed = false;
+        stepBoard();
+        clock_ms += 30;
+        stepBoard();
+        checkReleased();
+        CHECK(ble_sdk::peer.handle == 0xffff);
+        CHECK(!bleHid.paired());
+        CHECK(Preferences::phone.isEmpty());
+        CHECK(ble_sdk::bonded_devices.empty());
+        CHECK(bleHid.pairingWindowOpen());
+        CHECK(bleHid.pairingWindowRemainingSec() == 180);
+        CHECK(ble_sdk::advertising);
+
+        ble_sdk::connect(7, "33:44:55:66:77:88");
+        CHECK(ble_sdk::securityRequest(ble_sdk::peer));
+        ble_sdk::approve();
+        ble_sdk::subscribe(BleHid::Mouse, true);
+        ble_sdk::subscribe(BleHid::Consumer, true);
+        ble_sdk::subscribe(BleHid::Touch, true);
+        clock_ms += 20;
+        loop();
+        CHECK(Preferences::phone == "33:44:55:66:77:88");
+        CHECK(hidReady());
+        return 0;
+    }
+    if (scenario == "pairing_recovers_dropped_advertising_and_unpair_stays_discoverable") {
+        Preferences::phone = "";
+        usb_mounted = false;
+        setup();
+        pairPhone(1);
+        loop();
+        ble_sdk::writeControl(std::string("hello ") + HID_TOKEN);
+        loop();
+        CHECK(ble_sdk::control_replies.back() == "ok hello");
+        ble_sdk::writeControl("2 unpair");
+        loop();
+        CHECK(ble_sdk::control_replies.back() == "2 ok");
+        CHECK(ble_sdk::advertising);
+
+        // Simulate stale bonded phone auto-reconnecting immediately after unpair
+        // and timing out the 10s unencrypted handshake before re-pairing.
+        ble_sdk::connect(2, phone);
+        ble_sdk::advertising = false;
+        clock_ms += 10500;
+        loop();
+        CHECK(ble_sdk::peer.handle == 0xffff);
+        CHECK(ble_sdk::advertising);
+
+        // Simulate controller preempting advertising while idle inside window.
+        ble_sdk::advertising = false;
+        clock_ms += 250;
+        loop();
+        CHECK(ble_sdk::advertising);
+
+        // Window closure must stop and never restart advertising.
+        clock_ms += 170000;
+        loop();
+        CHECK(!ble_sdk::advertising);
+        clock_ms += 500;
+        loop();
+        CHECK(!ble_sdk::advertising);
+        return 0;
+    }
+    if (scenario == "pairing_restores_persisted_owner_across_reboot_and_uses_authenticated_control") {
+        Preferences::phone = phone;
+        usb_mounted = false;
+        setup();
+        loop();
+        CHECK(bleHid.paired());
+        CHECK(!bleHid.pairingWindowOpen());
+        CHECK(bleHid.pairingWindowRemainingSec() == 0);
+        CHECK(ble_sdk::advertising);
+
+        // Even past 180s and even when NimBLE skips onSecurityRequest, onIdentity
+        // rejects strangers, preserves NVS owner, and deletes the rogue bond.
+        clock_ms = 250000;
+        loop();
+        ble_sdk::connect(2, "aa:bb:cc:dd:ee:02");
+        ble_sdk::approve();
+        loop();
+        CHECK(ble_sdk::peer.handle == 0xffff);
+        CHECK(Preferences::phone == phone);
+        CHECK(std::none_of(ble_sdk::bonded_devices.begin(), ble_sdk::bonded_devices.end(),
+                           [](const TestAddress& addr) { return addr.value == "aa:bb:cc:dd:ee:02"; }));
+
+        // Persisted owner reconnects via real GATT hello + control command flow.
+        clock_ms = 260000;
+        pairPhone(3);
+        loop();
+        CHECK(hidReady());
+        ble_sdk::writeControl(std::string("hello ") + HID_TOKEN);
+        loop();
+        CHECK(ble_sdk::control_replies.back() == "ok hello");
+        ble_sdk::writeControl("1 in_mode ble_abs tap 16384 16384");
+        loop();
+        CHECK(ble_sdk::control_replies.back() == "1 ok");
+        ble_sdk::writeControl("2 unpair");
+        loop();
+        CHECK(ble_sdk::control_replies.back() == "2 ok");
+        CHECK(!bleHid.paired());
+        CHECK(Preferences::phone.isEmpty());
+        CHECK(bleHid.pairingWindowOpen());
+        return 0;
+    }
+    if (scenario == "pairing_unpair_persistence_failure_reports_error_and_keeps_owner") {
+        Preferences::phone = "";
+        Preferences::fail_clear = false;
+        usb_mounted = false;
+        setup();
+        pairPhone(1);
+        loop();
+        ble_sdk::writeControl(std::string("hello ") + HID_TOKEN);
+        loop();
+        CHECK(ble_sdk::control_replies.back() == "ok hello");
+
+        Preferences::fail_clear = true;
+        ble_sdk::writeControl("2 unpair");
+        loop();
+        Preferences::fail_clear = false;
+        CHECK(ble_sdk::control_replies.back() == "2 err unpair failed");
+        CHECK(bleHid.paired());
+        CHECK(Preferences::phone == phone);
+        CHECK(ble_sdk::peer.handle == 1);
+        // Even when BLE disconnects right as NVS owner is cleared, finishUnpair()
+        // and resetControlAfterUnpair() must still run so memory/bonds match NVS.
+        return 0;
+    }
+    if (scenario == "pairing_unpair_disconnect_during_nvs_clear_still_finishes_cleanup") {
+        Preferences::phone = "";
+        Preferences::fail_clear = false;
+        Preferences::on_clear = nullptr;
+        usb_mounted = false;
+        setup();
+        pairPhone(1);
+        loop();
+        ble_sdk::writeControl(std::string("hello ") + HID_TOKEN);
+        loop();
+        CHECK(ble_sdk::control_replies.back() == "ok hello");
+
+        const size_t repliesBefore = ble_sdk::control_replies.size();
+        ble_sdk::disconnect_on_conn_info = false;
+        Preferences::on_clear = []() { ble_sdk::disconnect_on_conn_info = true; };
+        ble_sdk::writeControl("2 unpair");
+        loop();
+        Preferences::on_clear = nullptr;
+        ble_sdk::disconnect_on_conn_info = false;
+
+        CHECK(ble_sdk::control_replies.size() == repliesBefore);
+        CHECK(Preferences::phone.isEmpty());
+        CHECK(!bleHid.paired());
+        CHECK(bleHid.pairingWindowOpen());
+        CHECK(bleHid.pairingWindowRemainingSec() == 180);
+        CHECK(ble_sdk::bonded_devices.empty());
+        CHECK(ble_sdk::advertising);
+        CHECK(bleHid.ownerLink() == 0);
+        return 0;
+    }
+    if (scenario == "pairing_handshake_timestamp_underflow_does_not_drop_connection") {
+        Preferences::phone = "";
+        usb_mounted = false;
+        setup();
+        clock_ms = 5000;
+        ble_sdk::peer = {9, {phone}, false};
+        ble_sdk::connected(BLEServer{}, ble_sdk::peer);
+        // Simulate handshake timestamp captured slightly ahead of loop() clock across cores.
+        clock_ms = 4999;
+        loop();
+        CHECK(ble_sdk::peer.handle == 9);
+        clock_ms = 14999;
+        loop();
+        CHECK(ble_sdk::peer.handle == 9);
+        clock_ms = 15000;
+        loop();
+        CHECK(ble_sdk::peer.handle == 0xffff);
+        return 0;
+    }
+#if ENABLE_VOICE
+    if (scenario == "pairing_voice_service_button_unpair_respects_speech_and_resets_after_abort") {
+        Preferences::phone = "";
+        usb_mounted = false;
+        setup();
+        pairPhone(1);
+        loop();
+        ble_sdk::subscribe(5, true);
+
+        I2SClass mic;
+        Preferences voicePrefs;
+        VoiceService::CaptureState vs;
+        auto pushPcm = [&](int16_t sample, size_t blocks) {
+            for (size_t b = 0; b < blocks; ++b) {
+                for (size_t i = 0; i < aifei::audio::kSamplesPerFrame; ++i) {
+                    I2SClass::pending_pcm.push_back(static_cast<uint8_t>(sample & 0xFF));
+                    I2SClass::pending_pcm.push_back(static_cast<uint8_t>((sample >> 8) & 0xFF));
+                }
+            }
+        };
+
+        // Hold button 8s while speaking: VoiceService must trigger recording, detect speech,
+        // suppress unpair at >= 8s, and abort/clear heardSpeech_ on release.
+        button_pressed = true;
+        voice.captureStep(vs, mic, true, voicePrefs, true);
+        clock_ms += 20;
+        voice.captureStep(vs, mic, true, voicePrefs, true);
+        CHECK(vs.stream.recording());
+        pushPcm(1200, 1);
+        clock_ms += 40;
+        voice.captureStep(vs, mic, true, voicePrefs, true);
+        CHECK(vs.stream.heardSpeech());
+
+        clock_ms += 8100;
+        voice.captureStep(vs, mic, true, voicePrefs, true);
+        loop();
+        CHECK(bleHid.paired());
+        CHECK(Preferences::phone == phone);
+        CHECK(!bleHid.pairingWindowOpen());
+
+        button_pressed = false;
+        voice.captureStep(vs, mic, true, voicePrefs, true);
+        clock_ms += 20;
+        voice.captureStep(vs, mic, true, voicePrefs, true);
+        // Simulate BLE disconnect ending recording without re-triggering voice.
+        CHECK(BLEServer{}.disconnect(1));
+        voice.captureStep(vs, mic, true, voicePrefs, true);
+        CHECK(!vs.stream.recording());
+        CHECK(!vs.stream.heardSpeech());
+
+        // Now disconnected (ready=false): holding button 8s on Production ENABLE_VOICE=1 path
+        // must succeed without heardSpeech_ latch and trigger performControlledUnpair().
+        button_pressed = true;
+        voice.captureStep(vs, mic, true, voicePrefs, true);
+        clock_ms += 20;
+        voice.captureStep(vs, mic, true, voicePrefs, true);
+        clock_ms += 7995;
+        voice.captureStep(vs, mic, true, voicePrefs, true);
+        loop();
+        CHECK(bleHid.paired());
+
+        clock_ms += 10;
+        voice.captureStep(vs, mic, true, voicePrefs, true);
+        loop();
+        button_pressed = false;
+        voice.captureStep(vs, mic, true, voicePrefs, true);
+        clock_ms += 20;
+        voice.captureStep(vs, mic, true, voicePrefs, true);
+        CHECK(!bleHid.paired());
+        CHECK(Preferences::phone.isEmpty());
+        CHECK(bleHid.pairingWindowOpen());
+        CHECK(ble_sdk::advertising);
+
+        // Connected & ready with pure silence past 1500ms speechWait + 8s hold also unpairs cleanly.
+        pairPhone(2);
+        ble_sdk::subscribe(5, true);
+        loop();
+        button_pressed = true;
+        voice.captureStep(vs, mic, true, voicePrefs, true);
+        clock_ms += 20;
+        voice.captureStep(vs, mic, true, voicePrefs, true);
+        CHECK(vs.stream.recording());
+        pushPcm(0, 1);
+        clock_ms += 1600;
+        voice.captureStep(vs, mic, true, voicePrefs, true);
+        CHECK(!vs.stream.recording());
+        clock_ms += 6400;
+        voice.captureStep(vs, mic, true, voicePrefs, true);
+        loop();
+        button_pressed = false;
+        voice.captureStep(vs, mic, true, voicePrefs, true);
+        clock_ms += 20;
+        voice.captureStep(vs, mic, true, voicePrefs, true);
+        voice.captureStep(vs, mic, true, voicePrefs, true);
+        CHECK(!bleHid.paired());
+        CHECK(Preferences::phone.isEmpty());
+        CHECK(bleHid.pairingWindowOpen());
+        return 0;
+    }
+#endif
 #if ENABLE_WIFI_DEBUG
     if (scenario == "tcp_in_mode_guard_and_unified_home") {
         setup();
@@ -744,6 +1190,29 @@ int main(int argc, char** argv) {
         loop();
         CHECK(hidReady());
         checkReleased();
+    } else if (scenario == "tcp_unpair_clears_owner_and_reports_clear_failure") {
+        Preferences::phone = "";
+        Preferences::fail_clear = false;
+        usb_mounted = false;
+        pairPhone(1);
+        loop();
+        CHECK(bleHid.paired());
+
+        Preferences::fail_clear = true;
+        previous->input += "1 unpair\n";
+        loop();
+        Preferences::fail_clear = false;
+        CHECK(previous->replied("1 err unpair failed"));
+        CHECK(bleHid.paired());
+        CHECK(Preferences::phone == phone);
+
+        previous->input += "2 unpair\n";
+        loop();
+        CHECK(previous->replied("2 ok"));
+        checkReleased();
+        CHECK(!bleHid.paired());
+        CHECK(Preferences::phone.isEmpty());
+        CHECK(bleHid.pairingWindowOpen());
     } else {
         CHECK(false);
     }

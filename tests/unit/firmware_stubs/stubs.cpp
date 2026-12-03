@@ -20,6 +20,7 @@ int consumer_releases = 0;
 std::string serial_output;
 bool usb_mounted = true;
 bool usb_suspended = false;
+bool button_pressed = false;
 }  // namespace firmware_test
 
 SerialStub Serial;

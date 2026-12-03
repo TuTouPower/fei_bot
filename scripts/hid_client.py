@@ -48,12 +48,24 @@ def parse_hid_status(status):
     ble_abs = status.get("ble_abs")
     if not isinstance(ble_abs, bool):
         raise BridgeError(f"HID 状态缺少布尔字段 ble_abs: {status!r}")
-    return {
+    parsed = {
         "mode": mode,
         "ble_abs": ble_abs,
         "path_guard": path_guard,
         "keyboard": keyboard,
     }
+    for key in ("ble_paired", "pairing_window_open"):
+        if key in status:
+            value = status[key]
+            if not isinstance(value, bool):
+                raise BridgeError(f"HID 状态字段 {key} 必须为布尔值: {status!r}")
+            parsed[key] = value
+    if "pairing_window_remaining_sec" in status:
+        remaining = status["pairing_window_remaining_sec"]
+        if isinstance(remaining, bool) or not isinstance(remaining, int) or remaining < 0:
+            raise BridgeError(f"HID 状态字段 pairing_window_remaining_sec 非法: {status!r}")
+        parsed["pairing_window_remaining_sec"] = remaining
+    return parsed
 
 
 def bridge_config(host=None, port=None, token=None):
@@ -384,7 +396,7 @@ def build_parser():
     parser.add_argument("--screen", default=f"{DEFAULT_REL_SCREEN_WIDTH}x{DEFAULT_REL_SCREEN_HEIGHT}")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    for name in ("ping", "reset", "status", "home", "homescreen", "back", "press", "release", "click"):
+    for name in ("ping", "reset", "unpair", "status", "home", "homescreen", "back", "press", "release", "click"):
         sub.add_parser(name)
 
     tap = sub.add_parser("tap")
@@ -426,7 +438,7 @@ def build_parser():
 
 
 _SIMPLE_CLI_COMMANDS = frozenset(
-    {"ping", "reset", "home", "homescreen", "back", "press", "release", "click"}
+    {"ping", "reset", "unpair", "home", "homescreen", "back", "press", "release", "click"}
 )
 
 

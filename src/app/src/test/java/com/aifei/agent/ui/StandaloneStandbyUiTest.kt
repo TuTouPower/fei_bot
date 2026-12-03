@@ -264,4 +264,151 @@ class StandaloneStandbyUiTest {
         }
     }
 
+    @Test
+    fun `settings displays ble pairing status and triggers controlled unpair`() {
+        val secrets = InMemorySecrets()
+        AgentSettingsActivity.secretStoreFactory = { secrets }
+        val transport = object : HidTransport {
+            val writes = CopyOnWriteArrayList<String>()
+            var state = LinkState.CONNECTED
+
+            override fun write(line: String): String {
+                writes.add(line)
+                if (line.startsWith("hello ")) return "ok hello"
+                val id = line.substringBefore(' ')
+                if (line.endsWith(" status")) {
+                    return "$id ok {\"mode\":\"ble_abs\",\"ble_abs\":true,\"path_guard\":true," +
+                        "\"keyboard\":false,\"ble_paired\":true,\"pairing_window_open\":false," +
+                        "\"pairing_window_remaining_sec\":0}"
+                }
+                if (line.endsWith(" wake_list")) {
+                    return "$id ok {\"active\":\"nihaoxiaozhi\",\"words\":[\"nihaoxiaozhi\"]}"
+                }
+                return "$id ok"
+            }
+
+            override fun state(): LinkState = state
+            override fun close() {
+                state = LinkState.DISCONNECTED
+            }
+        }
+        val client = BleHidClient(transport, "tok").apply { connect() }
+        val snapshot = StandaloneAgentHost.buildConnectedPeripheralSnapshot(client)
+        assertEquals(true, snapshot.blePaired)
+        assertEquals(false, snapshot.pairingWindowOpen)
+        assertEquals(0, snapshot.pairingWindowRemainingSec)
+        StandaloneAgentHost.installTestPeripheral(client = client, snapshot = snapshot)
+
+        Robolectric.buildActivity(AgentSettingsActivity::class.java).setup().use { controller ->
+            val activity = controller.get()
+            val peripheral = activity.findViewById<TextView>(R.id.tvPeripheralStatus)
+            val unpairButton = activity.findViewById<Button>(R.id.btnUnpairPeripheral)
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertTrue(unpairButton.isEnabled)
+            assertTrue(peripheral.text.contains("已绑定"))
+
+            unpairButton.performClick()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+            while (StandaloneAgentHost.peripheralState.value.connected && System.nanoTime() < deadline) {
+                shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(5)
+            }
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertTrue(transport.writes.any { it.endsWith(" unpair") })
+            assertFalse(StandaloneAgentHost.peripheralState.value.connected)
+            assertFalse(unpairButton.isEnabled)
+            assertEquals(false, StandaloneAgentHost.peripheralState.value.blePaired)
+            assertEquals(true, StandaloneAgentHost.peripheralState.value.pairingWindowOpen)
+        }
+    }
+
+    @Test
+    fun `settings displays pairing window countdown, closed window copy, and preserves connection on unpair error`() {
+        val secrets = InMemorySecrets()
+        AgentSettingsActivity.secretStoreFactory = { secrets }
+        val disconnectedTransport = object : HidTransport {
+            override fun write(line: String): String = "err disconnected"
+            override fun state(): LinkState = LinkState.DISCONNECTED
+            override fun close() = Unit
+        }
+        val openSnap = PeripheralStatusSnapshot(
+            connected = false,
+            linkSummary = "外设未连接",
+            blePaired = false,
+            pairingWindowOpen = true,
+            pairingWindowRemainingSec = 120,
+        )
+        StandaloneAgentHost.installTestPeripheral(
+            client = BleHidClient(disconnectedTransport, "tok"),
+            snapshot = openSnap,
+        )
+        Robolectric.buildActivity(AgentSettingsActivity::class.java).setup().use { controller ->
+            val peripheral = controller.get().findViewById<TextView>(R.id.tvPeripheralStatus)
+            val unpairButton = controller.get().findViewById<Button>(R.id.btnUnpairPeripheral)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(unpairButton.isEnabled)
+            assertTrue(peripheral.text.contains("配对窗开放中（剩余 120 秒）"))
+        }
+
+        val closedSnap = PeripheralStatusSnapshot(
+            connected = false,
+            linkSummary = "外设未连接",
+            blePaired = false,
+            pairingWindowOpen = false,
+            pairingWindowRemainingSec = 0,
+        )
+        StandaloneAgentHost.installTestPeripheral(
+            client = BleHidClient(disconnectedTransport, "tok"),
+            snapshot = closedSnap,
+        )
+        Robolectric.buildActivity(AgentSettingsActivity::class.java).setup().use { controller ->
+            val peripheral = controller.get().findViewById<TextView>(R.id.tvPeripheralStatus)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(peripheral.text.contains("未绑定且配对窗已关闭"))
+        }
+
+        val errTransport = object : HidTransport {
+            override fun write(line: String): String {
+                if (line.startsWith("hello ")) return "ok hello"
+                val id = line.substringBefore(' ')
+                if (line.endsWith(" unpair")) return "$id err unpair failed"
+                return "$id ok"
+            }
+
+            override fun state(): LinkState = LinkState.CONNECTED
+            override fun close() = Unit
+        }
+        val failingClient = BleHidClient(errTransport, "tok").apply { connect() }
+        StandaloneAgentHost.installTestPeripheral(
+            client = failingClient,
+            snapshot = PeripheralStatusSnapshot(
+                connected = true,
+                linkSummary = "外设已连接（ble_abs）",
+                blePaired = true,
+                pairingWindowOpen = false,
+                pairingWindowRemainingSec = 0,
+            ),
+        )
+        Robolectric.buildActivity(AgentSettingsActivity::class.java).setup().use { controller ->
+            val activity = controller.get()
+            val configStatus = activity.findViewById<TextView>(R.id.tvConfigStatus)
+            val unpairButton = activity.findViewById<Button>(R.id.btnUnpairPeripheral)
+            shadowOf(Looper.getMainLooper()).idle()
+
+            unpairButton.performClick()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+            while (!configStatus.text.contains("解除绑定失败") && System.nanoTime() < deadline) {
+                shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(5)
+            }
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertTrue(StandaloneAgentHost.peripheralState.value.connected)
+            assertTrue(unpairButton.isEnabled)
+            assertTrue(configStatus.text.contains("解除绑定失败"))
+        }
+    }
+
 }

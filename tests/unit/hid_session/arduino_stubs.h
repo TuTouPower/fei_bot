@@ -48,12 +48,18 @@ private:
 };
 
 inline uint32_t clock_ms;
+inline bool button_pressed = false;
 inline std::function<void()> on_delay;
 inline uint32_t millis() { return clock_ms; }
 inline void delay(int ms) {
     clock_ms += ms;
     if (on_delay) on_delay();
 }
+inline constexpr int INPUT_PULLUP = 0x05;
+inline constexpr int LOW = 0;
+inline constexpr int HIGH = 1;
+inline void pinMode(int, int) {}
+inline int digitalRead(int) { return button_pressed ? LOW : HIGH; }
 template <typename T, typename U>
 auto max(T a, U b) { return a < b ? b : a; }
 template <typename T, typename U>
@@ -180,12 +186,111 @@ inline constexpr auto KeyboardLayout_en_US = [] {
     return layout;
 }();
 inline void log_e(const char*) {}
+inline void log_i(const char*, ...) {}
 struct Preferences {
     bool begin(const char*, bool) { return true; }
-    String getString(const char*) const { return phone; }
-    size_t putString(const char*, const String& value) { phone = value; return phone.length(); }
+    bool clear() {
+        if (fail_clear) return false;
+        phone = "";
+        if (on_clear) on_clear();
+        return true;
+    }
+    bool remove(const char*) { phone = ""; return true; }
+    String getString(const char* key) const {
+        if (key && std::strcmp(key, "wake") == 0) return wake;
+        return phone;
+    }
+    size_t putString(const char* key, const String& value) {
+        if (key && std::strcmp(key, "wake") == 0) {
+            wake = value;
+            return wake.length();
+        }
+        phone = value;
+        return phone.length();
+    }
     static inline String phone;
+    static inline String wake = "nihaoxiaozhi";
+    static inline bool fail_clear = false;
+    static inline std::function<void()> on_clear;
 };
+
+using BaseType_t = int;
+inline constexpr BaseType_t pdPASS = 1;
+template <typename Fn>
+inline BaseType_t xTaskCreatePinnedToCore(Fn, const char*, uint32_t, void*, int, void*, int) {
+    return pdPASS;
+}
+inline constexpr int MALLOC_CAP_INTERNAL = 1;
+inline constexpr int MALLOC_CAP_SPIRAM = 2;
+inline uint32_t heap_caps_get_free_size(int) { return 65536; }
+
+enum i2s_mode_t { I2S_MODE_STD = 0 };
+enum i2s_data_bit_width_t { I2S_DATA_BIT_WIDTH_32BIT = 32 };
+enum i2s_slot_mode_t { I2S_SLOT_MODE_MONO = 1 };
+enum i2s_std_slot_mask_t { I2S_STD_SLOT_LEFT = 1 };
+enum i2s_rx_transform_t { I2S_RX_TRANSFORM_32_TO_16 = 1 };
+class I2SClass {
+public:
+    void setPins(int, int, int, int) {}
+    void setTimeout(int) {}
+    bool begin(int, int, int, int, int) { return true; }
+    bool configureRX(int, int, int, int, int) { return true; }
+    size_t readBytes(char* out, size_t size) {
+        if (pending_pcm.size() < size) return 0;
+        std::memcpy(out, pending_pcm.data(), size);
+        pending_pcm.erase(pending_pcm.begin(), pending_pcm.begin() + static_cast<long>(size));
+        return size;
+    }
+    static inline std::vector<uint8_t> pending_pcm;
+};
+
+using wakenet_state_t = int;
+inline constexpr wakenet_state_t WAKENET_NO_DETECT = 0;
+inline constexpr wakenet_state_t WAKENET_DETECTED = 1;
+inline constexpr int DET_MODE_95 = 1;
+using model_iface_data_t = struct { int chunk; };
+struct esp_wn_iface_t {
+    void (*destroy)(model_iface_data_t*);
+    model_iface_data_t* (*create)(const char*, int);
+    int (*get_samp_chunksize)(model_iface_data_t*);
+    int (*get_samp_rate)(model_iface_data_t*);
+    int (*get_channel_num)(model_iface_data_t*);
+    wakenet_state_t (*detect)(model_iface_data_t*, int16_t*);
+};
+namespace wake_stub {
+inline model_iface_data_t model_instance{320};
+inline void destroy_fn(model_iface_data_t*) {}
+inline model_iface_data_t* create_fn(const char*, int) { return &model_instance; }
+inline int chunk_fn(model_iface_data_t*) { return 320; }
+inline int rate_fn(model_iface_data_t*) { return 16000; }
+inline int channel_fn(model_iface_data_t*) { return 1; }
+inline wakenet_state_t detect_fn(model_iface_data_t*, int16_t*) { return WAKENET_NO_DETECT; }
+inline const esp_wn_iface_t iface{destroy_fn, create_fn, chunk_fn, rate_fn, channel_fn, detect_fn};
+}
+inline const esp_wn_iface_t* esp_wn_handle_from_name(const char*) { return &wake_stub::iface; }
+
+struct srmodel_list_t {
+    int num;
+    const char** model_name;
+};
+inline srmodel_list_t* esp_srmodel_init(const char*) {
+    static const char* names[] = {"wn9_nihaoxiaozhi_tts"};
+    static srmodel_list_t list{1, names};
+    return &list;
+}
+struct esp_partition_t { int dummy; };
+inline constexpr int ESP_PARTITION_TYPE_DATA = 1;
+inline constexpr int ESP_PARTITION_SUBTYPE_ANY = 0xff;
+inline constexpr int ESP_OK = 0;
+inline const esp_partition_t* esp_partition_find_first(int, int, const char*) {
+    static const esp_partition_t part{0};
+    return &part;
+}
+inline int esp_partition_read(const esp_partition_t*, size_t, void* dst, size_t size) {
+    uint32_t count = 13;
+    if (size == sizeof(count)) std::memcpy(dst, &count, sizeof(count));
+    return ESP_OK;
+}
 
 struct USBHIDDevice {
     virtual uint16_t _onGetDescriptor(uint8_t*) = 0;

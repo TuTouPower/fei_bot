@@ -10,6 +10,7 @@ class VoiceSession {
   static constexpr size_t kPacketBytes = AudioFramer::kHeaderBytes + kPayloadBytes;
 
   bool recording() const { return recording_; }
+  bool heardSpeech() const { return recording_ && heardSpeech_; }
   bool muted(uint32_t now) { return vad_.muted(now); }
 
   static constexpr uint32_t kFollowUpWaitMs = 6000;
@@ -75,7 +76,11 @@ class VoiceSession {
     abort();
   }
 
-  void abort() { abortAudioSession(ring_, vad_, framer_, recording_); }
+  void abort() {
+    abortAudioSession(ring_, vad_, framer_, recording_);
+    heardSpeech_ = false;
+    speechWaitMs_ = kSpeechWaitMs;
+  }
 
  private:
   template <typename Send>

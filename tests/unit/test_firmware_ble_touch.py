@@ -100,6 +100,7 @@ def dual_touch_probe(tmp_path_factory):
         "ble_hid.h",
         "dual_hid.h",
         "gatt_control.h",
+        "pairing_window.h",
     ):
         shutil.copyfile(HEADER_DIR / filename, directory / filename)
     (directory / "Preferences.h").write_text('#include "arduino_stubs.h"\n')

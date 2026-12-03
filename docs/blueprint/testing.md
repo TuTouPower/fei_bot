@@ -12,7 +12,7 @@ project_configured
 
 合一固件默认禁用 Wi-Fi 且不编译实体键盘。首次运行 `./src/firmware/build.sh --download-models` 获取固定版本模型，之后运行 `./src/firmware/build.sh` 验证离线构建及镜像分区。实机 BLE 控制需在本地提供 `HID_TOKEN`。Wi-Fi TCP 调试通道在同一合一镜像上通过显式 `ENABLE_WIFI_DEBUG=1` 启用。刷写已有数据的控制板前须先用 `scripts/firmware_flash.py backup` 与 `verify-backup` 完成全盘备份校验。
 
-`tests/unit/test_firmware_dual_mode.py`、`tests/unit/test_firmware_ble_touch.py` 与 `tests/unit/test_hid_session_firmware.py` 覆盖三路径模式路由（`usb_abs` / `ble_abs` / `ble_rel`）、`ble_mode` 动态切换、BLE 绝对触控报告构造、GATT 越界拒绝、未订阅触控时相对鼠标就绪、按住断连、手势中急停及跨路径点击拒绝；`tests/unit/test_firmware_audio.py`、`tests/unit/test_firmware_wake.py` 和 `tests/unit/test_wake_model_package.py` 覆盖音频压缩、分包、VAD、静音、断链清理、模型选择和分区写入。
+`tests/unit/test_firmware_dual_mode.py`、`tests/unit/test_firmware_ble_touch.py` 与 `tests/unit/test_hid_session_firmware.py` 覆盖三路径模式路由（`usb_abs` / `ble_abs` / `ble_rel`）、`ble_mode` 动态切换、BLE 绝对触控报告构造、GATT 越界拒绝、未订阅触控时相对鼠标就绪、按住断连、手势中急停、跨路径点击拒绝及 BLE 配对安全窗超时/主人锁/受控解绑恢复边界；`tests/unit/test_firmware_pairing_window.py` 用可控时钟验证 `PairingWindow`（180s 边界、32 位 `millis()` 回绕、主人回连豁免）与 `PairingResetButton`（20ms 消抖、8s 阈值、录音/人声互斥与释放误触发防护）；`tests/unit/test_firmware_audio.py`、`tests/unit/test_firmware_wake.py` 和 `tests/unit/test_wake_model_package.py` 覆盖音频压缩、分包、VAD、静音、断链清理、模型选择和分区写入。
 
 唤醒自愈真机验收前置：一次性通过 `adb shell pm grant com.aifei.agent android.permission.WRITE_SECURE_SETTINGS` 授权（重装机需重授）。该权限只用于刷新 `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES` 重绑 `AiFeiAccessibilityService`，不授予手势能力。真机用例见「唤醒自愈真机验收」。
 
@@ -117,6 +117,6 @@ python3 tests/e2e/test_testapp.py
 |静态检查|`./src/gradlew -p src lintDebug` 与 `python3 -m py_compile`|
 |构建|`./src/gradlew -p src assembleDebug`|
 |合一固件构建|首次 `./src/firmware/build.sh --download-models`，之后 `./src/firmware/build.sh` 离线打包。需要 `arduino-cli` 和 `esp32:esp32@4.0.0`|
-|双模逻辑单测|`pytest tests/unit/test_firmware_dual_mode.py` 用 native probe 验证路径选择、绝对指令门控、GATT 会话鉴权/长度/参数校验与断链/超时/接管释放|
+|双模逻辑单测|`pytest tests/unit/test_firmware_dual_mode.py tests/unit/test_firmware_pairing_window.py` 与 `tests/unit/test_hid_session_firmware.py` 用 native probe 验证路径选择、绝对指令门控、GATT 会话鉴权/长度/参数校验、断链/超时/接管释放及 180 秒配对安全窗与 8 秒按键重置状态机|
 |语音与唤醒单测|`pytest tests/unit/test_firmware_audio.py tests/unit/test_firmware_wake.py tests/unit/test_wake_model_package.py -q`|
 |真机回归|`python3 tests/e2e/test_testapp.py`（确定性回归，覆盖范围见 `blackbox_verify`）与 `python3 tests/e2e/run_regression.py --mode all`（多步长任务/纯视觉，需解锁设备）|

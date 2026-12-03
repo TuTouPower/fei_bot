@@ -36,6 +36,7 @@ fei_bot 当前以「脱离电脑的端侧随身语音 AI 助手」为默认生�
 - Mac 编排按精确包名放行前台与 `open_app`：测试 App、桌面、状态栏、文件选择器、权限弹窗与系统设置；前缀相似的包一律拒绝。
 - 文字输入只对测试 App 执行。系统界面上的 `input_text` 在点击目标控件前即被拒绝，ADB 与 HID 执行器各自复核目标包名。
 - ESP32 仅在候选 TCP 会话完成认证后交接控制权。交接、活动 TCP 断开与 Wi-Fi 掉线均释放 HID 输入。
+- ESP32 蓝牙配对安全窗与受控重绑定（`t050`）：`BleHid` 通过纯政策头 `pairing_window.h`（`PairingWindow` / `PairingResetButton`）与 NVS `"phone"` 强约束主人唯一性——未绑定时通电起开放 180 秒（`180000ms`）配对窗口，超时后停止可被陌生设备接入的广播并拒绝任何未绑定连接/加密尝试；首个加密且已绑定设备登记为主人后立即锁闭窗口并持久豁免主人断连重连，非主人设备均在建连/身份核验阶段断开并清理未经授权的 bond；同时由主循环 `BleHid::service()` 监管广播自恢复，防止异常断连或控制器抢占后配对广播静默中断。`status` 新增 `ble_paired`、`pairing_window_open` 与 `pairing_window_remaining_sec`；只有已鉴权 `unpair` 控制指令或空闲状态下物理按键长按 8 秒（与语音唤醒/录音互斥）才执行释放输入、断开控制链路、清空 NVS 与 BLE 绑定并重开 180 秒配对窗；Android 端 `BleHidClient`、`StandaloneAgentHost` 与 `AgentSettingsActivity` 同步解析配对态并暴露受控解绑入口。
 - 魅族 20 已真机验证原生接受 ESP32 合一固件的 BLE 多点直驱绝对触控（`SOURCE_TOUCHSCREEN`、`INPUT_PROP_DIRECT`、落点误差 `<= 1 px`，见 `d003`）；对不兼容蓝牙绝对触控的 Android 机型，端侧首轮探测自动切换 `ble_mode rel` 回退至蓝牙相对鼠标。
 - 语音经已配对手机的加密 BLE GATT 连接回传，保留手机系统音频路由。GPIO 4/5/6/7 分别接 I2S 和 PTT。板载 `model` 分区（自定义 6 MiB 布局）保存多套预训练 WakeNet9（当前打包 13 套无品牌名中英文常用词），运行时只对当前词持续推理。BLE 控制协议通过 `wake_list` 查询和 `wake_set <word-id>` 切换，候选模型加载且 NVS 落盘后才切换；空词表或读取失败由手机端显式报错，不以内置列表覆盖。静音指令结束录音并暂停唤醒，恢复指令或 15 秒保护超时后恢复；BLE 断开立即丢弃录音。每条音频数据通知携带一个可独立解码的 IMA ADPCM 块。
 - 取屏 Bitmap 通过 `CaptureSink` 交接：截图超时或共享停止时，回调已创建但未交付的 Bitmap 由 `onCancellation` 释放；同一实例重复交付不再释放，所有权只移交一次；不同实例各自释放一次。成功交付后所有权经 `withCapturedScreenshot` 的 `consume` 块交给编码逻辑，块结束（含异常）即回收。

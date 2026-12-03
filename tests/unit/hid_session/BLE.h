@@ -18,12 +18,16 @@ struct BLEConnInfo {
     TestAddress getIdAddress() const { return address; }
     bool isEncrypted() const { return secured; }
     bool isBonded() const { return secured; }
+    uint16_t getMTU() const { return 517; }
 };
 
 class BLEServer;
 class BLECharacteristic;
 class BLEService;
-struct BLEUUID { explicit BLEUUID(const char*) {} };
+struct BLEUUID {
+    std::string value;
+    explicit BLEUUID(const char* raw) : value(raw ? raw : "") {}
+};
 enum BLEProperty { Read = 1, Write = 2, WriteNR = 4, Notify = 8 };
 enum class BLEPermission { ReadEncrypted, WriteEncrypted };
 using portMUX_TYPE = int;
@@ -31,10 +35,15 @@ inline constexpr portMUX_TYPE portMUX_INITIALIZER_UNLOCKED = 0;
 inline void taskENTER_CRITICAL(portMUX_TYPE*) {}
 inline void taskEXIT_CRITICAL(portMUX_TYPE*) {}
 namespace ble_sdk {
+inline bool advertising = false;
+inline bool advertise_on_disconnect = true;
+inline std::vector<TestAddress> bonded_devices;
 inline BLEConnInfo peer;
 inline std::function<void(BLECharacteristic&, const BLEConnInfo&)> control_write;
+inline std::function<void(BLECharacteristic&, const BLEConnInfo&)> voice_control_write;
 inline std::string control_value;
 inline std::vector<std::string> control_replies;
+inline std::vector<std::vector<uint8_t>> voice_packets;
 inline std::vector<std::array<uint8_t, 5>> mouse_reports;
 inline std::function<void(BLEServer, const BLEConnInfo&)> connected;
 inline std::function<void(BLEServer, const BLEConnInfo&, uint8_t)> disconnected;
@@ -55,6 +64,7 @@ inline std::vector<std::array<uint8_t, 7>> touch_reports;
 inline uint32_t min_notify_interval_ms = 0;
 inline uint32_t last_notify_ms = 0;
 inline size_t notify_failures = 0;
+inline bool disconnect_on_conn_info = false;
 }
 
 class BLEServer {
@@ -63,6 +73,10 @@ public:
     void onDisconnect(const decltype(ble_sdk::disconnected)& callback) { ble_sdk::disconnected = callback; }
     void onIdentity(const decltype(ble_sdk::identity)& callback) { ble_sdk::identity = callback; }
     BLEConnInfo getConnInfo(uint16_t handle) const {
+        if (ble_sdk::disconnect_on_conn_info && handle == ble_sdk::peer.handle) {
+            ble_sdk::disconnect_on_conn_info = false;
+            const_cast<BLEServer*>(this)->disconnect(handle);
+        }
         return handle == ble_sdk::peer.handle ? ble_sdk::peer : BLEConnInfo{};
     }
     bool disconnect(uint16_t handle) {
@@ -73,6 +87,7 @@ public:
         return true;
     }
     void start() {}
+    void advertiseOnDisconnect(bool enable) { ble_sdk::advertise_on_disconnect = enable; }
     BLEService createService(BLEUUID, uint16_t);
 };
 
@@ -81,7 +96,11 @@ public:
     explicit BLECharacteristic(uint8_t id = 0) : id_(id) {}
     explicit operator bool() const { return true; }
     void onWrite(const decltype(ble_sdk::control_write)& callback) {
-        ble_sdk::control_write = callback;
+        if (id_ == 6) {
+            ble_sdk::voice_control_write = callback;
+        } else {
+            ble_sdk::control_write = callback;
+        }
     }
     const uint8_t* getValue(size_t* length) const {
         *length = ble_sdk::control_value.size();
@@ -105,6 +124,10 @@ public:
             return true;
         }
         if (!isSubscribed(handle) || id_ == ble_sdk::failReport) return false;
+        if (id_ == 5) {
+            ble_sdk::voice_packets.emplace_back(data, data + length);
+            return true;
+        }
         if (ble_sdk::min_notify_interval_ms &&
             millis() - ble_sdk::last_notify_ms < ble_sdk::min_notify_interval_ms) {
             ++ble_sdk::notify_failures;
@@ -139,7 +162,11 @@ private:
 class BLEService {
 public:
     explicit operator bool() const { return true; }
-    BLECharacteristic createCharacteristic(BLEUUID, int, BLEPermission) { return BLECharacteristic(); }
+    BLECharacteristic createCharacteristic(BLEUUID uuid, int, BLEPermission) {
+        if (uuid.value == "e6e2f002-5c8a-4a0e-9a3d-2f1b0c7d8e11") return BLECharacteristic(5);
+        if (uuid.value == "e6e2f003-5c8a-4a0e-9a3d-2f1b0c7d8e11") return BLECharacteristic(6);
+        return BLECharacteristic();
+    }
 };
 
 inline BLEService BLEServer::createService(BLEUUID, uint16_t) { return {}; }
@@ -154,12 +181,26 @@ struct BLESecurity {
     void onSecurityRequest(const decltype(ble_sdk::securityRequest)& callback) {
         ble_sdk::securityRequest = callback;
     }
+    std::vector<TestAddress> getBondedDevices() const { return ble_sdk::bonded_devices; }
+    bool deleteBond(const TestAddress& address) {
+        auto& devices = ble_sdk::bonded_devices;
+        devices.erase(std::remove_if(devices.begin(), devices.end(),
+                                     [&](const TestAddress& item) { return item.value == address.value; }),
+                      devices.end());
+        return true;
+    }
+    bool deleteAllBonds() {
+        ble_sdk::bonded_devices.clear();
+        return true;
+    }
 };
 
 struct BLEAdvertising {
     void setAppearance(int value) { ble_sdk::appearance = value; }
     void setScanResponse(bool) {}
-    bool start() { return true; }
+    bool start() { ble_sdk::advertising = true; return true; }
+    bool stop() { ble_sdk::advertising = false; return true; }
+    bool isAdvertising() const { return ble_sdk::advertising; }
 };
 
 struct BLEHIDDevice {
@@ -190,7 +231,7 @@ inline struct {
     BLESecurity getSecurity() { return {}; }
     BLEServer createServer() { return {}; }
     BLEAdvertising getAdvertising() { return {}; }
-    void startAdvertising() {}
+    void startAdvertising() { ble_sdk::advertising = true; }
 } BLE;
 
 namespace ble_sdk {
@@ -206,6 +247,11 @@ inline void connect(uint16_t handle, const char* address) {
 
 inline void approve() {
     peer.secured = true;
+    if (!peer.address.value.empty() &&
+        std::none_of(bonded_devices.begin(), bonded_devices.end(),
+                     [&](const TestAddress& item) { return item.value == peer.address.value; })) {
+        bonded_devices.push_back(peer.address);
+    }
     BLEServer server;
     identity(server, peer);
 }

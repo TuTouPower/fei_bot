@@ -40,11 +40,17 @@ object HidProtocol {
         val bleAbs = requireBoolean(json, "ble_abs")
         val pathGuard = requireBoolean(json, "path_guard")
         val keyboard = requireBoolean(json, "keyboard")
+        val blePaired = optionalBoolean(json, "ble_paired")
+        val pairingWindowOpen = optionalBoolean(json, "pairing_window_open")
+        val pairingWindowRemainingSec = optionalNonNegativeInt(json, "pairing_window_remaining_sec")
         return HidStatus(
             mode = mode,
             bleAbsCapable = bleAbs,
             pathGuard = pathGuard,
             keyboardEnabled = keyboard,
+            blePaired = blePaired,
+            pairingWindowOpen = pairingWindowOpen,
+            pairingWindowRemainingSec = pairingWindowRemainingSec,
         )
     }
 
@@ -91,6 +97,26 @@ object HidProtocol {
         }
         return json.opt(key) as? Boolean
             ?: throw HidProtocolException("状态字段 $key 必须为布尔值")
+    }
+
+    private fun optionalBoolean(json: JSONObject, key: String): Boolean? {
+        if (!json.has(key) || json.isNull(key)) return null
+        return json.opt(key) as? Boolean
+            ?: throw HidProtocolException("状态字段 $key 必须为布尔值")
+    }
+
+    private fun optionalNonNegativeInt(json: JSONObject, key: String): Int? {
+        if (!json.has(key) || json.isNull(key)) return null
+        val raw = json.opt(key)
+        val parsed = when (raw) {
+            is Int -> raw
+            is Long -> if (raw in Int.MIN_VALUE..Int.MAX_VALUE) raw.toInt() else -1
+            else -> throw HidProtocolException("状态字段 $key 必须为非负整数")
+        }
+        if (parsed < 0) {
+            throw HidProtocolException("状态字段 $key 不能为负数: $parsed")
+        }
+        return parsed
     }
 
     fun isReplyFor(line: String, id: Int): Boolean = line.startsWith("$id ")
