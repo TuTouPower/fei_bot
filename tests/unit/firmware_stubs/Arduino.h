@@ -20,6 +20,7 @@ extern int consumer_releases;
 extern std::string serial_output;
 extern bool usb_mounted;
 extern bool usb_suspended;
+extern int usb_wakeups;
 }  // namespace firmware_test
 
 inline uint32_t millis() { return firmware_test::clock_ms; }

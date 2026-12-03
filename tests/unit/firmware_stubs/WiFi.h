@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "Arduino.h"
 
@@ -70,6 +71,10 @@ class WiFiClient {
 
 // Queues one connection whose bytes are consumed by the sketch loop.
 void testConnect(const std::string &input, uint32_t close_at_ms = 0);
+
+namespace firmware_test {
+extern std::vector<std::shared_ptr<TestClientState>> clients;
+}  // namespace firmware_test
 
 class WiFiServer {
  public:

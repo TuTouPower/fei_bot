@@ -7,6 +7,12 @@ Retired legacy tests removed in t047 (replaced below by unified pointer-only tes
 - test_type_preserves_whitespace_through_the_sketch / test_type_empty_payload_is_valid /
   test_request_line_at_512_bytes_executes / test_unauthenticated_overlong_request_is_auth_failure:
   depended on the retired USB physical keyboard HID descriptor and `type` execution contract.
+
+Retired legacy tests removed in t055 (moved to Digitizer Touchscreen contract in test_firmware_usb_touch.py):
+- test_unauthenticated_overlong_request_is_auth_failure /
+  test_tcp_in_mode_enforces_active_path_guard / test_valid_tap_emits_move_press_release:
+  asserted the retired 6-byte USB AbsMouse report (`[buttons, x_lo, x_hi, y_lo, y_hi, wheel]`)
+  replaced by HID Digitizer Touch Screen (`TouchReport`, `REPORT_ID_TOUCH = 10`).
 """
 
 import shutil
@@ -107,17 +113,6 @@ def test_overlong_request_without_id_fails_and_keeps_link(probe):
     assert consumer_releases == 0
 
 
-def test_unauthenticated_overlong_request_is_auth_failure_and_releases_pointer_and_consumer(probe):
-    replies, typed, reports, keypresses, release_all, consumer_releases = run_scenario(probe, "unauthenticated_overflow")
-    assert replies == ["err auth"]
-    assert typed == b""
-    # Bad auth disconnects and sends one safety release across pointer + consumer (no physical keyboard).
-    assert reports == [bytes(6)]
-    assert keypresses == b""
-    assert release_all == 0
-    assert consumer_releases == 1
-
-
 def test_keyboard_commands_rejected_without_hid_output(probe):
     replies, typed, reports, keypresses, release_all, consumer_releases = run_scenario(probe, "keyboard_disabled")
     assert replies == [
@@ -128,20 +123,6 @@ def test_keyboard_commands_rejected_without_hid_output(probe):
     ]
     assert typed == b""
     assert reports == []
-    assert keypresses == b""
-    assert release_all == 0
-    assert consumer_releases == 0
-
-
-def test_tcp_in_mode_enforces_active_path_guard(probe):
-    replies, typed, reports, keypresses, release_all, consumer_releases = run_scenario(probe, "tcp_in_mode_guard")
-    assert replies == ["ok hello", "1 err pointer path changed", "2 ok"]
-    assert typed == b""
-    assert [report.hex() for report in reports] == [
-        "006400c80000",
-        "016400c80000",
-        "006400c80000",
-    ]
     assert keypresses == b""
     assert release_all == 0
     assert consumer_releases == 0
@@ -178,20 +159,6 @@ def test_malformed_commands_reply_usage_and_touch_no_hid(probe):
     ]
     assert typed == b""
     assert reports == []
-    assert keypresses == b""
-    assert release_all == 0
-    assert consumer_releases == 0
-
-
-def test_valid_tap_emits_move_press_release(probe):
-    replies, typed, reports, keypresses, release_all, consumer_releases = run_scenario(probe, "valid_tap")
-    assert replies == ["ok hello", "1 ok"]
-    assert typed == b""
-    assert [report.hex() for report in reports] == [
-        "006400c80000",
-        "016400c80000",
-        "006400c80000",
-    ]
     assert keypresses == b""
     assert release_all == 0
     assert consumer_releases == 0

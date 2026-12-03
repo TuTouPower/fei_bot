@@ -173,22 +173,6 @@ int main(int argc, char **argv) {
     run(auth() + "1 scroll -5 3\n");
   } else if (scenario == "scroll_zero" || scenario == "ble_scroll_zero") {
     run(auth() + "1 scroll 0 0\n");
-  } else if (scenario == "swipe_long_slow") {
-    run(auth() + "1 swipe 0 0 1000 0 2000\n");
-  } else if (scenario == "swipe_zero_distance") {
-    run(auth() + "1 swipe 500 500 500 500 300\n");
-  } else if (scenario == "swipe_min_duration") {
-    run(auth() + "1 swipe 0 0 100 0 100\n");
-  } else if (scenario == "swipe_far_max_duration") {
-    run(auth() + "1 swipe 0 0 32767 0 2000\n");
-  } else if (scenario == "swipe_far_min_duration") {
-    test_hid_report_cost_ms = 1;
-    run(auth() + "1 swipe 0 0 32767 0 100\n");
-  } else if (scenario == "swipe_with_report_cost") {
-    test_hid_report_cost_ms = 5;
-    run(auth() + "1 swipe 0 0 1000 0 2000\n");
-  } else if (scenario == "swipe_short_distance_long_duration") {
-    run(auth() + "1 swipe 0 0 10 0 1500\n");
   } else if (scenario == "rel_move_ok") {
     run(auth() + "1 move 100 100 10\n" + "2 ping\n");
   } else if (scenario == "rel_move_over_budget") {

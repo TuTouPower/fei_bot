@@ -20,6 +20,8 @@ int consumer_releases = 0;
 std::string serial_output;
 bool usb_mounted = true;
 bool usb_suspended = false;
+int usb_wakeups = 0;
+std::vector<std::shared_ptr<TestClientState>> clients;
 }  // namespace firmware_test
 
 SerialStub Serial;
@@ -32,6 +34,7 @@ std::vector<std::pair<int, int>> test_mouse_moves;
 std::vector<std::string> test_mouse_events;
 uint32_t test_move_overhead_ms = 0;
 uint32_t test_hid_report_cost_ms = 0;
+std::size_t test_added_desc_len = 0;
 std::vector<std::pair<int, int>> test_mouse_wheels;
 
 namespace {
@@ -42,6 +45,7 @@ void testConnect(const std::string &input, uint32_t close_at_ms) {
   auto state = std::make_shared<TestClientState>();
   state->input = input;
   state->close_at_ms = close_at_ms;
+  firmware_test::clients.push_back(state);
   pending.push_back(state);
 }
 

@@ -109,6 +109,8 @@ UNIFIED_GATT_CASES = (
     "unified_usb_suspended_wakes_on_command",
     "unified_release_clears_ble_state_when_usb_suspended",
     "unified_ble_home_and_move_interrupted_by_gatt_reset",
+    "usb_abs_hold_and_swipe_interrupted_by_gatt_reset",
+    "usb_abs_gatt_idle_timeout_releases_touch",
 )
 
 

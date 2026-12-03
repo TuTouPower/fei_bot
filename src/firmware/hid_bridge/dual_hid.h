@@ -45,24 +45,33 @@ class DualMouse {
   }
 
   void pressAtPosition() {
+    if (usb()) {
+      abs_.press();
+      return;
+    }
     if (bleAbs()) {
       bleTouch_.press();
       return;
     }
-    abs_.press(MOUSE_LEFT);
+    ble_.press(MOUSE_LEFT);
   }
 
   void releaseAtPosition() {
+    if (usb()) {
+      abs_.release();
+      return;
+    }
     if (bleAbs()) {
       bleTouch_.release();
       return;
     }
-    abs_.release(MOUSE_LEFT);
+    ble_.release(MOUSE_LEFT);
   }
 
   // Clear USB and BLE states independently so suspended USB never skips BLE software reset.
   void clearUsb() {
-    if (tud_mounted()) abs_.release(0xff);
+    if (tud_mounted()) abs_.clear();
+    else abs_.resetState();
   }
 
   void clearBleState() {
