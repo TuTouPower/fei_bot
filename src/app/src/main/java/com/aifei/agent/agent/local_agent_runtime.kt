@@ -1,72 +1,5 @@
 package com.aifei.agent.agent
 
-internal data class AgentFrame(
-    val seq: Long,
-    val jpegBase64: String,
-    val digest: String,
-    val capturedAtMs: Long,
-    val width: Int = 1080,
-    val height: Int = 2400,
-)
-
-internal interface FrameSource {
-    fun latest(): AgentFrame?
-    fun waitNewerThan(seq: Long, timeoutMs: Long): AgentFrame?
-}
-
-internal interface UiObserver {
-    fun snapshot(): UiSnapshot
-    fun elements(): List<String>
-}
-
-internal interface Decider {
-    fun decide(
-        goal: String,
-        frame: AgentFrame,
-        observation: ObservationView,
-        memory: List<String>,
-        step: Int,
-    ): Decision
-}
-
-internal data class ExecutionResult(
-    val ok: Boolean,
-    val reason: String = "",
-    val textCommitted: Boolean = ok,
-)
-
-internal interface Actuator {
-    fun execute(action: AgentAction): ExecutionResult
-    fun releaseAll()
-}
-
-internal enum class FeedbackCategory {
-    STEP_PROGRESS,
-    FINAL_RESULT,
-    RISK_PAUSE,
-    ASK_USER,
-    ERROR,
-}
-
-internal interface AgentFeedback {
-    fun notify(message: String)
-    fun notify(message: String, category: FeedbackCategory) = notify(message)
-}
-
-internal data class AgentRunConfig(
-    val maxSteps: Int,
-    val stuckThreshold: Int,
-    val frameTimeoutMs: Long = 5_000L,
-)
-
-internal data class RunResult(
-    val status: String,
-    val stepsExecuted: Int = 0,
-    val reply: String = "",
-    val blockedReason: String = "",
-    val actions: List<AgentAction> = emptyList(),
-)
-
 /**
  * On-device observation → decision → safety re-check → execution → fresh-frame readback loop.
  * Pure Kotlin so JVM tests drive the exact loop the App wires to frames, VLM and HID.
@@ -136,15 +69,29 @@ internal class LocalAgentRuntime(
         val after = observer.snapshot()
         checkAfterSnapshot(before, after, session.executed)?.let { return StepResolution.Terminate(it) }
 
-        val nextAction = resolveExecutableAction(decision)
-            ?: return StepResolution.Terminate(resolveTerminalAction(decision, session.executed))
+        decision.askUser?.let { question ->
+            feedback.notify(question, FeedbackCategory.ASK_USER)
+            return StepResolution.Terminate(
+                RunResult(STATUS_ASK_USER, session.executed.size, reply = question, actions = session.executed)
+            )
+        }
+        val resolvedActions = decision.resolvedActions()
+        if (resolvedActions.isEmpty()) {
+            feedback.notify("任务受阻：模型未给出动作", FeedbackCategory.ERROR)
+            return StepResolution.Terminate(
+                RunResult(STATUS_BLOCKED_DECISION, session.executed.size, blockedReason = "模型未给出动作", actions = session.executed)
+            )
+        }
+        if (resolvedActions.first() == AgentAction.Finish) {
+            return StepResolution.Terminate(finishTask(decision, session.executed))
+        }
+        return executeActionChain(resolvedActions, decision, frame, after, session)
+    }
 
-        val afterRisk = after.copy(suspiciousText = textOf(nextAction))
-        checkRiskPause(afterRisk, session.executed)?.let { return StepResolution.Terminate(it) }
-
-        evaluateGuardrails(nextAction, after, session)?.let { return it }
-
-        return executeAndReadback(nextAction, decision, frame, after, session)
+    private sealed class ChainStepOutcome {
+        object Executed : ChainStepOutcome()
+        data class AbortAndReadback(val reason: String) : ChainStepOutcome()
+        data class ResolveStep(val resolution: StepResolution) : ChainStepOutcome()
     }
 
     private fun checkDecisionValidity(
@@ -192,22 +139,7 @@ internal class LocalAgentRuntime(
         return null
     }
 
-    private fun resolveExecutableAction(decision: Decision): AgentAction? {
-        if (decision.askUser != null) return null
-        val action = decision.action ?: return null
-        return if (action == AgentAction.Finish) null else action
-    }
-
-    private fun resolveTerminalAction(decision: Decision, executed: List<AgentAction>): RunResult {
-        decision.askUser?.let { question ->
-            feedback.notify(question, FeedbackCategory.ASK_USER)
-            return RunResult(STATUS_ASK_USER, executed.size, reply = question, actions = executed)
-        }
-        val action = decision.action ?: run {
-            feedback.notify("任务受阻：模型未给出动作", FeedbackCategory.ERROR)
-            return RunResult(STATUS_BLOCKED_DECISION, executed.size, blockedReason = "模型未给出动作", actions = executed)
-        }
-        check(action == AgentAction.Finish)
+    private fun finishTask(decision: Decision, executed: List<AgentAction>): RunResult {
         val reply = decision.reply.orEmpty()
         feedback.notify(reply.ifBlank { "任务完成" }, FeedbackCategory.FINAL_RESULT)
         return RunResult(STATUS_FINISHED, executed.size, reply = reply, actions = executed)
@@ -227,7 +159,7 @@ internal class LocalAgentRuntime(
         is GuardOutcome.BlockRecoverable -> {
             session.guardBlocks++
             session.pendingGuardBlock = outcome
-            session.lastActionSummary = "已拦截 ${formatAction(action)}：${outcome.reason}"
+            session.lastActionSummary = "已拦截 ${ActionChaining.formatAction(action)}：${outcome.reason}"
             session.lastScreenChanged = false
             if (session.guardBlocks >= config.stuckThreshold) {
                 feedback.notify("任务受阻：${outcome.reason}", FeedbackCategory.ERROR)
@@ -242,32 +174,117 @@ internal class LocalAgentRuntime(
         GuardOutcome.Allow -> null
     }
 
-    private fun executeAndReadback(
-        action: AgentAction,
+    private fun executeActionChain(
+        resolvedActions: List<AgentAction>,
         decision: Decision,
         frame: AgentFrame,
-        after: UiSnapshot,
+        afterFirst: UiSnapshot,
         session: LoopSession,
     ): StepResolution {
+        val chainLimit = ActionParser.MAX_CHAIN_ACTIONS
+        val truncatedTo = chainLimit.takeIf { resolvedActions.size > chainLimit }
+        val boundedActions = resolvedActions.take(chainLimit)
+        val expectedPackage = afterFirst.foregroundPackage
+        val priorChain = mutableListOf<AgentAction>()
+        val chainSummaries = mutableListOf<String>()
+        var abortReason: String? = null
+
+        for ((index, action) in boundedActions.withIndex()) {
+            when (
+                val outcome = runChainStep(
+                    stepIndex = index,
+                    action = action,
+                    expectedPackage = expectedPackage,
+                    afterFirst = afterFirst,
+                    priorChain = priorChain,
+                    chainSummaries = chainSummaries,
+                    decision = decision,
+                    session = session,
+                )
+            ) {
+                ChainStepOutcome.Executed -> Unit
+                is ChainStepOutcome.AbortAndReadback -> {
+                    abortReason = outcome.reason
+                    break
+                }
+                is ChainStepOutcome.ResolveStep -> return outcome.resolution
+            }
+        }
+
+        session.lastActionSummary = ActionChaining.buildChainSummary(chainSummaries, abortReason, truncatedTo)
+        feedback.notify(decision.thought.ifBlank { "已完成第${session.executed.size}步" }, FeedbackCategory.STEP_PROGRESS)
+        return waitAndCheckStuck(frame, session)
+    }
+
+    private fun runChainStep(
+        stepIndex: Int,
+        action: AgentAction,
+        expectedPackage: String,
+        afterFirst: UiSnapshot,
+        priorChain: MutableList<AgentAction>,
+        chainSummaries: MutableList<String>,
+        decision: Decision,
+        session: LoopSession,
+    ): ChainStepOutcome {
+        if (stop.isStopped()) {
+            return ChainStepOutcome.ResolveStep(
+                StepResolution.Terminate(RunResult(STATUS_STOPPED, session.executed.size, actions = session.executed))
+            )
+        }
+        val stepSnap = if (stepIndex == 0) afterFirst else observer.snapshot()
+        val stepRisk = stepSnap.copy(suspiciousText = ActionChaining.textOf(action))
+        checkRiskPause(stepRisk, session.executed)?.let {
+            return ChainStepOutcome.ResolveStep(StepResolution.Terminate(it))
+        }
+
+        ActionChaining.checkMidChainTransition(stepIndex, action, expectedPackage, stepSnap, priorChain)?.let {
+            return ChainStepOutcome.AbortAndReadback(it)
+        }
+        if (action == AgentAction.Finish) {
+            return ChainStepOutcome.ResolveStep(StepResolution.Terminate(finishTask(decision, session.executed)))
+        }
+
+        evaluateGuardrails(action, stepSnap, session)?.let { guardResolution ->
+            return handleGuardResolution(guardResolution, stepIndex, session)
+        }
+
         val result = actuator.execute(action)
         if (!result.ok) {
-            if (stop.isStopped()) {
-                return StepResolution.Terminate(RunResult(STATUS_STOPPED, session.executed.size, actions = session.executed))
-            }
-            val reason = result.reason.ifBlank { "执行失败" }
-            feedback.notify("任务受阻：$reason", FeedbackCategory.ERROR)
-            return StepResolution.Terminate(
-                RunResult(STATUS_BLOCKED_EXECUTION, session.executed.size, blockedReason = result.reason, actions = session.executed)
-            )
+            return ChainStepOutcome.ResolveStep(StepResolution.Terminate(failureResult(result, session.executed)))
         }
 
         session.guardBlocks = 0
         session.pendingGuardBlock = null
-        session.guardrails.recordExecuted(action, result, after)
+        session.guardrails.recordExecuted(action, result, stepSnap)
         session.executed += action
-        session.lastActionSummary = buildExecutedSummary(action, result)
-        feedback.notify(decision.thought.ifBlank { "已完成第${session.executed.size}步" }, FeedbackCategory.STEP_PROGRESS)
+        priorChain += action
+        chainSummaries += ActionChaining.buildExecutedSummary(action, result)
+        if (stop.isStopped()) {
+            return ChainStepOutcome.ResolveStep(
+                StepResolution.Terminate(RunResult(STATUS_STOPPED, session.executed.size, actions = session.executed))
+            )
+        }
+        return ChainStepOutcome.Executed
+    }
 
+    private fun handleGuardResolution(
+        resolution: StepResolution,
+        stepIndex: Int,
+        session: LoopSession,
+    ): ChainStepOutcome = when {
+        resolution is StepResolution.Terminate -> ChainStepOutcome.ResolveStep(resolution)
+        stepIndex == 0 -> ChainStepOutcome.ResolveStep(resolution)
+        else -> ChainStepOutcome.AbortAndReadback(session.lastActionSummary.orEmpty())
+    }
+
+    private fun failureResult(result: ExecutionResult, executed: List<AgentAction>): RunResult {
+        if (stop.isStopped()) return RunResult(STATUS_STOPPED, executed.size, actions = executed)
+        val reason = result.reason.ifBlank { "执行失败" }
+        feedback.notify("任务受阻：$reason", FeedbackCategory.ERROR)
+        return RunResult(STATUS_BLOCKED_EXECUTION, executed.size, blockedReason = result.reason, actions = executed)
+    }
+
+    private fun waitAndCheckStuck(frame: AgentFrame, session: LoopSession): StepResolution {
         val newer = frames.waitNewerThan(frame.seq, config.frameTimeoutMs)
             ?: return StepResolution.Terminate(terminateMissingFrame(session.executed, "执行后无新帧回读"))
         session.lastScreenChanged = newer.digest != frame.digest
@@ -352,36 +369,10 @@ internal class LocalAgentRuntime(
         return RunResult(status, 1, reply = goal, blockedReason = result.reason, actions = listOf(action))
     }
 
-    private fun textOf(action: AgentAction): String = when (action) {
-        is AgentAction.Type -> action.text
-        is AgentAction.Key -> action.combo
-        is AgentAction.Launch -> action.packageName
-        else -> ""
-    }
-
     private fun riskPrompt(snapshot: UiSnapshot, reason: String): String = if (snapshot.incomingCall) {
         "检测到全屏来电界面，已暂停，请本人操作处理来电"
     } else {
         "检测到$reason，已暂停，请本人操作"
-    }
-
-    private fun formatAction(action: AgentAction): String = when (action) {
-        is AgentAction.Tap -> "tap(${action.x}, ${action.y})"
-        is AgentAction.LongPress -> "long_press(${action.x}, ${action.y})"
-        is AgentAction.Swipe -> "swipe(${action.x1}, ${action.y1} -> ${action.x2}, ${action.y2})"
-        is AgentAction.Type -> "type(${action.text.take(20)})"
-        is AgentAction.Key -> "key(${action.combo})"
-        is AgentAction.Launch -> "launch(${action.packageName})"
-        is AgentAction.Wait -> "wait(${action.ms}ms)"
-        AgentAction.Back -> "back"
-        AgentAction.Home -> "home"
-        AgentAction.Finish -> "finish"
-    }
-
-    private fun buildExecutedSummary(action: AgentAction, result: ExecutionResult): String = when {
-        action is AgentAction.Type && !result.textCommitted ->
-            "${formatAction(action)} 未确认上屏（${result.reason.ifBlank { "目标输入框可能未填入" }}）"
-        else -> "${formatAction(action)} 已执行"
     }
 
     companion object {

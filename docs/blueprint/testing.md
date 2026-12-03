@@ -16,7 +16,7 @@ project_configured
 
 唤醒自愈真机验收前置：一次性通过 `adb shell pm grant com.aifei.agent android.permission.WRITE_SECURE_SETTINGS` 授权（重装机需重授）。该权限只用于刷新 `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES` 重绑 `AiFeiAccessibilityService`，不授予手势能力。真机用例见「唤醒自愈真机验收」。
 
-端侧 Agent 的 JVM 单测位于 `src/app/src/test/java/com/aifei/agent/agent/` 与 `src/app/src/test/java/com/aifei/agent/service/`，覆盖本地加密配置与历史清理、第 0 层意图直达、OpenAI 多模态请求与动作解析、风险护栏、来电与自身界面防自噬护栏、发送前未上屏/防重发门禁、画面变化上下文回传、硬急停与闭环状态机；全部离线运行。脱离 Mac 的真机全链路验收需要设备空闲与 `t036` 合入，当前登记在 `docs/pending/p037_t038_offline_mac_free_agent_verify.md`，不进 `test_cmd`。
+端侧 Agent 的 JVM 单测位于 `src/app/src/test/java/com/aifei/agent/agent/`、`src/app/src/test/java/com/aifei/agent/service/` 与 `src/app/src/test/java/com/aifei/agent/ui/`，覆盖本地加密配置与历史清理、第 0 层意图直达、OpenAI 多模态请求与单/多动作解析、按需短边缩图与 Mac 长边编码、有界确定性动作连发与逐步门禁、自适应快等、风险护栏、来电与自身界面防自噬护栏、发送前未上屏/防重发门禁、画面变化上下文回传、硬急停与闭环状态机；全部离线运行。脱离 Mac 的真机全链路验收需要设备空闲与 `t036` 合入，当前登记在 `docs/pending/p037_t038_offline_mac_free_agent_verify.md`，不进 `test_cmd`。
 
 ## doctor_cmd
 

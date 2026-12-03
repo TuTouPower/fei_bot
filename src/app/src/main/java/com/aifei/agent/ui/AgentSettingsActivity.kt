@@ -111,6 +111,7 @@ class AgentSettingsActivity : AppCompatActivity() {
         val vlmKey = findViewById<EditText>(R.id.etVlmKey)
         val vlmModel = findViewById<EditText>(R.id.etVlmModel)
         val maxSteps = findViewById<EditText>(R.id.etMaxSteps)
+        val captureShortSide = findViewById<EditText>(R.id.etCaptureShortSide)
         val hidToken = findViewById<EditText>(R.id.etHidToken)
         val peripheralStatus = findViewById<TextView>(R.id.tvPeripheralStatus)
         val wakeSpinner = findViewById<Spinner>(R.id.spinnerWakeWord)
@@ -131,6 +132,7 @@ class AgentSettingsActivity : AppCompatActivity() {
         vlmKey.setText(config.vlmApiKey)
         vlmModel.setText(config.vlmModel)
         maxSteps.setText(config.maxSteps.toString())
+        captureShortSide.setText(config.captureMaxShortSide.toString())
         hidToken.setText(config.hidToken)
         scopeGroup.check(
             when (config.scopeMode) {
@@ -238,6 +240,14 @@ class AgentSettingsActivity : AppCompatActivity() {
 
         saveButton.setOnClickListener {
             val steps = maxSteps.text.toString().toIntOrNull() ?: AgentConfig.DEFAULT_MAX_STEPS
+            val shortSideText = captureShortSide.text.toString().trim()
+            val shortSide = if (shortSideText.isEmpty()) {
+                AgentConfig.DEFAULT_CAPTURE_SHORT_SIDE.also {
+                    captureShortSide.setText(it.toString())
+                }
+            } else {
+                shortSideText.toIntOrNull() ?: -1
+            }
             val selectedScope = if (scopeGroup.checkedRadioButtonId == R.id.rbScopeDevTest) {
                 AgentScopeMode.DEV_TEST
             } else {
@@ -254,6 +264,7 @@ class AgentSettingsActivity : AppCompatActivity() {
                 scopeMode = selectedScope,
                 announceSteps = announceStepsCheck.isChecked,
                 maxSteps = steps,
+                captureMaxShortSide = shortSide,
             )
             val error = updated.validationError()
             if (error != null) {

@@ -23,6 +23,7 @@ internal data class AgentState(
             .put("announce_steps", config.announceSteps)
             .put("max_steps", config.maxSteps)
             .put("stuck_threshold", config.stuckThreshold)
+            .put("capture_short_side", config.captureMaxShortSide)
             .put("max_history", config.maxHistory)
             .put("history_days", config.historyMaxAgeDays))
         .put("task_records", JSONArray().apply {
@@ -60,6 +61,13 @@ internal data class AgentState(
                     announceSteps = config.get("announce_steps") as Boolean,
                     maxSteps = config.int("max_steps"),
                     stuckThreshold = config.int("stuck_threshold"),
+                    captureMaxShortSide = if (config.has("capture_short_side")) {
+                        config.int("capture_short_side").also {
+                            require(it in AgentConfig.MIN_CAPTURE_SHORT_SIDE..AgentConfig.MAX_CAPTURE_SHORT_SIDE)
+                        }
+                    } else {
+                        AgentConfig.DEFAULT_CAPTURE_SHORT_SIDE
+                    },
                     maxHistory = config.int("max_history").also { require(it > 0) },
                     historyMaxAgeDays = config.int("history_days").also { require(it > 0) },
                 ),

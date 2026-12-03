@@ -93,6 +93,8 @@ internal class PeripheralActuator(
     private val launcher: (String) -> Boolean,
     private val stop: HardStopController,
     private val sleeper: (Long) -> Unit = { Thread.sleep(it) },
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val uiSignatureProvider: (() -> String?)? = null,
 ) : Actuator {
     override fun execute(action: AgentAction): ExecutionResult {
         if (stop.isStopped()) return ExecutionResult(false, "已急停")
@@ -127,7 +129,7 @@ internal class PeripheralActuator(
             ExecutionResult(false, "无法打开目标应用：${action.packageName}")
         }
         is AgentAction.Wait -> {
-            waitCancellably(action.ms.toLong())
+            waitAdaptively(action.ms.toLong())
             ExecutionResult(!stop.isStopped(), if (stop.isStopped()) "已急停" else "")
         }
         AgentAction.Back -> runClient { it.send("back") }
@@ -171,12 +173,24 @@ internal class PeripheralActuator(
         return ExecutionResult(true)
     }
 
-    private fun waitCancellably(ms: Long) {
-        var remaining = ms.coerceAtLeast(0L)
-        while (remaining > 0L && !stop.isStopped()) {
+    private fun waitAdaptively(ms: Long) {
+        val budget = ms.coerceAtLeast(0L)
+        if (budget == 0L || stop.isStopped()) return
+        val initialSignature = uiSignatureProvider?.invoke()
+        val startMs = clockMs()
+        var slept = 0L
+        while (!stop.isStopped()) {
+            val elapsed = maxOf(slept, clockMs() - startMs)
+            val remaining = budget - elapsed
+            if (remaining <= 0L) break
             val chunk = minOf(remaining, WAIT_SLICE_MS)
             sleeper(chunk)
-            remaining -= chunk
+            slept += chunk
+            if (stop.isStopped()) break
+            val currentSignature = uiSignatureProvider?.invoke()
+            if (initialSignature != null && currentSignature != null && currentSignature != initialSignature) {
+                break
+            }
         }
     }
 

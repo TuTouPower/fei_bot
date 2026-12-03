@@ -89,12 +89,15 @@ class VoiceScopeSettingsUiTest {
 
         val rgScope = act1.findViewById<RadioGroup>(R.id.rgScopeMode)
         val cbSteps = act1.findViewById<CheckBox>(R.id.cbAnnounceSteps)
+        val etCaptureShortSide = act1.findViewById<EditText>(R.id.etCaptureShortSide)
         assertEquals(R.id.rbScopeDaily, rgScope.checkedRadioButtonId)
         assertFalse("执行步骤语音提示默认必须关闭静音", cbSteps.isChecked)
+        assertEquals("720", etCaptureShortSide.text.toString())
 
-        // 使用真实点击交互切换为开发测试模式 + 开启步骤语音提示并保存
+        // 使用真实点击交互切换为开发测试模式 + 开启步骤语音提示 + 紧凑截图短边并保存
         act1.findViewById<RadioButton>(R.id.rbScopeDevTest).performClick()
         cbSteps.performClick()
+        etCaptureShortSide.setText("540")
         act1.findViewById<EditText>(R.id.etVlmBase).setText("https://vlm.example.com")
         act1.findViewById<EditText>(R.id.etVlmKey).setText("vlm-secret")
         act1.findViewById<EditText>(R.id.etVlmModel).setText("vlm-1")
@@ -109,14 +112,36 @@ class VoiceScopeSettingsUiTest {
         val reloaded = LocalAgentStore(RuntimeEnvironment.getApplication(), secrets).loadConfig()
         assertEquals(AgentScopeMode.DEV_TEST, reloaded.scopeMode)
         assertTrue(reloaded.announceSteps)
+        assertEquals(540, reloaded.captureMaxShortSide)
         first.pause().stop().destroy()
 
-        // 重新打开设置页，忠实回显已保存的模式与步骤语音开关
+        // 重新打开设置页，忠实回显已保存的模式、步骤语音开关与短边配置，并验证非法溢出与清空重置交互
         val second = Robolectric.buildActivity(AgentSettingsActivity::class.java).setup()
         val act2 = second.get()
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals(R.id.rbScopeDevTest, act2.findViewById<RadioGroup>(R.id.rgScopeMode).checkedRadioButtonId)
         assertTrue(act2.findViewById<CheckBox>(R.id.cbAnnounceSteps).isChecked)
+        val etShort2 = act2.findViewById<EditText>(R.id.etCaptureShortSide)
+        assertEquals("540", etShort2.text.toString())
+
+        // 输入 Int 溢出整数时必须显示范围错误并阻止保存（保留原先的 540）
+        etShort2.setText("999999999999")
+        act2.findViewById<Button>(R.id.btnSaveConfig).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(act2.findViewById<android.widget.TextView>(R.id.tvConfigStatus).text.toString().contains("480..1080"))
+        assertEquals(540, LocalAgentStore(RuntimeEnvironment.getApplication(), secrets).loadConfig().captureMaxShortSide)
+
+        // 清空输入框点击保存时恢复默认 720 并同步回显到输入框
+        etShort2.setText("")
+        val save2 = act2.findViewById<Button>(R.id.btnSaveConfig)
+        save2.performClick()
+        val d2 = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(3)
+        while (!save2.isEnabled && System.nanoTime() < d2) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(5)
+        }
+        assertEquals("720", etShort2.text.toString())
+        assertEquals(720, LocalAgentStore(RuntimeEnvironment.getApplication(), secrets).loadConfig().captureMaxShortSide)
         second.pause().stop().destroy()
     }
 

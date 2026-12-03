@@ -94,6 +94,15 @@
             android:importantForAutofill="no"
             android:inputType="number" />
 
+        <EditText
+            android:id="@+id/etCaptureShortSide"
+            android:saveEnabled="false"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="模型截图短边上限（像素，推荐 540~720）"
+            android:importantForAutofill="no"
+            android:inputType="number" />
+
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

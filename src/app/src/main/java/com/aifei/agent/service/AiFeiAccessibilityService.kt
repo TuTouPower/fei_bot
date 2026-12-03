@@ -16,6 +16,7 @@ import android.util.Base64
 import android.util.Log
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
+import com.aifei.agent.agent.AgentConfig
 import com.aifei.agent.net.ConnectionPhase
 import com.aifei.agent.net.ReceiverPairing
 import com.aifei.agent.net.ReconnectBackoffPolicy
@@ -32,16 +33,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
-import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.security.MessageDigest
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.roundToInt
 
 internal enum class StandbyMode { NONE, STANDALONE, MAC_SHARE }
 
@@ -118,69 +116,92 @@ class AiFeiAccessibilityService : AccessibilityService() {
     }
 
     internal var onDemandShotHook: (((CaptureShotResult) -> Unit) -> Unit)? = null
+    internal var onDemandBitmapHook: (() -> Bitmap?)? = null
 
-    /** 仅在本地任务步内显式调用的单次按需截图，完成后立即释放 Bitmap，不做轮询。 */
-    internal fun captureOnDemandShot(timeoutMs: Long = CAPTURE_TIMEOUT_MS): CaptureShotResult {
+    /** 仅在本地任务步内显式调用的单次按需截图，按短边压缩但保留原始屏幕宽高元数据，不做轮询。 */
+    internal fun captureOnDemandShot(
+        timeoutMs: Long = CAPTURE_TIMEOUT_MS,
+        maxShortSidePx: Int = AgentConfig.DEFAULT_CAPTURE_SHORT_SIDE,
+    ): CaptureShotResult {
         if (!canCapture()) return CaptureShotResult.Failed("屏幕已锁定或熄屏")
         val latch = CountDownLatch(1)
         val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
         var outcome: CaptureShotResult = CaptureShotResult.Failed("截图超时")
         val hook = onDemandShotHook
-        if (hook != null) {
-            hook { result ->
-                if (!timedOut.get()) {
-                    if (result is CaptureShotResult.Success) {
-                        val count = onDemandCaptureCounter.incrementAndGet()
-                        status.update { it.copy(onDemandCaptures = count) }
+        val bitmapHook = onDemandBitmapHook
+        when {
+            hook != null -> {
+                hook { result ->
+                    if (!timedOut.get()) {
+                        if (result is CaptureShotResult.Success) {
+                            val count = onDemandCaptureCounter.incrementAndGet()
+                            status.update { it.copy(onDemandCaptures = count) }
+                        }
+                        outcome = result
                     }
-                    outcome = result
+                    latch.countDown()
                 }
+            }
+            bitmapHook != null -> {
+                outcome = completeOnDemandBitmapShot(
+                    bitmap = bitmapHook(),
+                    maxShortSidePx = maxShortSidePx,
+                    active = !timedOut.get(),
+                )
                 latch.countDown()
             }
-        } else {
-            takeScreenshot(
-                Display.DEFAULT_DISPLAY,
-                screenshotExecutor,
-                object : TakeScreenshotCallback {
-                    override fun onSuccess(result: ScreenshotResult) {
-                        val captured = captureFromScreenshot(result, active = !timedOut.get())
-                        outcome = if (captured == null) {
-                            CaptureShotResult.Failed("当前画面无法解码")
-                        } else {
-                            try {
-                                val encoded = encode(captured.bitmap)
-                                if (encoded == null) {
-                                    CaptureShotResult.Failed("当前画面编码失败")
-                                } else {
-                                    val count = onDemandCaptureCounter.incrementAndGet()
-                                    status.update { it.copy(onDemandCaptures = count) }
-                                    CaptureShotResult.Success(
-                                        jpegBase64 = Base64.encodeToString(encoded.jpeg, Base64.NO_WRAP),
-                                        digest = sha256Hex(encoded.jpeg),
-                                        capturedAtMs = SystemClock.elapsedRealtime(),
-                                        width = encoded.screenWidth,
-                                        height = encoded.screenHeight,
-                                    )
-                                }
-                            } finally {
-                                if (!captured.bitmap.isRecycled) captured.bitmap.recycle()
-                            }
+            else -> {
+                takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    screenshotExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(result: ScreenshotResult) {
+                            val captured = captureFromScreenshot(result, active = !timedOut.get())
+                            outcome = completeOnDemandBitmapShot(
+                                bitmap = captured?.bitmap,
+                                maxShortSidePx = maxShortSidePx,
+                                active = !timedOut.get(),
+                            )
+                            latch.countDown()
                         }
-                        latch.countDown()
-                    }
 
-                    override fun onFailure(errorCode: Int) {
-                        outcome = classifyScreenshotError(errorCode)
-                        latch.countDown()
-                    }
-                },
-            )
+                        override fun onFailure(errorCode: Int) {
+                            outcome = classifyScreenshotError(errorCode)
+                            latch.countDown()
+                        }
+                    },
+                )
+            }
         }
         if (!latch.await(timeoutMs, TimeUnit.MILLISECONDS)) {
             timedOut.set(true)
             return CaptureShotResult.Failed("无障碍截图超时")
         }
         return outcome
+    }
+
+    private fun completeOnDemandBitmapShot(
+        bitmap: Bitmap?,
+        maxShortSidePx: Int,
+        active: Boolean,
+    ): CaptureShotResult {
+        if (bitmap == null) return CaptureShotResult.Failed("当前画面无法解码")
+        return try {
+            val encoded = encodeBitmapForOnDemand(bitmap, maxShortSidePx)
+                ?: return CaptureShotResult.Failed("当前画面编码失败")
+            if (!active) return CaptureShotResult.Failed("截图超时")
+            val count = onDemandCaptureCounter.incrementAndGet()
+            status.update { it.copy(onDemandCaptures = count) }
+            CaptureShotResult.Success(
+                jpegBase64 = Base64.encodeToString(encoded.jpeg, Base64.NO_WRAP),
+                digest = ScreenshotScalePolicy.sha256Hex(encoded.jpeg),
+                capturedAtMs = SystemClock.elapsedRealtime(),
+                width = encoded.screenWidth,
+                height = encoded.screenHeight,
+            )
+        } finally {
+            if (!bitmap.isRecycled) bitmap.recycle()
+        }
     }
 
     internal fun classifyScreenshotError(errorCode: Int): CaptureShotResult = when (errorCode) {
@@ -263,7 +284,7 @@ class AiFeiAccessibilityService : AccessibilityService() {
                                 report(ConnectionPhase.CONNECTED, text.message, text.detail)
                                 decision.nextDelayMs
                             } else {
-                                val frame = encode(captured.bitmap)
+                                val frame = encodeBitmapForMacShare(captured.bitmap)
                                 if (frame == null) {
                                     report(ConnectionPhase.PAUSED, "当前画面编码失败，等待下一帧")
                                     IDLE_POLL_INTERVAL_MS
@@ -341,37 +362,19 @@ class AiFeiAccessibilityService : AccessibilityService() {
     private fun canCapture(): Boolean =
         CaptureGate.shouldCapture(power.isInteractive, keyguard.isKeyguardLocked)
 
-    private fun encode(bitmap: Bitmap): JpegFrame? {
-        val ratio = (1_600f / maxOf(bitmap.width, bitmap.height)).coerceAtMost(1f)
-        val scaled = if (ratio < 1f) {
-            Bitmap.createScaledBitmap(
-                bitmap,
-                (bitmap.width * ratio).roundToInt().coerceAtLeast(1),
-                (bitmap.height * ratio).roundToInt().coerceAtLeast(1),
-                true
-            )
-        } else {
-            bitmap
-        }
-        return try {
-            val jpeg = ByteArrayOutputStream()
-            if (!scaled.compress(Bitmap.CompressFormat.JPEG, 75, jpeg)) return null
-            JpegFrame(jpeg.toByteArray(), bitmap.width, bitmap.height)
-        } finally {
-            if (scaled !== bitmap) scaled.recycle()
-        }
-    }
+    internal fun encodeBitmapForOnDemand(
+        bitmap: Bitmap,
+        maxShortSidePx: Int = AgentConfig.DEFAULT_CAPTURE_SHORT_SIDE,
+    ): JpegFrame? = ScreenshotScalePolicy.encodeByShortSide(bitmap, maxShortSidePx)
 
-    private fun sha256Hex(bytes: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(bytes)
-            .joinToString("") { "%02x".format(it) }
-
-    private data class JpegFrame(val jpeg: ByteArray, val screenWidth: Int, val screenHeight: Int)
+    internal fun encodeBitmapForMacShare(bitmap: Bitmap): JpegFrame? =
+        ScreenshotScalePolicy.encodeByLongSide(bitmap, MAC_SHARE_MAX_LONG_SIDE)
 
     companion object {
         private const val TAG = "AiFeiScreen"
         private const val IDLE_POLL_INTERVAL_MS = 1_000L
         private const val CAPTURE_TIMEOUT_MS = 4_000L
+        private const val MAC_SHARE_MAX_LONG_SIDE = 1_600
         private const val ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT = 3
         private const val ERROR_TAKE_SCREENSHOT_SECURE_WINDOW = 6
         private val TIME_FORMATTER = DateTimeFormatter.ofPattern("HH:mm:ss")

@@ -166,12 +166,25 @@ internal class AccessibilityUiObserver(
 
     override fun elements(): List<String> {
         val service = serviceProvider() ?: return emptyList()
+        return summarizeServiceWindow(service).second
+    }
+
+    override fun contentSignature(): String? {
+        val service = serviceProvider() ?: return null
+        val (pkg, summary) = summarizeServiceWindow(service)
+        return "$pkg|${summary.joinToString("\n")}"
+    }
+
+    private fun summarizeServiceWindow(service: AiFeiAccessibilityService): Pair<String, List<String>> {
         val metrics = service.resources.displayMetrics
-        return summarizeWindowElements(
-            windows = collectObservedWindows(service),
+        val windows = collectObservedWindows(service)
+        val pkg = activeAppWindow(windows)?.packageName.orEmpty()
+        val summary = summarizeWindowElements(
+            windows = windows,
             screenWidth = metrics.widthPixels,
             screenHeight = metrics.heightPixels,
         )
+        return pkg to summary
     }
 
     private fun collectObservedWindows(service: AccessibilityService): List<ObservedWindow> {

@@ -18,6 +18,7 @@ internal data class AgentConfig(
     val announceSteps: Boolean = false,
     val maxSteps: Int = DEFAULT_MAX_STEPS,
     val stuckThreshold: Int = DEFAULT_STUCK_THRESHOLD,
+    val captureMaxShortSide: Int = DEFAULT_CAPTURE_SHORT_SIDE,
     val maxHistory: Int = DEFAULT_MAX_HISTORY,
     val historyMaxAgeDays: Int = DEFAULT_HISTORY_MAX_AGE_DAYS,
 ) {
@@ -28,6 +29,8 @@ internal data class AgentConfig(
         asrBaseUrl.isNotBlank() && !isHttpUrl(asrBaseUrl) -> "语音接口地址须以 http:// 或 https:// 开头"
         maxSteps !in 1..MAX_STEPS_LIMIT -> "步数上限需在 1..$MAX_STEPS_LIMIT"
         stuckThreshold !in 1..maxSteps -> "无变化阈值需在 1..$maxSteps"
+        captureMaxShortSide !in MIN_CAPTURE_SHORT_SIDE..MAX_CAPTURE_SHORT_SIDE ->
+            "模型截图短边上限需在 $MIN_CAPTURE_SHORT_SIDE..$MAX_CAPTURE_SHORT_SIDE 像素"
         maxHistory < 1 -> "历史条数上限须为正数"
         historyMaxAgeDays < 1 -> "清理天数须为正数"
         else -> null
@@ -43,6 +46,9 @@ internal data class AgentConfig(
     companion object {
         const val DEFAULT_MAX_STEPS = 8
         const val DEFAULT_STUCK_THRESHOLD = 3
+        const val DEFAULT_CAPTURE_SHORT_SIDE = 720
+        const val MIN_CAPTURE_SHORT_SIDE = 480
+        const val MAX_CAPTURE_SHORT_SIDE = 1080
         const val DEFAULT_MAX_HISTORY = 50
         const val DEFAULT_HISTORY_MAX_AGE_DAYS = 30
         const val MAX_STEPS_LIMIT = 30
