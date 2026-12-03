@@ -1,6 +1,7 @@
 package com.aifei.agent.agent
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LocalAgentConfigTest {
@@ -17,6 +18,12 @@ class LocalAgentConfigTest {
         assertEquals("缺少多模态模型配置", base.copy(vlmApiKey = "").validationError())
         assertEquals("步数上限需在 1..30", base.copy(maxSteps = 0).validationError())
         assertEquals("无变化阈值需在 1..8", base.copy(stuckThreshold = 9).validationError())
+        assertEquals(AgentConfig.DEFAULT_CAPTURE_SHORT_SIDE, base.captureMaxShortSide)
+        assertEquals(null, base.copy(captureMaxShortSide = 480).validationError())
+        assertEquals(null, base.copy(captureMaxShortSide = 540).validationError())
+        assertEquals(null, base.copy(captureMaxShortSide = 1080).validationError())
+        assertTrue(base.copy(captureMaxShortSide = 479).validationError() != null)
+        assertTrue(base.copy(captureMaxShortSide = 1081).validationError() != null)
     }
 
     @Test

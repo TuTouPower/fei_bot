@@ -1,0 +1,15 @@
+{
+  "tid": "t052",
+  "attempt": 1,
+  "execution_id": "0bc9547ac59240c7b41296b70bc8dd13",
+  "status": "done",
+  "branch": "t052_agent_fast_capture_and_action_chaining",
+  "base_sha": "bc8ecad90f75b1e95ccd54f70d80f8b2565ba0a2",
+  "spec_source_sha": "d28bef4ba8d993f13227d66e071ced818e7bdf7d",
+  "tests": "`test_cmd` 全部通过（Python 语法检查通过；`pytest tests/unit -q` 467 通过；`:app:testDebugUnitTest` 238 通过、0 失败；`:testapp:testDebugUnitTest` 19 通过、0 失败；`:testapp:processReleaseMainManifest`、`assembleDebug`、`lintDebug` 全部通过；模板契约 393 通过、1 跳过）。",
+  "blackbox": "通过 Robolectric + OkHttp 拦截器 + 真实 `StandaloneAgentHost` / `AiFeiAccessibilityService` / `OnDemandFrameSource` / `AccessibilityUiObserver.contentSignature()` / `PointerExecutor` / `AgentSettingsActivity` 验证端侧短边压缩（540/720/不放大）透传 VLM 上下文原屏尺寸 `1080x1920` 与 `BLE_ABS`/`BLE_REL` 无偏移映射、设置页边界/溢出校验与回显、单/多动作 JSON 连发及逐 step 风险/锁屏/急停/包名/聚焦/发送前拦截重入、多窗口活动内容变化自适应快等；真机连接状态 `adb get-state` 返回 `device`（`mWakefulness=Awake`、`showing=false`），离线回归 `pytest tests/unit/test_e2e_regression.py -q`（29 passed）通过，但真机靶场脚本 `python3 tests/e2e/test_testapp.py`（测 `:testapp`，未改动也不含 `t052` 逻辑）在魅族 20 上因设备 `shell uiautomator dump /sdcard/aifei_test_ui.xml` 失败及无障碍服务未绑定退出（选中 11 项、通过 0 项、失败 11 项），故真机端侧链路仍以软件单测与离线回归为验收依据。",
+  "review": "Round 2 独立代码与测试复审均 PASS（`reviewed_scope: 58bb227ddca49f9b`，Round 1 全部 6 项 finding 已确认消除，Round 2 代码/测试双轴均为 0 finding，AC-001..AC-003 全部 `TICK-VALID`）。",
+  "review_scope": "58bb227ddca49f9b",
+  "pending": [],
+  "findings": []
+}

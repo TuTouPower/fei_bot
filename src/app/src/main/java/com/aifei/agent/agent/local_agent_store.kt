@@ -86,6 +86,7 @@ internal class LocalAgentStore(
             announceSteps = prefs.getBoolean("announce_steps", false),
             maxSteps = prefs.getInt("max_steps", AgentConfig.DEFAULT_MAX_STEPS),
             stuckThreshold = prefs.getInt("stuck_threshold", AgentConfig.DEFAULT_STUCK_THRESHOLD),
+            captureMaxShortSide = prefs.getInt("capture_short_side", AgentConfig.DEFAULT_CAPTURE_SHORT_SIDE),
             maxHistory = prefs.getInt("max_history", AgentConfig.DEFAULT_MAX_HISTORY),
             historyMaxAgeDays = prefs.getInt("history_days", AgentConfig.DEFAULT_HISTORY_MAX_AGE_DAYS),
         )

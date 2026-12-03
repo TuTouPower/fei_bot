@@ -52,19 +52,28 @@ internal data class WindowSnapshot(
     val nodes: List<NodeSnapshot>,
 )
 
-internal fun boundsToNormalizedCenter(
+internal fun clampVisibleBounds(
     bounds: Rect,
     screenWidth: Int,
     screenHeight: Int,
-): NormalizedPoint? {
+): Rect? {
     if (screenWidth <= 0 || screenHeight <= 0 || bounds.isEmpty) return null
     val visibleLeft = bounds.left.coerceIn(0, screenWidth)
     val visibleTop = bounds.top.coerceIn(0, screenHeight)
     val visibleRight = bounds.right.coerceIn(0, screenWidth)
     val visibleBottom = bounds.bottom.coerceIn(0, screenHeight)
     if (visibleRight <= visibleLeft || visibleBottom <= visibleTop) return null
-    val centerX = (visibleLeft + visibleRight) / 2.0
-    val centerY = (visibleTop + visibleBottom) / 2.0
+    return Rect(visibleLeft, visibleTop, visibleRight, visibleBottom)
+}
+
+internal fun boundsToNormalizedCenter(
+    bounds: Rect,
+    screenWidth: Int,
+    screenHeight: Int,
+): NormalizedPoint? {
+    val visible = clampVisibleBounds(bounds, screenWidth, screenHeight) ?: return null
+    val centerX = (visible.left + visible.right) / 2.0
+    val centerY = (visible.top + visible.bottom) / 2.0
     val nx = (centerX / screenWidth * 1000.0).roundToInt().coerceIn(0, 1000)
     val ny = (centerY / screenHeight * 1000.0).roundToInt().coerceIn(0, 1000)
     return NormalizedPoint(nx, ny)
@@ -258,7 +267,7 @@ internal fun captureWindowSnapshots(service: AccessibilityService): List<WindowS
     return result
 }
 
-private fun isSelfOrParentClickable(node: AccessibilityNodeInfo): Boolean {
+internal fun isSelfOrParentClickable(node: AccessibilityNodeInfo): Boolean {
     if (node.isClickable) return true
     val parent = node.parent ?: return false
     return try {
@@ -280,7 +289,7 @@ private fun defaultScreenSize(service: AccessibilityService): Pair<Int, Int> {
 }
 
 @Suppress("DEPRECATION")
-private fun AccessibilityNodeInfo.safeRecycle() {
+internal fun AccessibilityNodeInfo.safeRecycle() {
     runCatching { recycle() }
 }
 

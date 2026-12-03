@@ -52,6 +52,7 @@ internal object StandaloneAgentHost {
     @Volatile private var textRouter: TextInputRouter? = null
     @Volatile private var voiceRuntime: StandaloneVoiceRuntime? = null
     @Volatile private var voiceStatusListener: ((String) -> Unit)? = null
+    @Volatile internal var testVlmHttpClient: OkHttpClient? = null
 
     fun ensureInitialized() {
         synchronized(lock) {
@@ -207,6 +208,7 @@ internal object StandaloneAgentHost {
             AgentStopHub.installStopListener(null)
             AgentStopHub.installHid(NoOpHidControl)
             AgentStopHub.controller().reset()
+            testVlmHttpClient = null
         }
     }
 
@@ -298,7 +300,11 @@ internal object StandaloneAgentHost {
     ): RunResult {
         val voice = ensureVoiceRuntime(appContext, store, onStatus)
         val frameSource = OnDemandFrameSource(
-            captureOneShot = { AiFeiAccessibilityService.instance?.captureOnDemandShot() ?: CaptureShotResult.Failed("无障碍服务未就绪") },
+            captureOneShot = {
+                AiFeiAccessibilityService.instance?.captureOnDemandShot(
+                    maxShortSidePx = config.captureMaxShortSide,
+                ) ?: CaptureShotResult.Failed("无障碍服务未就绪")
+            },
             canCapture = { AiFeiAccessibilityService.instance?.canCaptureNow() == true },
             stop = stop,
         )
@@ -313,6 +319,7 @@ internal object StandaloneAgentHost {
             textRouterProvider = { textRouter },
             launcher = { target -> launchAllowedTarget(appContext, target, config.scopeMode) },
             stop = stop,
+            uiSignatureProvider = { observer.contentSignature() },
         )
         val feedback = FilteredVoiceFeedback(
             announceSteps = { store.loadConfig().announceSteps },
@@ -328,7 +335,7 @@ internal object StandaloneAgentHost {
             observer = observer,
             actuator = actuator,
             feedback = feedback,
-            httpClient = vlmHttpClient,
+            httpClient = testVlmHttpClient ?: vlmHttpClient,
             stop = stop,
         )
         val result = controller.runGoalBlocking(goal)

@@ -1,6 +1,7 @@
 package com.aifei.agent.agent
 
 internal object AgentPackages {
+    const val SELF_APP = "com.aifei.agent"
     const val TEST_APP = "com.aifei.testapp"
     const val TEST_HOME = "$TEST_APP/.TestHomeActivity"
     const val SETTINGS = "com.android.settings"
@@ -14,9 +15,16 @@ internal object AgentPackages {
         SETTINGS, LAUNCHER, "com.meizu.flyme.launcher",
     )
 
-    val ALLOWED_PACKAGES = setOf(TEST_APP, "com.aifei.agent") + SYSTEM_PACKAGES
+    val ALLOWED_PACKAGES = setOf(TEST_APP, SELF_APP) + SYSTEM_PACKAGES
 
     fun isAllowed(packageName: String): Boolean = packageName in ALLOWED_PACKAGES
+
+    fun isSelfPackage(packageName: String): Boolean = packageName.trim() == SELF_APP
+
+    fun isSelfLaunchTarget(target: String): Boolean {
+        val clean = target.trim()
+        return clean == SELF_APP || clean.startsWith("aifei://", ignoreCase = true)
+    }
 
     /**
      * 双模式应用围栏：
