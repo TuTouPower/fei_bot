@@ -1025,6 +1025,38 @@ int main(int argc, char** argv) {
         checkReleased();
         return 0;
     }
+    if (scenario == "tcp_unpair_clears_owner_and_reports_clear_failure") {
+        Preferences::phone = "";
+        Preferences::fail_clear = false;
+        usb_mounted = false;
+        setup();
+        pairPhone(1);
+        loop();
+        CHECK(bleHid.paired());
+
+        auto conn = openAuthenticatedSession();
+        CHECK(mouse_buttons == MOUSE_LEFT && consumer_pressed);
+        Preferences::fail_clear = true;
+        conn->input += "1 unpair\n";
+        loop();
+        Preferences::fail_clear = false;
+        CHECK(conn->replied("1 err unpair failed"));
+        checkReleased();
+        CHECK(bleHid.paired());
+        CHECK(Preferences::phone == phone);
+
+        mouse.press(MOUSE_LEFT);
+        consumer.press(AC_HOME);
+        CHECK(mouse_buttons == MOUSE_LEFT && consumer_pressed);
+        conn->input += "2 unpair\n";
+        loop();
+        CHECK(conn->replied("2 ok"));
+        checkReleased();
+        CHECK(!bleHid.paired());
+        CHECK(Preferences::phone.isEmpty());
+        CHECK(bleHid.pairingWindowOpen());
+        return 0;
+    }
     const bool bleScenario = scenario.rfind("unified_ble_", 0) == 0;
     setup();
     if (bleScenario) {
@@ -1190,29 +1222,6 @@ int main(int argc, char** argv) {
         loop();
         CHECK(hidReady());
         checkReleased();
-    } else if (scenario == "tcp_unpair_clears_owner_and_reports_clear_failure") {
-        Preferences::phone = "";
-        Preferences::fail_clear = false;
-        usb_mounted = false;
-        pairPhone(1);
-        loop();
-        CHECK(bleHid.paired());
-
-        Preferences::fail_clear = true;
-        previous->input += "1 unpair\n";
-        loop();
-        Preferences::fail_clear = false;
-        CHECK(previous->replied("1 err unpair failed"));
-        CHECK(bleHid.paired());
-        CHECK(Preferences::phone == phone);
-
-        previous->input += "2 unpair\n";
-        loop();
-        CHECK(previous->replied("2 ok"));
-        checkReleased();
-        CHECK(!bleHid.paired());
-        CHECK(Preferences::phone.isEmpty());
-        CHECK(bleHid.pairingWindowOpen());
     } else {
         CHECK(false);
     }
