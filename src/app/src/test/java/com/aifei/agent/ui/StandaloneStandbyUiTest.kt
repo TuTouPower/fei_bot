@@ -185,7 +185,7 @@ class StandaloneStandbyUiTest {
     }
 
     @Test
-    fun `settings shows the board wake word and releases HID through the hard stop button`() {
+    fun `settings applies connected board wake word and releases HID through hard stop`() {
         val secrets = InMemorySecrets()
         AgentSettingsActivity.secretStoreFactory = { secrets }
         val store = LocalAgentStore(RuntimeEnvironment.getApplication(), secrets)
@@ -208,6 +208,7 @@ class StandaloneStandbyUiTest {
             val peripheral = activity.findViewById<TextView>(R.id.tvPeripheralStatus)
             val apply = activity.findViewById<Button>(R.id.btnApplyWakeWord)
             shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(apply.isEnabled)
             assertTrue(peripheral.text.contains("nihaoxiaozhi"))
             activity.findViewById<Spinner>(R.id.spinnerWakeWord).setSelection(1)
             apply.performClick()
@@ -225,18 +226,41 @@ class StandaloneStandbyUiTest {
             activity.findViewById<Button>(R.id.btnHardStop).performClick()
             assertTrue(cancelled)
             assertTrue(released.await(2, TimeUnit.SECONDS))
+        }
+    }
+
+    @Test
+    fun `settings disables wake word apply and displays explicit catalog errors without default fallback`() {
+        val secrets = InMemorySecrets()
+        AgentSettingsActivity.secretStoreFactory = { secrets }
+        val transport = StubTransport()
+        val client = BleHidClient(transport, "tok").apply { connect() }
+        StandaloneAgentHost.installTestPeripheral(
+            client = client,
+            snapshot = PeripheralStatusSnapshot(
+                connected = true,
+                mode = HidMode.BLE_ABS,
+                wakeWords = emptyList(),
+                activeWakeWord = "",
+                wakeCatalogError = "读取唤醒词失败：err wake disabled",
+            ),
+        )
+        Robolectric.buildActivity(AgentSettingsActivity::class.java).setup().use { controller ->
+            val activity = controller.get()
+            val peripheral = activity.findViewById<TextView>(R.id.tvPeripheralStatus)
+            val spinner = activity.findViewById<Spinner>(R.id.spinnerWakeWord)
+            val apply = activity.findViewById<Button>(R.id.btnApplyWakeWord)
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertEquals(0, spinner.adapter.count)
+            assertTrue(!apply.isEnabled)
+            assertTrue(peripheral.text.contains("读取唤醒词失败"))
 
             StandaloneAgentHost.disconnectPeripheral()
             shadowOf(Looper.getMainLooper()).idle()
-            assertTrue(!peripheral.text.contains("sophia"))
-            apply.performClick()
-            val message = activity.findViewById<TextView>(R.id.tvConfigStatus)
-            val disconnectDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
-            while (!message.text.contains("外设未连接") && System.nanoTime() < disconnectDeadline) {
-                shadowOf(Looper.getMainLooper()).idle()
-                Thread.sleep(5)
-            }
-            assertTrue(message.text.contains("外设未连接"))
+            assertEquals(0, spinner.adapter.count)
+            assertTrue(!apply.isEnabled)
+            assertTrue(peripheral.text.contains("已断开"))
         }
     }
 

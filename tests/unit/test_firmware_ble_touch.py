@@ -127,7 +127,7 @@ def dual_touch_probe(tmp_path_factory):
         [
             compiler,
             "-std=c++20",
-            "-DDUAL_MODE=1",
+            "-DENABLE_VOICE=0",
             "-I",
             str(directory),
             "-I",

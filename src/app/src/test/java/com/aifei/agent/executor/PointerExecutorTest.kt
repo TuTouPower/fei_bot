@@ -1,19 +1,30 @@
 package com.aifei.agent.executor
 
 import com.aifei.agent.bridge.BleHidClient
-import com.aifei.agent.bridge.HidLinkException
-import com.aifei.agent.bridge.HidMode
 import com.aifei.agent.bridge.HidTransport
 import com.aifei.agent.bridge.LinkState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+/**
+ * Retired legacy tests removed in t047 (replaced by unified guarded-path & firmware-home tests below):
+ * - Legacy `abs`/`rel` unguarded commands, client-side double `move -656 -656 40` homing,
+ *   and unused `cursorReader` closed-loop calibration tests were retired with those contracts.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [32])
 class PointerExecutorTest {
 
-    private class FakeTransport : HidTransport {
-        var mode = "abs"
+    private class FakeTransport(
+        var mode: String = "usb_abs",
+        var bleAbsCapable: Boolean = true,
+        var pathGuard: Boolean = true,
+    ) : HidTransport {
         var state = LinkState.CONNECTED
         val writes = mutableListOf<String>()
         val sent = mutableListOf<String>()
@@ -24,7 +35,11 @@ class PointerExecutorTest {
             val id = line.substringBefore(' ')
             val command = line.substringAfter(' ')
             sent.add(command)
-            return if (command == "status") "$id ok {\"mode\":\"$mode\"}" else "$id ok"
+            return if (command == "status") {
+                "$id ok {\"mode\":\"$mode\",\"ble_abs\":$bleAbsCapable,\"path_guard\":$pathGuard,\"keyboard\":false}"
+            } else {
+                "$id ok"
+            }
         }
 
         override fun state(): LinkState = state
@@ -35,46 +50,64 @@ class PointerExecutorTest {
     }
 
     private fun fixture(
-        mode: String = "abs",
+        mode: String = "usb_abs",
+        bleAbsCapable: Boolean = true,
+        pathGuard: Boolean = true,
         config: ExecutorConfig = ExecutorConfig(),
-        cursorReader: (() -> Pair<Double, Double>)? = null,
+        screenSizeProvider: () -> Pair<Int, Int> = { config.width to config.height },
     ): Triple<FakeTransport, BleHidClient, PointerExecutor> {
-        val transport = FakeTransport()
-        transport.mode = mode
+        val transport = FakeTransport(mode = mode, bleAbsCapable = bleAbsCapable, pathGuard = pathGuard)
         val client = BleHidClient(transport, "token", 8)
         client.connect()
-        val executor = PointerExecutor(client, config, cursorReader, sleeper = { })
+        val executor = PointerExecutor(
+            client = client,
+            config = config,
+            sleeper = { },
+            screenSizeProvider = screenSizeProvider,
+        )
         return Triple(transport, client, executor)
     }
 
     @Test
-    fun `absolute mode sends mapped coordinates directly`() {
+    fun `usb_abs mode sends guarded in_mode tap hold and swipe directly`() {
         val (transport, _, executor) = fixture(mode = "usb_abs")
         executor.tap(500, 250)
-        assertEquals("tap 16384 8192", transport.sent.last())
+        assertEquals("in_mode usb_abs tap 16384 8192", transport.sent.last())
+        executor.longPress(100, 200, 800)
+        assertEquals("in_mode usb_abs hold 3277 6553 800", transport.sent.last())
+        executor.swipe(0, 0, 1000, 1000, 300)
+        assertEquals("in_mode usb_abs swipe 0 0 32767 32767 300", transport.sent.last())
     }
 
     @Test
-    fun `relative mode homes then sends bounded moves and click`() {
+    fun `ble_rel mode uses firmware in_mode home then bounded moves and click`() {
         val (transport, _, executor) = fixture(mode = "ble_rel")
         executor.tap(500, 500)
 
-        assertEquals("move -656 -656 40", transport.sent[1])
-        assertEquals("move -656 -656 40", transport.sent[2])
-        assertTrue(transport.sent.any { it.startsWith("move ") && it != "move -656 -656 40" })
-        assertEquals("click", transport.sent.last())
+        assertEquals("in_mode ble_rel home", transport.sent[1])
+        assertTrue(transport.sent.any { it.startsWith("in_mode ble_rel move ") })
+        assertEquals("in_mode ble_rel click", transport.sent.last())
     }
 
     @Test
-    fun `unknown mode aborts before any input command`() {
-        val (transport, _, executor) = fixture(mode = "unknown")
+    fun `unknown mode or missing path_guard aborts before any input command`() {
+        val (unknownTransport, _, unknownExecutor) = fixture(mode = "unknown")
         try {
-            executor.tap(100, 100)
+            unknownExecutor.tap(100, 100)
             fail("未知模式应中止")
         } catch (e: ExecutorAborted) {
-            assertTrue(e.message!!.contains("未知"))
+            assertTrue("异常消息应明确指出未知模式，实际=${e.message}", e.message?.contains("未知") == true)
         }
-        assertTrue(transport.sent.none { it == "click" || it.startsWith("tap ") })
+        assertTrue(unknownTransport.sent.none { it.contains("click") || it.contains("tap ") })
+
+        val (unguardedTransport, _, unguardedExecutor) = fixture(mode = "usb_abs", pathGuard = false)
+        try {
+            unguardedExecutor.tap(100, 100)
+            fail("缺少 path_guard 的固件应被拒绝")
+        } catch (e: ExecutorAborted) {
+            assertTrue(e.message!!.contains("路径保护"))
+        }
+        assertTrue(unguardedTransport.sent.none { it.contains("tap ") })
     }
 
     @Test
@@ -91,52 +124,62 @@ class PointerExecutorTest {
     }
 
     @Test
-    fun `calibration converges with cursor feedback`() {
-        var call = 0
-        val reader = {
-            call++
-            if (call == 1) Pair(0.0, 0.0) else Pair(500.0, 500.0)
-        }
-        val config = ExecutorConfig(gain = 1.0, width = 1000, height = 1000)
-        val (transport, _, executor) = fixture(mode = "ble_rel", config = config, cursorReader = reader)
-        executor.tap(500, 500)
-        assertEquals("click", transport.sent.last())
-    }
-
-    @Test
-    fun `calibration beyond max corrections aborts and releases`() {
-        val (transport, _, executor) = fixture(
-            mode = "ble_rel",
-            config = ExecutorConfig(tolerancePx = 0.1, maxCorrections = 1),
-            cursorReader = { Pair(0.0, 0.0) },
-        )
-        try {
-            executor.tap(500, 500)
-            fail("校准不收敛应中止")
-        } catch (e: ExecutorAborted) {
-            assertTrue(e.message!!.contains("校准"))
-        }
-        assertTrue(transport.sent.contains("release"))
-    }
-
-    @Test
-    fun `link failure during action triggers release`() {
-        val (transport, client, executor) = fixture(mode = "abs")
+    fun `link failure during action aborts without sending gesture`() {
+        val (transport, client, executor) = fixture(mode = "usb_abs")
         client.close()
         try {
             executor.tap(10, 10)
             fail("链路断开应中止")
         } catch (_: ExecutorAborted) {
         }
-        assertTrue(transport.sent.none { it.startsWith("tap ") })
+        assertTrue(transport.sent.none { it.contains("tap ") })
     }
 
     @Test
-    fun `long press and swipe map in absolute mode`() {
-        val (transport, _, executor) = fixture(mode = "abs")
-        executor.longPress(100, 200, 800)
-        assertEquals("hold 3277 6553 800", transport.sent.last())
-        executor.swipe(0, 0, 1000, 1000, 300)
-        assertEquals("swipe 0 0 32767 32767 300", transport.sent.last())
+    fun `screen geometry change recalculates relative targets and forces re-home`() {
+        var screen = 1080 to 2400
+        val (transport, _, executor) = fixture(
+            mode = "ble_rel",
+            config = ExecutorConfig(gain = 1.0),
+            screenSizeProvider = { screen },
+        )
+        executor.tap(500, 500)
+        assertEquals(1, transport.sent.count { it == "in_mode ble_rel home" })
+
+        // Same geometry: reuses homed position without extra home
+        transport.sent.clear()
+        executor.tap(500, 500)
+        assertEquals(0, transport.sent.count { it == "in_mode ble_rel home" })
+
+        // Rotate screen (landscape): must invalidate relative cursor state, re-home, and move to rotated target
+        transport.sent.clear()
+        screen = 2400 to 1080
+        executor.tap(500, 500)
+        assertEquals(1, transport.sent.count { it == "in_mode ble_rel home" })
+        val totalDx = transport.sent
+            .filter { it.startsWith("in_mode ble_rel move ") }
+            .sumOf { it.split(" ")[3].toInt() }
+        val totalDy = transport.sent
+            .filter { it.startsWith("in_mode ble_rel move ") }
+            .sumOf { it.split(" ")[4].toInt() }
+        assertEquals(1200, totalDx)
+        assertEquals(540, totalDy)
+    }
+
+    @Test
+    fun `invalid screen size aborts before sending any pointer command`() {
+        for (badSize in listOf(0 to 2400, 1080 to 0, -10 to 2400)) {
+            val (transport, _, executor) = fixture(
+                mode = "ble_rel",
+                screenSizeProvider = { badSize },
+            )
+            try {
+                executor.tap(500, 500)
+                fail("非法屏幕尺寸 $badSize 应中止")
+            } catch (e: ExecutorAborted) {
+                assertTrue(e.message?.contains("屏幕尺寸") == true)
+            }
+            assertTrue(transport.sent.none { it.contains("home") || it.contains("move ") || it.contains("click") })
+        }
     }
 }

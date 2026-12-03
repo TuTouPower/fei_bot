@@ -158,7 +158,12 @@ internal object StandaloneAgentHost {
         voiceRuntime?.cancelAll()
         synchronized(lock) {
             closeSessionLocked()
-            updatePeripheral { it.copy(connected = false, linkSummary = "外设已断开") }
+            updatePeripheral {
+                PeripheralStatusSnapshot(
+                    connected = false,
+                    linkSummary = "外设已断开",
+                )
+            }
         }
     }
 
@@ -362,31 +367,56 @@ internal object StandaloneAgentHost {
         transport = newTransport
         ensureVoiceRuntime(appContext, LocalAgentStore(appContext, AndroidKeystoreSecretStore(appContext)))
         val prefs = SharedPrefsBlePointerPreferenceStore(appContext)
-        val deviceKey = SharedPrefsBlePointerPreferenceStore.currentDeviceKey()
+        val deviceKey = SharedPrefsBlePointerPreferenceStore.currentDeviceKey(
+            newTransport.peripheralIdentity()?.address
+        )
         val executor = PointerExecutor(
             client = newSession.client,
             preferenceStore = prefs,
             deviceKey = deviceKey,
             bleAbsProbe = AndroidBleAbsProbe(),
+            screenSizeProvider = {
+                val metrics = appContext.resources.displayMetrics
+                metrics.widthPixels to metrics.heightPixels
+            },
         )
         pointerExecutor = executor
         textRouter = buildStandaloneTextRouter(appContext, executor)
 
-        val status = runCatching { newSession.client.statusInfo() }.getOrNull()
-        val catalog = runCatching { newSession.client.wakeList() }.getOrNull()
-        val words = catalog?.words?.takeIf { it.isNotEmpty() }
-            ?: PeripheralStatusSnapshot.DEFAULT_WAKE_WORDS
-        val active = catalog?.active ?: words.first()
         return updatePeripheral {
-            PeripheralStatusSnapshot(
-                connected = true,
-                linkSummary = "外设已连接（模式：${status?.mode?.name?.lowercase() ?: "unknown"}）",
-                mode = status?.mode ?: HidMode.UNKNOWN,
-                wakeWords = words,
-                activeWakeWord = active,
-                lastError = null,
-            )
+            buildConnectedPeripheralSnapshot(newSession.client)
         }
+    }
+
+    internal fun buildConnectedPeripheralSnapshot(client: BleHidClient): PeripheralStatusSnapshot {
+        val statusResult = runCatching { client.statusInfo() }
+        val status = statusResult.getOrNull()
+        val catalogResult = runCatching { client.wakeList() }
+        val (words, active, wakeError) = catalogResult.fold(
+            onSuccess = { catalog ->
+                if (catalog.words.isEmpty()) {
+                    Triple(emptyList<String>(), "", "外设未烧录唤醒词模型（空词表）")
+                } else {
+                    val activeWord = catalog.active?.takeIf { it in catalog.words }.orEmpty()
+                    Triple(catalog.words, activeWord, null)
+                }
+            },
+            onFailure = { err ->
+                Triple(emptyList(), "", "读取板载唤醒词失败：${err.message ?: err.javaClass.simpleName}")
+            },
+        )
+        val statusError = statusResult.exceptionOrNull()?.let {
+            "读取外设状态失败：${it.message ?: it.javaClass.simpleName}"
+        }
+        return PeripheralStatusSnapshot(
+            connected = true,
+            linkSummary = "外设已连接（模式：${status?.mode?.name?.lowercase() ?: "unknown"}）",
+            mode = status?.mode ?: HidMode.UNKNOWN,
+            wakeWords = words,
+            activeWakeWord = active,
+            wakeCatalogError = wakeError,
+            lastError = statusError ?: wakeError,
+        )
     }
 
     private fun releasePeripheral() {

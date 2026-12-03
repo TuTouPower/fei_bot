@@ -73,6 +73,7 @@ class String {
   String(unsigned long value) : value_(std::to_string(value)) {}
 
   int length() const { return static_cast<int>(value_.size()); }
+  bool isEmpty() const { return value_.empty(); }
   const char *c_str() const { return value_.c_str(); }
   char operator[](int index) const { return value_[static_cast<std::size_t>(index)]; }
   int indexOf(char ch, int from = 0) const {
@@ -131,6 +132,8 @@ class EspStub {
  public:
   uint32_t getFreeHeap() { return 200000; }
 };
+
+inline void log_e(const char *) {}
 
 extern SerialStub Serial;
 extern EspStub ESP;

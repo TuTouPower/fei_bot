@@ -64,6 +64,7 @@ internal fun bindBlePointerPolicy(
         prefs.savePolicy(selected)
         if (selected == BlePointerPolicy.AUTO) {
             prefs.clearDeviceProbe(deviceKey)
+            prefs.clearAllDeviceProbes()
         }
         onChanged(selected)
     }
@@ -145,12 +146,19 @@ class AgentSettingsActivity : AppCompatActivity() {
         }
         wakeSpinner.adapter = wakeAdapter
 
+        val applyWakeButton = findViewById<Button>(R.id.btnApplyWakeWord)
+
         fun renderPeripheral() {
             val snap = StandaloneAgentHost.peripheralState.value
             val desired = snap.activeWakeWord.takeIf { snap.connected }.orEmpty()
             peripheralStatus.text = buildString {
                 append(snap.linkSummary)
-                if (desired.isNotBlank()) append(" ｜ 当前唤醒词：").append(desired)
+                when {
+                    !snap.connected -> Unit
+                    snap.wakeCatalogError != null -> append(" ｜ ").append(snap.wakeCatalogError)
+                    desired.isNotBlank() -> append(" ｜ 当前唤醒词：").append(desired)
+                    snap.wakeWords.isEmpty() -> append(" ｜ 板载无可用唤醒词")
+                }
             }
             if (wakeWords != snap.wakeWords) {
                 wakeWords.clear()
@@ -161,6 +169,7 @@ class AgentSettingsActivity : AppCompatActivity() {
             if (wakeWords.isNotEmpty() && wakeSpinner.selectedItemPosition != selectedIndex) {
                 wakeSpinner.setSelection(selectedIndex)
             }
+            applyWakeButton.isEnabled = snap.connected && wakeWords.isNotEmpty()
         }
         renderPeripheral()
 
@@ -170,7 +179,9 @@ class AgentSettingsActivity : AppCompatActivity() {
             }
         }
 
-        val deviceKey = SharedPrefsBlePointerPreferenceStore.currentDeviceKey()
+        val deviceKey = SharedPrefsBlePointerPreferenceStore.currentDeviceKey(
+            StandaloneAgentHost.activeTransport()?.peripheralIdentity()?.address
+        )
         bindBlePointerPolicy(pointerGroup, blePointerPrefs, deviceKey) { selected ->
             status.text = "已切换蓝牙指针模式：${selected.storageValue}"
         }
@@ -207,6 +218,10 @@ class AgentSettingsActivity : AppCompatActivity() {
         }
 
         findViewById<Button>(R.id.btnApplyWakeWord).setOnClickListener {
+            if (!StandaloneAgentHost.peripheralState.value.connected) {
+                status.text = "外设未连接"
+                return@setOnClickListener
+            }
             val selectedWord = wakeSpinner.selectedItem?.toString().orEmpty()
             if (selectedWord.isBlank()) {
                 status.text = "暂无可切换唤醒词"

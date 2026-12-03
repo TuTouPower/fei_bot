@@ -1,4 +1,4 @@
-// Drives the real hid_bridge.ino through the host Arduino shim.
+// Drives the real unified hid_bridge.ino through the host Arduino/BLE shim.
 //
 // The sketch is compiled as a separate translation unit, so these scenarios run
 // the production processLine/runCommand/loop code, not a copy of it.
@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "Arduino.h"
+#include "BLE.h"
 #include "USBHID.h"
 #include "USBHIDMouse.h"
 #include "WiFi.h"
@@ -14,6 +15,7 @@
 
 extern WiFiClient client;
 extern WiFiClient candidate;
+extern void setup();
 extern void loop();
 
 namespace {
@@ -46,6 +48,36 @@ std::string hex(const std::vector<uint32_t> &value) {
 }
 
 std::string auth() { return "hello " + std::string(HID_TOKEN) + "\n"; }
+
+void resetLogs() {
+  firmware_test::clock_ms = 0;
+  firmware_test::typed_bytes.clear();
+  firmware_test::consumer_keys.clear();
+  firmware_test::keyboard_presses.clear();
+  firmware_test::keyboard_release_all = 0;
+  firmware_test::consumer_releases = 0;
+  test_hid_reports.clear();
+  test_mouse_moves.clear();
+  test_mouse_events.clear();
+  test_mouse_wheels.clear();
+}
+
+void initUsbAbs() {
+  firmware_test::usb_mounted = true;
+  firmware_test::usb_suspended = false;
+  setup();
+  loop();
+  resetLogs();
+}
+
+void initBleRel() {
+  firmware_test::usb_mounted = false;
+  firmware_test::usb_suspended = false;
+  setup();
+  firmware_ble_stub::pairRelativeOnly();
+  loop();
+  resetLogs();
+}
 
 void pump() {
   for (int i = 0; i < 200000; i++) {
@@ -103,32 +135,43 @@ int main(int argc, char **argv) {
   if (argc < 2) return 2;
   const std::string scenario = argv[1];
 
+  const bool isBleRel =
+      scenario.rfind("rel_", 0) == 0 || scenario.rfind("ble_scroll_", 0) == 0;
+  if (isBleRel) {
+    initBleRel();
+  } else {
+    initUsbAbs();
+  }
+
   if (scenario == "overflow_with_id") {
     run(auth() + "7 type " + std::string(600, 'x') + "\n" + "2 ping\n");
   } else if (scenario == "overflow_without_id") {
     run(auth() + std::string(600, 'x') + "\n" + "2 ping\n");
   } else if (scenario == "unauthenticated_overflow") {
     run(std::string(600, 'x') + "\n");
-  } else if (scenario == "type_whitespace") {
-    run(auth() + "1 type a  b   \n");
-  } else if (scenario == "type_empty") {
-    run(auth() + "1 type \n" + "2 ping\n");
+  } else if (scenario == "keyboard_disabled") {
+    run(auth() + "1 type hello\n" + "2 key enter\n" + "3 ping\n");
+  } else if (scenario == "tcp_in_mode_guard") {
+    run(auth() + "1 in_mode ble_rel click\n" + "2 in_mode usb_abs tap 100 200\n");
+  } else if (scenario == "malformed_in_mode") {
+    run(auth() + "1 in_mode usb_abs\n" + "2 in_mode abs tap 1 2\n" +
+        "3 in_mode usb_abs status\n" + "4 ping\n");
   } else if (scenario == "malformed") {
     run(auth() + "1 tap 1 2 3\n" + "2 tap 1\n" + "3 abs 0 32768\n" +
         "4 hold 1 2 99\n" + "5 scroll 128 0\n" + "6 move 1 2 0\n" + "7 ping\n");
   } else if (scenario == "valid_tap") {
     run(auth() + "1 tap 100 200\n");
-  } else if (scenario == "boundary_512") {
-    run(auth() + "1 type " + std::string(505, 'y') + "\n" + "2 ping\n");
-  } else if (scenario == "boundary_513") {
-    run(auth() + "1 type " + std::string(506, 'y') + "\n" + "2 ping\n");
-  } else if (scenario == "scroll_vertical") {
+  } else if (scenario == "boundary_512_ping") {
+    run(auth() + "1 ping" + std::string(506, ' ') + "\n" + "2 ping\n");
+  } else if (scenario == "boundary_513_ping") {
+    run(auth() + "1 ping" + std::string(507, ' ') + "\n" + "2 ping\n");
+  } else if (scenario == "scroll_vertical" || scenario == "ble_scroll_vertical") {
     run(auth() + "1 scroll -5 0\n");
-  } else if (scenario == "scroll_horizontal") {
+  } else if (scenario == "scroll_horizontal" || scenario == "ble_scroll_horizontal") {
     run(auth() + "1 scroll 0 3\n");
-  } else if (scenario == "scroll_mixed") {
+  } else if (scenario == "scroll_mixed" || scenario == "ble_scroll_mixed") {
     run(auth() + "1 scroll -5 3\n");
-  } else if (scenario == "scroll_zero") {
+  } else if (scenario == "scroll_zero" || scenario == "ble_scroll_zero") {
     run(auth() + "1 scroll 0 0\n");
   } else if (scenario == "swipe_long_slow") {
     run(auth() + "1 swipe 0 0 1000 0 2000\n");

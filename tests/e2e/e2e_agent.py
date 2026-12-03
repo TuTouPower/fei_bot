@@ -49,7 +49,13 @@ from agent_runtime import (
     workbuddy_config,
 )
 from chinese_input import ChineseInputError, ChineseInputRouter
-from hid_client import BridgeError, HidBridge, RelativePointer
+from hid_client import (
+    ABSOLUTE_HID_MODES,
+    BridgeError,
+    HidBridge,
+    RelativePointer,
+    parse_hid_status,
+)
 
 STATE_DIR = ROOT / ".gradle" / "screen_receiver"
 E2E_DIR = ROOT / ".gradle" / "e2e"
@@ -380,80 +386,87 @@ class Adb:
         self.rebind_accessibility()
 
 
-def _parse_hid_status(bridge):
+def _read_hid_status(bridge):
     try:
-        status = bridge.status()
+        info = parse_hid_status(bridge.status())
     except (BridgeError, OSError, ValueError) as error:
-        raise E2EError(f"无法读取 HID 固件模式: {error}") from error
-    mode = status.get("mode") if isinstance(status, dict) else None
-    mode_map = {
-        "abs": "abs",
-        "usb_abs": "abs",
-        "ble_abs": "abs",
-        "rel": "rel",
-        "ble_rel": "rel",
-    }
-    if not isinstance(mode, str) or mode not in mode_map:
-        raise E2EError(f"HID 固件模式无法识别: {status!r}")
-    keyboard_enabled = status.get("keyboard", True) is not False
-    return mode_map[mode], keyboard_enabled
-
-
-def hid_firmware_mode(bridge):
-    mode, _ = _parse_hid_status(bridge)
-    return mode
+        raise E2EError(f"无法读取或校验 HID 固件状态: {error}") from error
+    if not info["path_guard"]:
+        raise E2EError("HID 固件不支持路径保护（path_guard=false），拒绝执行")
+    return info
 
 
 class HidGestures:
     def __init__(self, adb, bridge):
         self.adb = adb
         self.bridge = bridge
-        self.mode, self.keyboard_enabled = _parse_hid_status(bridge)
+        info = _read_hid_status(bridge)
+        self.mode = info["mode"]
+        self.keyboard_enabled = info["keyboard"]
         self._relative: RelativePointer | None = None
-        if self.keyboard_enabled:
-            self.router = ChineseInputRouter(
-                ascii_sender=bridge.type_text,
-                key_sender=lambda combo: bridge.send(f"key {combo}"),
-                testapp_sender=adb._send_testapp_text,
+
+    def _refresh_status(self):
+        info = _read_hid_status(self.bridge)
+        if info["mode"] != self.mode:
+            self._relative = None
+        self.mode = info["mode"]
+        self.keyboard_enabled = info["keyboard"]
+        return info
+
+    def _router_for(self, keyboard_enabled):
+        if keyboard_enabled:
+            return ChineseInputRouter(
+                ascii_sender=self.bridge.type_text,
+                key_sender=lambda combo: self.bridge.send(f"key {combo}"),
+                testapp_sender=self.adb._send_testapp_text,
                 strategy="auto",
             )
-        else:
-            self.router = ChineseInputRouter(
-                ascii_sender=None,
-                key_sender=None,
-                testapp_sender=adb._send_testapp_text,
-                strategy="testapp_broadcast",
-            )
+        return ChineseInputRouter(
+            ascii_sender=None,
+            key_sender=None,
+            testapp_sender=self.adb._send_testapp_text,
+            strategy="testapp_broadcast",
+        )
 
-    def _pointer(self, width, height):
-        if self._relative is None or (self._relative.width, self._relative.height) != (int(width), int(height)):
-            self._relative = RelativePointer(self.bridge, width=width, height=height)
+    def _pointer(self, width, height, mode):
+        if (
+            self._relative is None
+            or (self._relative.width, self._relative.height) != (int(width), int(height))
+            or self._relative.guarded_mode != mode
+        ):
+            self._relative = RelativePointer(
+                self.bridge, width=width, height=height, guarded_mode=mode
+            )
         return self._relative
 
     def tap(self, nx, ny, width, height):
-        if self.mode == "rel":
-            self._pointer(width, height).tap(nx, ny)
+        mode = self._refresh_status()["mode"]
+        if mode in ABSOLUTE_HID_MODES:
+            self.bridge.tap(nx, ny, mode=mode)
         else:
-            self.bridge.tap(nx, ny)
+            self._pointer(width, height, mode).tap(nx, ny)
 
     def long_press(self, nx, ny, width, height):
-        if self.mode == "rel":
-            self._pointer(width, height).hold(nx, ny, 650)
+        mode = self._refresh_status()["mode"]
+        if mode in ABSOLUTE_HID_MODES:
+            self.bridge.hold(nx, ny, 650, mode=mode)
         else:
-            self.bridge.hold(nx, ny, 650)
+            self._pointer(width, height, mode).hold(nx, ny, 650)
 
     def swipe(self, nx, ny, nx2, ny2, duration, width, height):
-        if self.mode == "rel":
-            self._pointer(width, height).swipe(nx, ny, nx2, ny2, duration)
+        mode = self._refresh_status()["mode"]
+        if mode in ABSOLUTE_HID_MODES:
+            self.bridge.swipe(nx, ny, nx2, ny2, duration, mode=mode)
         else:
-            self.bridge.swipe(nx, ny, nx2, ny2, duration)
+            self._pointer(width, height, mode).swipe(nx, ny, nx2, ny2, duration)
 
     def input_text(self, text):
         package = self.adb.current_package()
         if not input_text_allowed(package):
             raise E2EError(f"拒绝向 {package} 输入文字，仅测试 App 允许输入")
+        keyboard_enabled = self._refresh_status()["keyboard"]
         try:
-            self.router.dispatch(text, package=package)
+            self._router_for(keyboard_enabled).dispatch(text, package=package)
         except ChineseInputError as error:
             raise E2EError(str(error)) from error
 

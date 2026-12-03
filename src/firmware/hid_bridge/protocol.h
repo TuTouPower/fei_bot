@@ -341,4 +341,41 @@ inline Parsed parseCommand(const std::string &line) {
   return fail("unknown command");
 }
 
+// Parses both plain commands and path-guarded `in_mode PATH POINTER_COMMAND`
+// requests so BLE GATT and Wi-Fi debug TCP enforce identical guard semantics.
+inline Parsed parseGuardedCommand(const std::string &request) {
+  const std::string body = trimSpaces(request);
+  constexpr char prefix[] = "in_mode ";
+  if (body.rfind(prefix, 0) != 0) return parseCommand(request);
+
+  constexpr std::size_t modeStart = sizeof(prefix) - 1;
+  const std::size_t modeEnd = body.find(' ', modeStart);
+  constexpr char usage[] = "usage: in_mode usb_abs|ble_abs|ble_rel POINTER_COMMAND";
+  if (modeEnd == std::string::npos) return {false, {}, usage};
+  const std::string mode = body.substr(modeStart, modeEnd - modeStart);
+  if (mode != "usb_abs" && mode != "ble_abs" && mode != "ble_rel") {
+    return {false, {}, usage};
+  }
+  Parsed parsed = parseCommand(body.substr(modeEnd + 1));
+  if (!parsed.ok) return parsed;
+  switch (parsed.command.kind) {
+    case Kind::kHome:
+    case Kind::kAbs:
+    case Kind::kTap:
+    case Kind::kHold:
+    case Kind::kSwipe:
+    case Kind::kMove:
+    case Kind::kFlick:
+    case Kind::kPress:
+    case Kind::kPressFor:
+    case Kind::kRelease:
+    case Kind::kClick:
+    case Kind::kScroll:
+      parsed.command.expectedPath = mode;
+      return parsed;
+    default:
+      return {false, {}, usage};
+  }
+}
+
 }  // namespace aifei

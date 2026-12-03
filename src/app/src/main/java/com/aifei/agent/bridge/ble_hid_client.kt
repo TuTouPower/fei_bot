@@ -2,10 +2,16 @@ package com.aifei.agent.bridge
 
 enum class LinkState { CONNECTED, DISCONNECTED }
 
+data class PeripheralIdentity(
+    val address: String,
+    val name: String? = null,
+)
+
 data class HidStatus(
     val mode: HidMode,
-    val bleAbsCapable: Boolean = false,
-    val pathGuard: Boolean = false,
+    val bleAbsCapable: Boolean,
+    val pathGuard: Boolean,
+    val keyboardEnabled: Boolean = false,
 )
 
 interface HidTransport {
@@ -16,6 +22,7 @@ interface HidTransport {
     }
     fun writeEmergency(line: String): String = write(line)
     fun state(): LinkState
+    fun peripheralIdentity(): PeripheralIdentity? = null
     fun close()
 }
 
@@ -44,6 +51,9 @@ class BleHidClient(
 
     val connected: Boolean
         get() = synchronized(stateLock) { transport.state() == LinkState.CONNECTED && authenticated }
+
+    val peripheralIdentity: PeripheralIdentity?
+        get() = transport.peripheralIdentity()
 
     val pendingCount: Int
         get() = synchronized(stateLock) { pending.size }
@@ -107,18 +117,19 @@ class BleHidClient(
         }
     }
 
-    fun statusInfo(): HidStatus {
-        val raw = send("status")
-        return HidStatus(
-            mode = HidProtocol.parseMode(raw),
-            bleAbsCapable = HidProtocol.parseBleAbsCapable(raw),
-            pathGuard = HidProtocol.parsePathGuard(raw),
-        )
+    fun statusInfo(): HidStatus = try {
+        HidProtocol.parseStatus(send("status"))
+    } catch (error: HidProtocolException) {
+        throw HidLinkException(error.message ?: "状态响应非法")
     }
 
     fun status(): HidMode = statusInfo().mode
 
-    fun wakeList(): WakeWordCatalog = HidProtocol.parseWakeList(send("wake_list"))
+    fun wakeList(): WakeWordCatalog = try {
+        HidProtocol.parseWakeList(send("wake_list"))
+    } catch (error: HidProtocolException) {
+        throw HidLinkException(error.message ?: "唤醒词列表响应非法")
+    }
 
     fun wakeSet(wordId: String): Boolean {
         val normalized = wordId.trim()

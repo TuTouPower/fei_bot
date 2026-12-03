@@ -661,4 +661,28 @@ class StandaloneRuntimeWiringTest {
         Thread.sleep(50)
         assertEquals(listOf("缺少多模态模型配置"), configErrors.toList())
     }
+
+    @Test
+    fun `buildConnectedPeripheralSnapshot reports empty wake catalog and wake_list failure without fallback defaults`() {
+        val emptyTransport = RecordingTransport().apply {
+            replies["wake_list"] = "ok {\"active\":\"\",\"words\":[]}"
+        }
+        val emptyClient = BleHidClient(emptyTransport, "tok").apply { connect() }
+        val emptySnap = StandaloneAgentHost.buildConnectedPeripheralSnapshot(emptyClient)
+        assertTrue(emptySnap.connected)
+        assertEquals(HidMode.BLE_ABS, emptySnap.mode)
+        assertTrue("空词表不得伪造默认唤醒词", emptySnap.wakeWords.isEmpty())
+        assertEquals("", emptySnap.activeWakeWord)
+        assertTrue(emptySnap.wakeCatalogError?.contains("空词表") == true)
+
+        val errTransport = RecordingTransport().apply {
+            replies["wake_list"] = "err wake disabled"
+        }
+        val errClient = BleHidClient(errTransport, "tok").apply { connect() }
+        val errSnap = StandaloneAgentHost.buildConnectedPeripheralSnapshot(errClient)
+        assertTrue(errSnap.connected)
+        assertTrue("读取失败不得伪造默认唤醒词", errSnap.wakeWords.isEmpty())
+        assertEquals("", errSnap.activeWakeWord)
+        assertTrue(errSnap.wakeCatalogError?.contains("读取板载唤醒词失败") == true)
+    }
 }

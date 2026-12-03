@@ -79,28 +79,11 @@ internal data class PeripheralStatusSnapshot(
     val connected: Boolean = false,
     val linkSummary: String = "外设未连接",
     val mode: HidMode = HidMode.UNKNOWN,
-    val wakeWords: List<String> = DEFAULT_WAKE_WORDS,
-    val activeWakeWord: String = DEFAULT_WAKE_WORDS.first(),
+    val wakeWords: List<String> = emptyList(),
+    val activeWakeWord: String = "",
+    val wakeCatalogError: String? = null,
     val lastError: String? = null,
-) {
-    companion object {
-        val DEFAULT_WAKE_WORDS = listOf(
-            "nihaoxiaozhi",
-            "sophia",
-            "hiandy",
-            "hijason",
-            "hijoy",
-            "hitelly",
-            "hijolly",
-            "xiaoyutongxue",
-            "haixiaoou",
-            "haixiaoxiang",
-            "haixiaowu",
-            "hixiaoxing",
-            "himiaomiao",
-        )
-    }
-}
+)
 
 /** 端侧任务执行器：将 LocalAgentRuntime 动作绑定到纯鼠标 PointerExecutor、免键盘 TextInputRouter 与全局急停。 */
 internal class PeripheralActuator(

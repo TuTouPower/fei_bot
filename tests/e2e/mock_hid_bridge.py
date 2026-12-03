@@ -110,6 +110,14 @@ class MockBridge:
         self.keyboard_enabled = bool(keyboard_enabled)
 
     def run(self, command):
+        if command.startswith("in_mode "):
+            rest = command[len("in_mode ") :]
+            expected_mode, sep, inner = rest.partition(" ")
+            if not sep or not expected_mode:
+                return "err usage: in_mode PATH COMMAND"
+            if expected_mode != "usb_abs":
+                return "err pointer path changed"
+            command = inner
         parts = command.split(" ", 1)
         name = parts[0]
         arg = parts[1] if len(parts) > 1 else ""
@@ -117,13 +125,17 @@ class MockBridge:
             return "ok"
         if name == "reset":
             return "ok"
+        if name == "home":
+            return "ok"
         if name == "status":
             width, height = self.adb.screen_size()
             return "ok " + json.dumps(
                 {
                     "mock": True,
                     "screen": f"{width}x{height}",
-                    "mode": "abs",
+                    "mode": "usb_abs",
+                    "ble_abs": False,
+                    "path_guard": True,
                     "keyboard": self.keyboard_enabled,
                 }
             )

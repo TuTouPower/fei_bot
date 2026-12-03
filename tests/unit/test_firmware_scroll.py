@@ -1,9 +1,4 @@
-"""Scroll capability tests for both mouse builds.
-
-The sketch is compiled twice: the default absolute build and USE_ABS_MOUSE=0.
-The absolute build assertions inspect the real AbsMouse HID reports. The relative
-build records the wheel/pan arguments handed to the USBHIDMouse device shim.
-"""
+"""Scroll capability tests across usb_abs and ble_rel paths on the single unified firmware."""
 
 import shutil
 import subprocess
@@ -17,8 +12,9 @@ STUBS = Path(__file__).with_name("firmware_stubs")
 PROBE = Path(__file__).with_name("firmware_sketch_probe.cpp")
 
 
-def build_probe(tmp_path_factory, name, extra_flags):
-    work = tmp_path_factory.mktemp(name)
+@pytest.fixture(scope="session")
+def unified_probe(tmp_path_factory):
+    work = tmp_path_factory.mktemp("scroll_unified")
     sketch = work / "sketch.cpp"
     shutil.copyfile(FIRMWARE / "hid_bridge.ino", sketch)
     binary = work / "probe"
@@ -31,7 +27,8 @@ def build_probe(tmp_path_factory, name, extra_flags):
             "-Werror",
             "-Wno-unused-parameter",
             "-Wno-unused-const-variable",
-            *extra_flags,
+            "-DENABLE_WIFI_DEBUG=1",
+            "-DENABLE_VOICE=0",
             "-I",
             str(STUBS),
             "-I",
@@ -46,16 +43,6 @@ def build_probe(tmp_path_factory, name, extra_flags):
         capture_output=True,
     )
     return binary
-
-
-@pytest.fixture(scope="session")
-def abs_probe(tmp_path_factory):
-    return build_probe(tmp_path_factory, "scroll_abs", [])
-
-
-@pytest.fixture(scope="session")
-def rel_probe(tmp_path_factory):
-    return build_probe(tmp_path_factory, "scroll_rel", ["-DUSE_ABS_MOUSE=0"])
 
 
 def run_scenario(probe, scenario):
@@ -85,60 +72,57 @@ def abs_wheels(reports):
     return [signed_byte(report[5]) for report in reports]
 
 
-def test_absolute_vertical_scroll_emits_vertical_report(abs_probe):
-    replies, reports, _ = run_scenario(abs_probe, "scroll_vertical")
+def test_absolute_vertical_scroll_emits_vertical_report(unified_probe):
+    replies, reports, _ = run_scenario(unified_probe, "scroll_vertical")
     assert replies == ["ok hello", "1 ok"]
     assert abs_wheels(reports) == [-5]
     assert all(report[0] == 0 for report in reports)
 
 
-def test_absolute_horizontal_scroll_fails_without_hid_report(abs_probe):
-    replies, reports, _ = run_scenario(abs_probe, "scroll_horizontal")
+def test_absolute_horizontal_scroll_fails_without_hid_report(unified_probe):
+    replies, reports, _ = run_scenario(unified_probe, "scroll_horizontal")
     assert replies == ["ok hello", "1 err scroll horizontal unsupported in absolute mode"]
     assert reports == []
 
 
-def test_absolute_mixed_scroll_fails_instead_of_dropping_horizontal(abs_probe):
-    replies, reports, _ = run_scenario(abs_probe, "scroll_mixed")
+def test_absolute_mixed_scroll_fails_instead_of_dropping_horizontal(unified_probe):
+    replies, reports, _ = run_scenario(unified_probe, "scroll_mixed")
     assert replies == ["ok hello", "1 err scroll horizontal unsupported in absolute mode"]
     assert reports == []
 
 
-def test_absolute_zero_scroll_is_ok_without_reports(abs_probe):
-    replies, reports, _ = run_scenario(abs_probe, "scroll_zero")
+def test_absolute_zero_scroll_is_ok_without_reports(unified_probe):
+    replies, reports, _ = run_scenario(unified_probe, "scroll_zero")
     assert replies == ["ok hello", "1 ok"]
     assert reports == []
 
 
-def test_relative_vertical_scroll_emits_vertical_component(rel_probe):
-    replies, _, wheels = run_scenario(rel_probe, "scroll_vertical")
+def test_ble_relative_vertical_scroll_emits_vertical_component(unified_probe):
+    replies, _, wheels = run_scenario(unified_probe, "ble_scroll_vertical")
     assert replies == ["ok hello", "1 ok"]
     assert wheels == [(-5, 0)]
 
 
-def test_relative_horizontal_scroll_emits_horizontal_component(rel_probe):
-    replies, _, wheels = run_scenario(rel_probe, "scroll_horizontal")
+def test_ble_relative_horizontal_scroll_emits_horizontal_component(unified_probe):
+    replies, _, wheels = run_scenario(unified_probe, "ble_scroll_horizontal")
     assert replies == ["ok hello", "1 ok"]
     assert wheels == [(0, 3)]
 
 
-def test_relative_mixed_scroll_emits_both_components(rel_probe):
-    replies, _, wheels = run_scenario(rel_probe, "scroll_mixed")
+def test_ble_relative_mixed_scroll_emits_both_components(unified_probe):
+    replies, _, wheels = run_scenario(unified_probe, "ble_scroll_mixed")
     assert replies == ["ok hello", "1 ok"]
     assert wheels == [(-5, 3)]
 
 
-def test_relative_zero_scroll_is_ok_without_reports(rel_probe):
-    replies, _, wheels = run_scenario(rel_probe, "scroll_zero")
+def test_ble_relative_zero_scroll_is_ok_without_reports(unified_probe):
+    replies, _, wheels = run_scenario(unified_probe, "ble_scroll_zero")
     assert replies == ["ok hello", "1 ok"]
     assert wheels == []
 
 
-def test_readme_documents_the_scroll_support_matrix():
+def test_readme_documents_unified_scroll_support_matrix():
     text = (FIRMWARE / "README.md").read_text(encoding="utf-8")
     assert "|`scroll V H`|" in text
-    assert (
-        "|absolute (default)|yes|no; returns `err scroll horizontal unsupported in absolute mode`|"
-        in text
-    )
-    assert "|relative (`USE_ABS_MOUSE=0`)|yes|yes|" in text
+    assert "|`usb_abs`|yes|no; returns `err scroll horizontal unsupported in absolute mode`|" in text
+    assert "|`ble_abs` / `ble_rel`|yes|yes|" in text

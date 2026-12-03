@@ -32,6 +32,8 @@ def abs_probe(tmp_path_factory):
             "-Werror",
             "-Wno-unused-parameter",
             "-Wno-unused-const-variable",
+            "-DENABLE_WIFI_DEBUG=1",
+            "-DENABLE_VOICE=0",
             "-I",
             str(STUBS),
             "-I",

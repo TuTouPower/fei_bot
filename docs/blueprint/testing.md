@@ -10,7 +10,7 @@ project_configured
 
 固件协议改动还需用 `./src/firmware/build.sh` 构建 ESP32-S3 合一镜像（需 `arduino-cli`），该步在日常 `test_cmd` 外执行。验证范围包括 Android 模块（`:app` 与 `:testapp`）的 Debug 构建、lint 与 JVM 单测、Python 语法和离线单测、HID 固件协议头的 host 端 native 测试（`g++`）以及模板 contract 测试。真机黑盒需要设备解锁和 ADB 授权。设备不可用时执行 `test_cmd`，其中离线设备回归测试用控件树替身检查网页弹窗、媒体播放完成和画廊换页断言。测试 App 的调试广播（`SET_TEXT`、`DUMP_UI`）只在 debug 变体声明并校验进程可调试。`tests/unit/test_testapp_broadcast_access.py` 断言 `main` 与 `release` 源集清单不含任何 receiver、`debug` 源集声明这两个入口；`:testapp:processReleaseMainManifest` 生成合并清单供核对。debug APK 是测试专用产物，同机应用也可向其发广播，不随发布分发。
 
-合一固件默认禁用 Wi-Fi。首次运行 `./src/firmware/build.sh --download-models` 获取固定版本模型，之后运行 `./src/firmware/build.sh` 验证离线构建及镜像分区。实机 BLE 控制需在本地提供 `HID_TOKEN`。Wi-Fi TCP 和单模 HID 调试构建需要显式启用 `ENABLE_WIFI_DEBUG=1`。
+合一固件默认禁用 Wi-Fi 且不编译实体键盘。首次运行 `./src/firmware/build.sh --download-models` 获取固定版本模型，之后运行 `./src/firmware/build.sh` 验证离线构建及镜像分区。实机 BLE 控制需在本地提供 `HID_TOKEN`。Wi-Fi TCP 调试通道在同一合一镜像上通过显式 `ENABLE_WIFI_DEBUG=1` 启用。刷写已有数据的控制板前须先用 `scripts/firmware_flash.py backup` 与 `verify-backup` 完成全盘备份校验。
 
 `tests/unit/test_firmware_dual_mode.py`、`tests/unit/test_firmware_ble_touch.py` 与 `tests/unit/test_hid_session_firmware.py` 覆盖三路径模式路由（`usb_abs` / `ble_abs` / `ble_rel`）、`ble_mode` 动态切换、BLE 绝对触控报告构造、GATT 越界拒绝、未订阅触控时相对鼠标就绪、按住断连、手势中急停及跨路径点击拒绝；`tests/unit/test_firmware_audio.py`、`tests/unit/test_firmware_wake.py` 和 `tests/unit/test_wake_model_package.py` 覆盖音频压缩、分包、VAD、静音、断链清理、模型选择和分区写入。
 
@@ -64,11 +64,12 @@ python3 tests/e2e/test_testapp.py
 
 ## 合一固件真机验收
 
-1. 烧录同一份固件与多套唤醒词模型（当前 13 套），接好 INMP441 与实体按键。关闭手机 Wi-Fi，板子改用独立电源，手机配对并订阅音频通知。
+0. **烧录前置保护（必检）**：若验收板已有配对或唤醒词 NVS 数据，必须先执行 `python3 scripts/firmware_flash.py backup --port <serial> --output local/esp32_backup.bin` 与 `verify-backup`，核对 16 MiB 大小、SHA-256 及 `0x8000` 分区表无误后方可继续；若原分区表 `nvs` 符合 `0x9000/0x5000`，使用 `flash --mode preserve-nvs --backup ...` 保留 NVS；否则确认已验证备份（或确认为空白板并显式声明 `--blank-board`）后再执行 `flash --mode fresh`。异常或需要回退时，执行 `python3 scripts/firmware_flash.py rollback --port <serial> --backup local/esp32_backup.bin`（含 `verify-flash` 核验）。
+1. 按前置保护条件烧录单一合一镜像与多套唤醒词模型（当前 13 套），接好 INMP441 与实体按键。关闭手机 Wi-Fi，板子改用独立电源，手机配对并订阅音频通知。
 2. 查询 `wake_list`，确认已烧录的模型清单可用。喊默认词录音，切换另一词后重试，重新上电后再查生效词。测试非法词保持原设置。
 3. 分别用声学唤醒与按键录音，核对开始帧、连续音频帧、静音结束帧及 WAV 回放清晰度。测试 `m` 屏蔽、`u` 解除和 15 秒看门狗恢复，确认手机外放和通话正常。
 4. 在同一 BLE 连接连续录音并移动指针、按键。验证控制会话有效、录音序号连续；录音及按住期间断开蓝牙，确认录音中止且重连后无卡键。通过日志记录切换耗时、内部堆和 PSRAM 剩余空间。
-5. 纯鼠标默认模式与屏幕软键盘共存验收：在魅族 20 清除旧蓝牙配对缓存后重新配对默认固件（`ENABLE_KEYBOARD=0`），保持蓝牙「输入设备」开关开启，确认 `status.keyboard=false`、`type`/`key` 立即返回 `err keyboard disabled`、指针移动/点击/长按/拖动/滚轮及 `back`/`homescreen` 正常，且系统搜索框聚焦时搜狗完整软键盘正常弹出、无「Shift + 空格」外接实体键盘提示条。
+5. 纯鼠标模式与屏幕软键盘共存验收：在魅族 20 清除旧蓝牙配对缓存后重新配对合一纯指针固件，保持蓝牙「输入设备」开关开启，确认 `status.keyboard=false`、`status.path_guard=true`、`type`/`key` 立即返回 `err keyboard disabled`、指针移动/点击/长按/拖动/滚轮及 `back`/`homescreen` 正常，且系统搜索框聚焦时搜狗完整软键盘正常弹出、无「Shift + 空格」外接实体键盘提示条。
 6. 蓝牙无线绝对触控探测与落点验收（`t040`）：断开手机 USB 数据线，仅通过蓝牙连接已烧录合一固件的 ESP32-S3，核验 `dumpsys input` 同时枚举外接直驱 `TOUCH_SCREEN`（`INPUT_PROP_DIRECT`，`ABS_MT_SLOT 0..1`）与 `Cursor Input Mapper` 且 `mGlobalConfiguration` 保持 `-keyb/v/h`；通过调试广播触发 `AndroidBleAbsProbe` 与 `PointerExecutor`，确认首轮探测返回 `supported` 并落盘偏好；依次在 `TestInputProbeActivity`（验证三次直点、长按与纯水平滑动均为 `SOURCE_TOUCHSCREEN/TOOL_TYPE_FINGER` 且落点误差 `<= 1 px`、无鼠标箭头）、`TestCanvasActivity`（斜向画线与清空按钮直点）、`TestFormActivity`（直点打开表单与提交）与 `TestWebActivity`（直点网页按钮与滑动）完成验收；随后下发 `ble_mode rel` 验证 `status.mode=ble_rel`、绝对指令被拒且相对 `move` 正常，再切回 `ble_mode abs` 并通过调试广播在 5 秒长按期间触发 `reset`，核验立即抬起且手势回报中断。若在不兼容 ROM 上探测返回不支持，则验证自动切 `ble_mode rel` 并经相对鼠标路径完成同一组点击滑动。
 
 ## 唤醒自愈与独立待命按需取屏真机验收

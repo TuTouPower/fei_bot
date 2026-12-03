@@ -100,13 +100,19 @@ class BleHidDebugReceiver : BroadcastReceiver() {
                 }
                 Log.i(TAG, "connected")
                 val prefs = SharedPrefsBlePointerPreferenceStore(context.applicationContext)
-                val deviceKey = SharedPrefsBlePointerPreferenceStore.currentDeviceKey()
+                val deviceKey = SharedPrefsBlePointerPreferenceStore.currentDeviceKey(
+                    transport.peripheralIdentity()?.address
+                )
                 val probe = AndroidBleAbsProbe()
                 val executor = PointerExecutor(
                     client = session.client,
                     preferenceStore = prefs,
                     deviceKey = deviceKey,
                     bleAbsProbe = probe,
+                    screenSizeProvider = {
+                        val metrics = context.applicationContext.resources.displayMetrics
+                        metrics.widthPixels to metrics.heightPixels
+                    },
                 )
                 val pointerTapper = PointerExecutorTapper(executor)
                 val nodeWriter = AccessibilityNodeTextWriter(serviceProvider = { AiFeiAccessibilityService.instance })
