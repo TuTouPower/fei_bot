@@ -1,8 +1,10 @@
 package com.aifei.agent.agent
 
 import android.bluetooth.BluetoothManager
+import android.content.Intent
 import com.aifei.agent.bridge.BleControlGatt
 import com.aifei.agent.bridge.BleHidClient
+import com.aifei.agent.bridge.BleVoiceGatt
 import com.aifei.agent.bridge.HidMode
 import com.aifei.agent.bridge.HidTransport
 import com.aifei.agent.bridge.LinkState
@@ -13,6 +15,17 @@ import com.aifei.agent.input.NormalizedPoint
 import com.aifei.agent.input.PointerExecutorTapper
 import com.aifei.agent.input.SubmitActionLocator
 import com.aifei.agent.input.TextInputRouter
+import com.aifei.agent.service.HardStopReceiver
+import com.aifei.agent.voice.StandaloneVoiceRuntime
+import com.aifei.agent.voice.TtsEngine
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -292,5 +305,360 @@ class StandaloneRuntimeWiringTest {
         } finally {
             Thread.setDefaultUncaughtExceptionHandler(prevHandler)
         }
+    }
+
+    @Test
+    fun `manual and spoken goals share one session gate and peripheral connect precondition`() {
+        val app = RuntimeEnvironment.getApplication()
+        val store = LocalAgentStore(app, InMemorySecretStore())
+        store.saveConfig(
+            AgentConfig(
+                vlmBaseUrl = "https://vlm.example.com",
+                vlmApiKey = "vlm-secret",
+                vlmModel = "vlm-1",
+                hidToken = "tok-1",
+            )
+        )
+        val connectTokens = CopyOnWriteArrayList<String>()
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val firstDone = CountDownLatch(1)
+        val busyStatus = CopyOnWriteArrayList<String>()
+
+        Thread {
+            StandaloneAgentHost.runManagedGoal(
+                appContext = app,
+                goal = "手动目标",
+                store = store,
+                onStatus = {},
+                notifyVoiceFollowUp = true,
+                connectIfNeeded = { _, token ->
+                    connectTokens.add(token)
+                    PeripheralStatusSnapshot(connected = true)
+                },
+                runner = { _, _, _, _, _, _, _ ->
+                    started.countDown()
+                    release.await(2, TimeUnit.SECONDS)
+                    RunResult(LocalAgentRuntime.STATUS_FINISHED, 1)
+                },
+            )
+            firstDone.countDown()
+        }.start()
+
+        assertTrue(started.await(2, TimeUnit.SECONDS))
+        val secondResult = StandaloneAgentHost.runManagedGoal(
+            appContext = app,
+            goal = "语音目标",
+            store = store,
+            onStatus = { busyStatus.add(it) },
+            notifyVoiceFollowUp = false,
+            connectIfNeeded = { _, token ->
+                connectTokens.add(token)
+                PeripheralStatusSnapshot(connected = true)
+            },
+            runner = { _, _, _, _, _, _, _ -> RunResult(LocalAgentRuntime.STATUS_FINISHED, 1) },
+        )
+        assertEquals(LocalAgentRuntime.STATUS_BLOCKED_EXECUTION, secondResult.status)
+        assertTrue(busyStatus.any { it.contains("已有本地任务在执行") })
+        assertEquals(listOf("tok-1"), connectTokens.toList())
+
+        release.countDown()
+        assertTrue(firstDone.await(2, TimeUnit.SECONDS))
+
+        // 结束后语音路径同样走自动建连前置条件
+        val voiceResult = StandaloneAgentHost.runManagedGoal(
+            appContext = app,
+            goal = "语音目标",
+            store = store,
+            onStatus = {},
+            notifyVoiceFollowUp = false,
+            connectIfNeeded = { _, token ->
+                connectTokens.add(token)
+                PeripheralStatusSnapshot(connected = true)
+            },
+            runner = { _, _, _, _, _, _, _ -> RunResult(LocalAgentRuntime.STATUS_FINISHED, 1) },
+        )
+        assertEquals(LocalAgentRuntime.STATUS_FINISHED, voiceResult.status)
+        assertEquals(listOf("tok-1", "tok-1"), connectTokens.toList())
+    }
+
+    @Test
+    fun `LocalAgentController reuses a single OkHttpClient across multiple model steps`() {
+        val app = RuntimeEnvironment.getApplication()
+        val store = LocalAgentStore(app, InMemorySecretStore())
+        val config = AgentConfig(
+            vlmBaseUrl = "https://vlm.example.com",
+            vlmApiKey = "key",
+            vlmModel = "vlm-1",
+            maxSteps = 4,
+            stuckThreshold = 3,
+        )
+        var stepCalls = 0
+        val sharedHttp = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+            stepCalls++
+            val content = if (stepCalls == 1) {
+                JSONObject().put("frame_seq", 1).put(
+                    "action", JSONObject().put("type", "tap").put("x", 100).put("y", 200)
+                )
+            } else {
+                JSONObject().put("frame_seq", 2).put(
+                    "action", JSONObject().put("type", "finish")
+                ).put("reply", "ok")
+            }
+            val body = JSONObject().put(
+                "choices", JSONArray().put(
+                    JSONObject().put(
+                        "message", JSONObject().put("role", "assistant").put("content", content.toString())
+                    )
+                )
+            ).toString()
+            Response.Builder()
+                .request(chain.request())
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(body.toResponseBody("application/json".toMediaType()))
+                .build()
+        }).build()
+
+        var currentSeq = 1L
+        val frames = object : FrameSource {
+            override fun latest(): AgentFrame = AgentFrame(currentSeq, "QUJD", "d$currentSeq", currentSeq, 1080, 2400)
+            override fun waitNewerThan(seq: Long, timeoutMs: Long): AgentFrame {
+                currentSeq = seq + 1
+                return AgentFrame(currentSeq, "QUJD", "d$currentSeq", currentSeq, 1080, 2400)
+            }
+        }
+        val controller = LocalAgentController(
+            store = store,
+            config = config,
+            frames = frames,
+            observer = object : UiObserver {
+                override fun snapshot(): UiSnapshot = UiSnapshot(AgentPackages.TEST_APP)
+                override fun elements(): List<String> = emptyList()
+            },
+            actuator = object : Actuator {
+                override fun execute(action: AgentAction): ExecutionResult = ExecutionResult(true)
+                override fun releaseAll() = Unit
+            },
+            feedback = object : AgentFeedback {
+                override fun notify(message: String) = Unit
+            },
+            httpClient = sharedHttp,
+            stop = HardStopController(),
+        )
+
+        val result = controller.runGoalBlocking("测试两步复用")
+        assertEquals(LocalAgentRuntime.STATUS_FINISHED, result.status)
+        assertEquals(2, stepCalls)
+    }
+
+    @Test
+    fun `StandaloneVoiceRuntime reuses single HTTP client, awaits mute before speaking, and cancels in-flight ASR on hard stop`() {
+        val app = RuntimeEnvironment.getApplication()
+        val cfg = AgentConfig(
+            asrBaseUrl = "https://asr.example.com",
+            asrApiKey = "asr-key",
+            asrModel = "whisper-1",
+        )
+        val events = CopyOnWriteArrayList<String>()
+        val muteGate = CountDownLatch(1)
+        val muteEntered = CountDownLatch(1)
+        val ttsSpoken = CountDownLatch(1)
+        var asrRequests = 0
+        val asrEntered = CountDownLatch(1)
+        val asrCancelled = CountDownLatch(1)
+
+        val sharedAsrHttp = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+            asrRequests++
+            if (asrRequests == 1) {
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body("{\"text\":\"第一次语音\"}".toResponseBody("application/json".toMediaType()))
+                    .build()
+            } else {
+                asrEntered.countDown()
+                val call = chain.call()
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+                while (!call.isCanceled() && System.nanoTime() < deadline) {
+                    Thread.sleep(10)
+                }
+                if (call.isCanceled()) asrCancelled.countDown()
+                throw java.io.IOException("canceled")
+            }
+        }).build()
+
+        val fakeTts = object : TtsEngine {
+            private var done: (() -> Unit)? = null
+            override fun speak(text: String, onDone: () -> Unit, onError: (String) -> Unit) {
+                events.add("speak:$text")
+                done = onDone
+                ttsSpoken.countDown()
+            }
+            override fun stop() = Unit
+            override fun chineseOfflineAvailable(): Boolean = true
+            fun finish() = done?.invoke()
+        }
+
+        val firstGoalDone = CountDownLatch(1)
+        val runtime = StandaloneVoiceRuntime(
+            context = app,
+            transportProvider = { null },
+            configProvider = { cfg },
+            runGoal = {
+                firstGoalDone.countDown()
+                RunResult(LocalAgentRuntime.STATUS_FINISHED, 1)
+            },
+            onHardStop = {},
+            ttsEngine = fakeTts,
+            writeVoiceControl = { cmd ->
+                if (cmd == BleVoiceGatt.CMD_MUTE) {
+                    muteEntered.countDown()
+                    muteGate.await(2, TimeUnit.SECONDS)
+                    events.add("mute_acked")
+                } else if (cmd == BleVoiceGatt.CMD_UNMUTE) {
+                    events.add("unmute_acked")
+                } else if (cmd == BleVoiceGatt.CMD_LISTEN) {
+                    events.add("listen_acked")
+                }
+                true
+            },
+            asrHttpClient = sharedAsrHttp,
+            tailGuardMs = 0L,
+        )
+        try {
+            StandaloneAgentHost.ensureInitialized()
+            StandaloneAgentHost.installTestVoiceRuntime(runtime)
+
+            // 1) 验证静音确认完成之前 TTS 绝不开始播报
+            Thread { runtime.speech.speak("测试播报") }.start()
+            assertTrue(muteEntered.await(2, TimeUnit.SECONDS))
+            Thread.sleep(40)
+            assertTrue("外设静音确认前不得启动 TTS: $events", events.none { it.startsWith("speak:") })
+            muteGate.countDown()
+            assertTrue(ttsSpoken.await(2, TimeUnit.SECONDS))
+            assertEquals(listOf("mute_acked", "speak:测试播报"), events.toList())
+            fakeTts.finish()
+            assertEquals(listOf("mute_acked", "speak:测试播报", "unmute_acked"), events.toList())
+
+            // 2) 验证多轮听写复用同一个 OkHttpClient，且 HardStopReceiver 立即取消在途 ASR 请求
+            fun packet(flags: Int, seq: Int, payload: ByteArray = ByteArray(0)): ByteArray {
+                val out = ByteArray(8 + payload.size)
+                out[0] = 'A'.code.toByte()
+                out[1] = 'F'.code.toByte()
+                out[2] = 1
+                out[3] = flags.toByte()
+                out[4] = (seq and 0xFF).toByte()
+                out[5] = ((seq shr 8) and 0xFF).toByte()
+                out[6] = (payload.size and 0xFF).toByte()
+                out[7] = ((payload.size shr 8) and 0xFF).toByte()
+                payload.copyInto(out, 8)
+                return out
+            }
+            val chunk = ByteArray(10) { 0x11 }
+            runtime.onBleAudioPacket(packet(BleVoiceGatt.FLAG_START, 0))
+            runtime.onBleAudioPacket(packet(BleVoiceGatt.FLAG_DATA, 1, chunk))
+            runtime.onBleAudioPacket(packet(BleVoiceGatt.FLAG_END, 2))
+            assertTrue(firstGoalDone.await(2, TimeUnit.SECONDS))
+
+            runtime.onBleAudioPacket(packet(BleVoiceGatt.FLAG_START, 0))
+            runtime.onBleAudioPacket(packet(BleVoiceGatt.FLAG_DATA, 1, chunk))
+            runtime.onBleAudioPacket(packet(BleVoiceGatt.FLAG_END, 2))
+            assertTrue(asrEntered.await(2, TimeUnit.SECONDS))
+
+            HardStopReceiver().onReceive(app, Intent())
+            assertTrue("HardStopReceiver 必须立即取消在途 ASR 请求", asrCancelled.await(2, TimeUnit.SECONDS))
+            assertEquals(2, asrRequests)
+        } finally {
+            muteGate.countDown()
+            runtime.shutdown()
+        }
+    }
+
+    @Test
+    fun `HardStopReceiver does not block on slow voice unmute and runManagedGoal aborts cleanly when stopped during connect`() {
+        val app = RuntimeEnvironment.getApplication()
+        val store = LocalAgentStore(app, InMemorySecretStore())
+        store.saveConfig(
+            AgentConfig(
+                vlmBaseUrl = "https://vlm.example.com",
+                vlmApiKey = "vlm-secret",
+                vlmModel = "vlm-1",
+                hidToken = "tok-1",
+            )
+        )
+
+        // 1) 慢 BLE 解除静音不得阻塞 HardStopReceiver.onReceive 与 HID reset
+        val unmuteGate = CountDownLatch(1)
+        val fakeTts = object : TtsEngine {
+            override fun speak(text: String, onDone: () -> Unit, onError: (String) -> Unit) = Unit
+            override fun stop() = Unit
+            override fun chineseOfflineAvailable(): Boolean = true
+        }
+        val runtime = StandaloneVoiceRuntime(
+            context = app,
+            transportProvider = { null },
+            configProvider = { store.loadConfig() },
+            runGoal = { RunResult(LocalAgentRuntime.STATUS_FINISHED, 1) },
+            onHardStop = {},
+            ttsEngine = fakeTts,
+            writeVoiceControl = { cmd ->
+                if (cmd == BleVoiceGatt.CMD_UNMUTE) {
+                    unmuteGate.await(2, TimeUnit.SECONDS)
+                }
+                true
+            },
+        )
+        try {
+            StandaloneAgentHost.ensureInitialized()
+            StandaloneAgentHost.installTestVoiceRuntime(runtime)
+            assertTrue(runtime.speech.speak("正在播报"))
+            val t0 = System.nanoTime()
+            HardStopReceiver().onReceive(app, Intent())
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0)
+            assertTrue("HardStopReceiver 不得被慢速 BLE 解除静音阻塞，耗时=${elapsedMs}ms", elapsedMs < 300L)
+        } finally {
+            unmuteGate.countDown()
+            runtime.shutdown()
+            StandaloneAgentHost.resetForTest()
+        }
+
+        // 2) 连接阶段触发急停时，runManagedGoal 直接返回 STATUS_STOPPED 且不进入 runner
+        var runnerCalls = 0
+        val statuses = CopyOnWriteArrayList<String>()
+        val result = StandaloneAgentHost.runManagedGoal(
+            appContext = app,
+            goal = "连接中急停",
+            store = store,
+            onStatus = { statuses.add(it) },
+            notifyVoiceFollowUp = true,
+            reportTerminalOnStatus = true,
+            connectIfNeeded = { _, _ ->
+                StandaloneAgentHost.hardStop()
+                PeripheralStatusSnapshot(connected = false)
+            },
+            runner = { _, _, _, _, _, _, _ ->
+                runnerCalls++
+                RunResult(LocalAgentRuntime.STATUS_FINISHED, 1)
+            },
+        )
+        assertEquals(LocalAgentRuntime.STATUS_STOPPED, result.status)
+        assertEquals(0, runnerCalls)
+        assertEquals(listOf("任务已急停中止"), statuses.toList())
+
+        // 3) startGoal 遇到配置缺失只发送一次状态，不覆写为通用中止文案
+        val emptyStore = LocalAgentStore(app, InMemorySecretStore())
+        val configErrors = CopyOnWriteArrayList<String>()
+        val errLatch = CountDownLatch(1)
+        StandaloneAgentHost.startGoal(app, "无配置任务", emptyStore) { msg ->
+            configErrors.add(msg)
+            errLatch.countDown()
+        }
+        assertTrue(errLatch.await(2, TimeUnit.SECONDS))
+        Thread.sleep(50)
+        assertEquals(listOf("缺少多模态模型配置"), configErrors.toList())
     }
 }

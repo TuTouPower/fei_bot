@@ -333,9 +333,10 @@ class BleHidDebugReceiver : BroadcastReceiver() {
                             val speech = SpeechCoordinator(
                                 engine = tts,
                                 mute = object : com.aifei.agent.voice.MuteControl {
-                                    override fun setMuted(muted: Boolean) {
+                                    override fun setMuted(muted: Boolean): Boolean {
                                         val ok = transport.writeVoiceControl(if (muted) BleVoiceGatt.CMD_MUTE else BleVoiceGatt.CMD_UNMUTE)
                                         events += "${if (muted) "m" else "u"}=$ok"
+                                        return ok
                                     }
                                 },
                                 feedback = object : VoiceFeedback { override fun notify(message: String) = Unit },

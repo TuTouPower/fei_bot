@@ -27,6 +27,7 @@ class LocalAgentRuntimeTest {
     private class FakeDecider(
         private val decision: Decision,
         private val script: MutableList<Decision> = mutableListOf(),
+        private val autoFrameSeq: Boolean = false,
     ) : Decider {
         val seenFrames = mutableListOf<Long>()
         var calls = 0
@@ -39,7 +40,8 @@ class LocalAgentRuntimeTest {
         ): Decision {
             calls++
             seenFrames += frame.seq
-            return if (script.isNotEmpty()) script.removeAt(0) else decision
+            val next = if (script.isNotEmpty()) script.removeAt(0) else decision
+            return if (autoFrameSeq && next.frameSeq == null) next.copy(frameSeq = frame.seq) else next
         }
     }
 
@@ -64,13 +66,14 @@ class LocalAgentRuntimeTest {
         maxSteps: Int = 3,
         stuckThreshold: Int = 2,
         script: MutableList<Decision> = mutableListOf(),
+        autoFrameSeq: Boolean = false,
+        stop: HardStopController = HardStopController(),
     ): Fixture {
         val frames = FakeFrames(AgentFrame(1, "b64", "d1", 1))
         val observer = FakeObserver(UiSnapshot(AgentPackages.TEST_APP))
         val actuator = FakeActuator()
         val feedback = FakeFeedback()
-        val stop = HardStopController()
-        val decider = FakeDecider(decision, script)
+        val decider = FakeDecider(decision, script, autoFrameSeq)
         val runtime = LocalAgentRuntime(
             config = AgentRunConfig(maxSteps, stuckThreshold, frameTimeoutMs = 10),
             frames = frames,
@@ -111,14 +114,22 @@ class LocalAgentRuntimeTest {
     @Test
     fun `finish exits with reply after executing the action`() {
         val f = fixture(
-            tapDecision(),
-            script = mutableListOf(tapDecision(), Decision(action = AgentAction.Finish, reply = "完成")),
+            tapDecision(frameSeq = 1L),
+            script = mutableListOf(tapDecision(frameSeq = 1L), Decision(action = AgentAction.Finish, reply = "完成", frameSeq = 2L)),
         )
         val result = f.runtime.run("填写表单")
         assertEquals(LocalAgentRuntime.STATUS_FINISHED, result.status)
         assertEquals("完成", result.reply)
         assertEquals(listOf<AgentAction>(AgentAction.Tap(100, 200)), f.actuator.actions)
         assertTrue(f.feedback.messages.isNotEmpty())
+    }
+
+    @Test
+    fun `missing decision frame sequence is rejected before dispatch`() {
+        val f = fixture(tapDecision())
+        val result = f.runtime.run("点击按钮")
+        assertEquals(LocalAgentRuntime.STATUS_BLOCKED_STALE, result.status)
+        assertTrue(f.actuator.actions.isEmpty())
     }
 
     @Test
@@ -131,7 +142,7 @@ class LocalAgentRuntimeTest {
 
     @Test
     fun `missing fresh frame after execution blocks the loop`() {
-        val f = fixture(tapDecision())
+        val f = fixture(tapDecision(frameSeq = 1L))
         f.frames.provideNewer = false
         val result = f.runtime.run("填写表单")
         assertEquals(LocalAgentRuntime.STATUS_BLOCKED_STALE, result.status)
@@ -170,7 +181,7 @@ class LocalAgentRuntimeTest {
 
     @Test
     fun `ask_user converges without an action`() {
-        val f = fixture(Decision(askUser = "请本人确认"))
+        val f = fixture(Decision(askUser = "请本人确认", frameSeq = 1L))
         val result = f.runtime.run("填写表单")
         assertEquals(LocalAgentRuntime.STATUS_ASK_USER, result.status)
         assertEquals("请本人确认", result.reply)
@@ -179,7 +190,7 @@ class LocalAgentRuntimeTest {
 
     @Test
     fun `unchanged frames stop after the configured threshold`() {
-        val f = fixture(tapDecision(), stuckThreshold = 2)
+        val f = fixture(tapDecision(), stuckThreshold = 2, autoFrameSeq = true)
         f.frames.nextDigest = "same"
         val result = f.runtime.run("填写表单")
         assertEquals(LocalAgentRuntime.STATUS_STOPPED_STUCK, result.status)
@@ -188,7 +199,7 @@ class LocalAgentRuntimeTest {
 
     @Test
     fun `step limit is enforced`() {
-        val f = fixture(tapDecision(), maxSteps = 3, stuckThreshold = 5)
+        val f = fixture(tapDecision(), maxSteps = 3, stuckThreshold = 5, autoFrameSeq = true)
         val result = f.runtime.run("填写表单")
         assertEquals(LocalAgentRuntime.STATUS_MAX_STEPS, result.status)
         assertEquals(3, result.stepsExecuted)
@@ -203,11 +214,24 @@ class LocalAgentRuntimeTest {
     }
 
     @Test
-    fun `hard stop releases hid keys within one second`() {
-        val f = fixture(tapDecision())
-        val elapsed = f.runtime.stopAndRelease()
-        assertTrue(elapsed < 1_000L)
-        assertEquals(1, f.actuator.releases)
-        assertTrue(f.stop.isStopped())
+    fun `global AgentStopHub hard stop cancels runtime and releases hid keys within one second`() {
+        var released = 0
+        AgentStopHub.installHid(object : HidControl {
+            override fun releaseAll() { released++ }
+        })
+        AgentStopHub.controller().reset()
+        try {
+            val f = fixture(tapDecision(frameSeq = 1L), stop = AgentStopHub.controller())
+            val elapsed = AgentStopHub.hardStop()
+            val result = f.runtime.run("点击按钮")
+            assertTrue(elapsed < 1_000L)
+            assertEquals(1, released)
+            assertTrue(AgentStopHub.controller().isStopped())
+            assertEquals(LocalAgentRuntime.STATUS_STOPPED, result.status)
+            assertTrue(f.actuator.actions.isEmpty())
+        } finally {
+            AgentStopHub.installHid(NoOpHidControl)
+            AgentStopHub.controller().reset()
+        }
     }
 }

@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -40,6 +41,7 @@ internal object StandaloneAgentHost {
     }
     private val taskRunning = AtomicBoolean(false)
     private val peripheralFlow = MutableStateFlow(PeripheralStatusSnapshot())
+    private val vlmHttpClient: OkHttpClient = VlmClient.defaultHttpClient()
 
     val peripheralState: StateFlow<PeripheralStatusSnapshot> = peripheralFlow.asStateFlow()
 
@@ -59,6 +61,9 @@ internal object StandaloneAgentHost {
                         releasePeripheral()
                     }
                 })
+            }
+            AgentStopHub.installStopListener {
+                voiceRuntime?.cancelAll()
             }
         }
     }
@@ -132,43 +137,20 @@ internal object StandaloneAgentHost {
         onStatus: (String) -> Unit = {},
     ) {
         val appContext = context.applicationContext
-        ensureInitialized()
-        val config = store.loadConfig()
-        val configError = config.validationError()
-        if (configError != null) {
-            onStatus(configError)
-            return
-        }
-        if (!taskRunning.compareAndSet(false, true)) {
-            onStatus("已有本地任务在执行，请先急停或等待结束")
-            return
-        }
-        val stop = AgentStopHub.controller()
-        stop.reset()
         scope.launch {
-            try {
-                if (activeClient()?.connected != true && config.hidToken.isNotBlank()) {
-                    connectPeripheral(appContext, config.hidToken)
-                }
-                val result = executeConfiguredGoal(appContext, goal, store, config, stop, onStatus, notifyVoiceFollowUp = true)
-                when {
-                    result.status == LocalAgentRuntime.STATUS_FINISHED || result.status == LocalAgentRuntime.STATUS_ASK_USER -> Unit
-                    result.status == LocalAgentRuntime.STATUS_STOPPED -> onStatus("任务已急停中止")
-                    result.blockedReason.isNotBlank() -> onStatus("任务中止（${result.status}）：${result.blockedReason}")
-                    else -> onStatus("任务中止（${result.status}）")
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "startGoal failed: ${e.message}")
-                onStatus("任务异常：${e.message ?: e.javaClass.simpleName}")
-            } finally {
-                taskRunning.set(false)
-            }
+            runManagedGoal(
+                appContext = appContext,
+                goal = goal,
+                store = store,
+                onStatus = onStatus,
+                notifyVoiceFollowUp = true,
+                reportTerminalOnStatus = true,
+            )
         }
     }
 
     fun hardStop(): Long {
         ensureInitialized()
-        voiceRuntime?.cancelAll()
         return AgentStopHub.hardStop()
     }
 
@@ -217,6 +199,7 @@ internal object StandaloneAgentHost {
             closeSessionLocked()
             taskRunning.set(false)
             peripheralFlow.value = PeripheralStatusSnapshot()
+            AgentStopHub.installStopListener(null)
             AgentStopHub.installHid(NoOpHidControl)
             AgentStopHub.controller().reset()
         }
@@ -240,19 +223,60 @@ internal object StandaloneAgentHost {
 
     private fun runSpokenGoal(appContext: Context, spokenGoal: String, store: LocalAgentStore): RunResult {
         val statusCb: (String) -> Unit = { msg -> voiceStatusListener?.invoke(msg) }
+        return runManagedGoal(
+            appContext = appContext,
+            goal = spokenGoal,
+            store = store,
+            onStatus = statusCb,
+            notifyVoiceFollowUp = false,
+        )
+    }
+
+    internal fun runManagedGoal(
+        appContext: Context,
+        goal: String,
+        store: LocalAgentStore,
+        onStatus: (String) -> Unit,
+        notifyVoiceFollowUp: Boolean,
+        reportTerminalOnStatus: Boolean = false,
+        connectIfNeeded: (Context, String) -> PeripheralStatusSnapshot = ::connectPeripheral,
+        runner: (Context, String, LocalAgentStore, AgentConfig, HardStopController, (String) -> Unit, Boolean) -> RunResult = ::executeConfiguredGoal,
+    ): RunResult {
+        ensureInitialized()
         val config = store.loadConfig()
         config.validationError()?.let { err ->
-            statusCb(err)
+            onStatus(err)
             return RunResult(LocalAgentRuntime.STATUS_BLOCKED_EXECUTION, 0, blockedReason = err)
         }
         if (!taskRunning.compareAndSet(false, true)) {
             val busy = "已有本地任务在执行，请先急停或等待结束"
-            statusCb(busy)
+            onStatus(busy)
             return RunResult(LocalAgentRuntime.STATUS_BLOCKED_EXECUTION, 0, blockedReason = busy)
         }
         val stop = AgentStopHub.controller().apply { reset() }
         return try {
-            executeConfiguredGoal(appContext, spokenGoal, store, config, stop, statusCb, notifyVoiceFollowUp = false)
+            if (activeClient()?.connected != true && config.hidToken.isNotBlank()) {
+                connectIfNeeded(appContext, config.hidToken)
+            }
+            if (stop.isStopped()) {
+                if (reportTerminalOnStatus) onStatus("任务已急停中止")
+                return RunResult(LocalAgentRuntime.STATUS_STOPPED, 0)
+            }
+            val result = runner(appContext, goal, store, config, stop, onStatus, notifyVoiceFollowUp)
+            if (reportTerminalOnStatus) {
+                when {
+                    result.status == LocalAgentRuntime.STATUS_FINISHED || result.status == LocalAgentRuntime.STATUS_ASK_USER -> Unit
+                    result.status == LocalAgentRuntime.STATUS_STOPPED -> onStatus("任务已急停中止")
+                    result.blockedReason.isNotBlank() -> onStatus("任务中止（${result.status}）：${result.blockedReason}")
+                    else -> onStatus("任务中止（${result.status}）")
+                }
+            }
+            result
+        } catch (e: Exception) {
+            Log.w(TAG, "runManagedGoal failed: ${e.message}")
+            val reason = e.message ?: e.javaClass.simpleName
+            onStatus("任务异常：$reason")
+            RunResult(LocalAgentRuntime.STATUS_BLOCKED_EXECUTION, 0, blockedReason = reason)
         } finally {
             taskRunning.set(false)
         }
@@ -292,7 +316,16 @@ internal object StandaloneAgentHost {
             speakAskUser = false,
         )
         onStatus("执行中：$goal")
-        val controller = LocalAgentController(store, config, frameSource, observer, actuator, feedback, scope)
+        val controller = LocalAgentController(
+            store = store,
+            config = config,
+            frames = frameSource,
+            observer = observer,
+            actuator = actuator,
+            feedback = feedback,
+            httpClient = vlmHttpClient,
+            stop = stop,
+        )
         val result = controller.runGoalBlocking(goal)
         if (notifyVoiceFollowUp) voice.onGoalFinished(goal, result)
         return result

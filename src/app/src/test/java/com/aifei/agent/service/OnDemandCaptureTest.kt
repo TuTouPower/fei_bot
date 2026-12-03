@@ -136,12 +136,27 @@ class OnDemandCaptureTest {
 
             // 单次按需截图成功：计数递增
             service.onDemandShotHook = { cb ->
-                cb(CaptureShotResult.Success("ZmFrZQ==", "hash-1", 123L))
+                cb(CaptureShotResult.Success("ZmFrZQ==", "hash-1", 123L, width = 1440, height = 3120))
             }
             val ok = service.captureOnDemandShot(timeoutMs = 500L)
             assertTrue(ok is CaptureShotResult.Success)
+            val okShot = ok as CaptureShotResult.Success
+            assertEquals(1440, okShot.width)
+            assertEquals(3120, okShot.height)
             assertEquals(1L, service.onDemandCaptureCount())
             assertEquals(1L, AiFeiAccessibilityService.state.value.onDemandCaptures)
+
+            // OnDemandFrameSource 将真实截图宽高透传到 AgentFrame
+            val source = OnDemandFrameSource(
+                captureOneShot = { CaptureShotResult.Success("ZmFrZQ==", "hash-2", 456L, width = 1440, height = 3120) },
+                canCapture = { true },
+                stop = HardStopController(),
+                minIntervalMs = 0L,
+            )
+            val frame = source.latest()
+            assertNotNull(frame)
+            assertEquals(1440, frame!!.width)
+            assertEquals(3120, frame.height)
 
             // 超时路径返回 Failed 且不递增计数
             service.onDemandShotHook = { _ -> /* 不回调模拟超时 */ }

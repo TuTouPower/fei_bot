@@ -21,7 +21,7 @@
 |执行器|真正发出点击/滑动/输入的一端：开发期为 Mac 编排与 ADB/模拟桥；路线 3 由取屏 App 内的双模执行器直连 ESP32|
 |HID 桥|ESP32-S3 固件，默认作为 Android 的纯鼠标/指针外设（含返回/回桌面功能键），不注册实体键盘以保留手机屏幕软键盘；可选编译开关保留临时键盘后备|
 |归一化坐标|0..1000 的相对坐标，执行端换算成像素或 HID 绝对坐标|
-|动作|模型输出的一步操作：tap、swipe、input_text、open_app、finish 等|
+|动作|模型输出的一步操作：端侧 VLM 契约为 `tap`、`long_press`、`swipe`、`type`、`key`、`launch`、`wait`、`back`、`home`、`finish`；开发期 Mac 编排契约为 `tap`、`long_press`、`swipe`、`input_text`、`open_app`、`back`、`home`、`wait`、`finish`|
 |回读|动作执行后重新取帧，供模型确认效果|
 |测试 App|`src/testapp`，常见手机能力的回归靶场，不是业务 App|
 |能力回归|`tests/e2e/test_testapp.py` 验证网页弹窗、媒体实际播放完成、画廊换页、高级列表操作与首页入口可见性；相机与普通列表只检查首页入口可见。`tests/e2e/run_regression.py` 验证多步长任务与纯视觉模式|

@@ -40,8 +40,6 @@ internal data class AgentConfig(
 
     fun vlmEndpoint(): String = endpoint(vlmBaseUrl, "/v1/chat/completions")
 
-    fun asrEndpoint(): String = endpoint(asrBaseUrl, "/v1/audio/transcriptions")
-
     companion object {
         const val DEFAULT_MAX_STEPS = 8
         const val DEFAULT_STUCK_THRESHOLD = 3

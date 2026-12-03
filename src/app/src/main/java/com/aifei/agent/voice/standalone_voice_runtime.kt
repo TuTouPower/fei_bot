@@ -6,6 +6,7 @@ import com.aifei.agent.agent.AgentConfig
 import com.aifei.agent.agent.RunResult
 import com.aifei.agent.bridge.BleGattTransport
 import com.aifei.agent.bridge.BleVoiceGatt
+import okhttp3.OkHttpClient
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -21,8 +22,14 @@ internal class StandaloneVoiceRuntime(
     private val onStatus: (String) -> Unit = {},
     ttsEngine: TtsEngine? = null,
     private val writeVoiceControl: (Byte) -> Boolean = { cmd ->
-        transportProvider()?.writeVoiceControl(cmd) == true
+        val transport = transportProvider()
+        if (transport == null || !transport.hasVoiceControl()) {
+            cmd != BleVoiceGatt.CMD_LISTEN
+        } else {
+            transport.writeVoiceControl(cmd)
+        }
     },
+    private val asrHttpClient: OkHttpClient = AsrClient.defaultHttpClient(),
     tailGuardMs: Long = SpeechCoordinator.DEFAULT_TAIL_GUARD_MS,
 ) {
     private val bleControlExecutor = Executors.newSingleThreadExecutor { r ->
@@ -33,23 +40,32 @@ internal class StandaloneVoiceRuntime(
     private val engine: TtsEngine = ttsEngine ?: ownedTts!!
 
     val voiceControl: PeripheralVoiceControl = object : PeripheralVoiceControl {
-        override fun setMuted(muted: Boolean) {
+        override fun setMuted(muted: Boolean): Boolean {
             val cmd = if (muted) BleVoiceGatt.CMD_MUTE else BleVoiceGatt.CMD_UNMUTE
-            bleControlExecutor.execute {
-                runCatching { writeVoiceControl(cmd) }
-                    .onFailure { Log.w(TAG, "writeVoiceControl($cmd) failed: ${it.message}") }
+            return submitVoiceControl(cmd)
+        }
+
+        override fun releaseMuteAsync() {
+            if (bleControlExecutor.isShutdown) return
+            runCatching {
+                bleControlExecutor.execute {
+                    runCatching { writeVoiceControl(BleVoiceGatt.CMD_UNMUTE) }
+                        .onFailure { Log.w(TAG, "writeVoiceControl(unmute) failed: ${it.message}") }
+                }
             }
         }
 
-        override fun openFollowUpListen(): Boolean = runCatching {
-            // 与 setMuted 共用单线程队列，保证严格 FIFO 顺序：先 'u' 解除静音再 'l' 开麦续听
-            bleControlExecutor.submit<Boolean> {
-                writeVoiceControl(BleVoiceGatt.CMD_LISTEN)
-            }.get(VOICE_CTRL_WAIT_MS, TimeUnit.MILLISECONDS)
-        }.onFailure {
-            Log.w(TAG, "openFollowUpListen failed: ${it.message}")
-        }.getOrDefault(false)
+        override fun openFollowUpListen(): Boolean = submitVoiceControl(BleVoiceGatt.CMD_LISTEN)
     }
+
+    private fun submitVoiceControl(cmd: Byte): Boolean = runCatching {
+        // 与静音、解除静音、续听共用单线程队列，保证严格 FIFO 顺序且调用方收到写入确认
+        bleControlExecutor.submit<Boolean> {
+            writeVoiceControl(cmd)
+        }.get(VOICE_CTRL_WAIT_MS, TimeUnit.MILLISECONDS)
+    }.onFailure {
+        Log.w(TAG, "writeVoiceControl($cmd) failed: ${it.message}")
+    }.getOrDefault(false)
 
     val speech: SpeechCoordinator = SpeechCoordinator(
         engine = engine,
@@ -63,9 +79,13 @@ internal class StandaloneVoiceRuntime(
     val coordinator: VoiceDialogCoordinator = VoiceDialogCoordinator(
         speech = speech,
         voiceControl = voiceControl,
-        transcribeWav = { wav ->
+        transcribeWav = { wav, asrStop ->
             val cfg = configProvider()
-            AsrClient(AsrConfig(cfg.asrBaseUrl, cfg.asrApiKey, cfg.asrModel)).transcribe(wav)
+            AsrClient(
+                config = AsrConfig(cfg.asrBaseUrl, cfg.asrApiKey, cfg.asrModel),
+                client = asrHttpClient,
+                stop = asrStop,
+            ).transcribe(wav)
         },
         runGoal = runGoal,
         onHardStop = onHardStop,

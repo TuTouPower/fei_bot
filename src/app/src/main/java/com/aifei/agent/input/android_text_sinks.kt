@@ -342,20 +342,15 @@ class AccessibilityNodeTextWriter(
     }
 }
 
-/** 第 2 级粘贴菜单定位器：优先通过无障碍跨窗口树定位「粘贴」气泡，自绘不可读时允许回退视觉定位。 */
+/** 第 2 级粘贴菜单定位器：通过无障碍跨窗口树定位「粘贴」气泡。 */
 class AccessibilityPasteMenuLocator(
     private val serviceProvider: () -> AccessibilityService?,
     private val screenSizeProvider: ((AccessibilityService) -> Pair<Int, Int>)? = null,
-    private val visualFallback: (() -> NormalizedPoint?)? = null,
 ) : PasteMenuLocator {
     override fun findPasteButton(): NormalizedPoint? {
-        val service = serviceProvider()
-        if (service != null) {
-            val (width, height) = screenSizeProvider?.invoke(service) ?: defaultScreenSize(service)
-            val snapshots = captureWindowSnapshots(service)
-            findPasteMenuPoint(snapshots, width, height)?.let { return it }
-        }
-        return visualFallback?.invoke()
+        val service = serviceProvider() ?: return null
+        val (width, height) = screenSizeProvider?.invoke(service) ?: defaultScreenSize(service)
+        return findPasteMenuPoint(captureWindowSnapshots(service), width, height)
     }
 }
 
@@ -363,7 +358,6 @@ class AccessibilityPasteMenuLocator(
 class AccessibilityKeypadLocator(
     private val serviceProvider: () -> AccessibilityService?,
     private val screenSizeProvider: ((AccessibilityService) -> Pair<Int, Int>)? = null,
-    private val softKeyboardFallback: ((String, Rect?) -> List<NormalizedPoint>?)? = null,
 ) : KeypadLocator {
     override fun findPageKeypad(text: String): List<NormalizedPoint>? {
         val service = serviceProvider() ?: return null
@@ -374,12 +368,7 @@ class AccessibilityKeypadLocator(
     override fun findSoftKeyboardKeys(text: String): List<NormalizedPoint>? {
         val service = serviceProvider() ?: return null
         val (width, height) = screenSizeProvider?.invoke(service) ?: defaultScreenSize(service)
-        val snapshots = captureWindowSnapshots(service)
-        findSoftKeyboardKeyPoints(snapshots, text, width, height)?.let { return it }
-        val imeBounds = snapshots
-            .firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD && !it.bounds.isEmpty }
-            ?.bounds
-        return softKeyboardFallback?.invoke(text, imeBounds)
+        return findSoftKeyboardKeyPoints(captureWindowSnapshots(service), text, width, height)
     }
 }
 

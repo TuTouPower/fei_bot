@@ -1,12 +1,12 @@
 # 架构
 
-fei_bot 是 Android 取屏 + Mac 决策 + ESP32 HID 执行的混合手机助手。手机只负责采集和传输画面，操作全部由外接 HID 设备完成。最终目标是把观察、决策、记忆与语音交互全部收进手机 App：Mac 退居开发期调试与回归辅助角色，外部只保留 OpenAI 兼容 ASR 与多模态大模型两个接口。
+fei_bot 当前以「脱离电脑的端侧随身语音 AI 助手」为默认生产形态：手机 App 在本机完成按需无障碍看屏、状态/历史/偏好加密持久化、意图直达、多模态模型决策、安全护栏与离线语音交互，所有触控/指针动作经 BLE/USB 下发 ESP32-S3 单板外设硬件执行，外部仅连接用户配置的 OpenAI 兼容 ASR 与多模态大模型接口。开发期同时保留可选的「Mac 画面共享与自动化回归」拓扑，Mac 仅承担研发调试、固件构建与测试靶场回归辅助。
 
 ## 分层
 
 |层|位置|职责|
 |---|---|---|
-|取屏 App|`src/app`|无障碍服务截图，HTTPS 把 JPEG 发给配对的 Mac；NFC/USB 物理拉起后自检并自愈无障碍绑定，权限就绪时自动进入前台保活待命并交还屏幕；语音链路把 BLE 音频流重组解码为 WAV，交外部 ASR 转写并用系统离线 TTS 播报；端侧 Agent 在本地完成加密配置、任务记忆、第 0 层 Intent 直达、OpenAI 兼容多模态闭环与安全护栏|
+|手机端 App|`src/app`|默认独立助手形态：NFC/USB 物理拉起后自检并自愈无障碍绑定，进入零轮询独立待命；任务期按需无障碍取帧与读窗口，经 `LocalAgentRuntime` / `StandaloneAgentHost` 完成端侧加密存储、第 0 层 Intent 直达、VLM 决策、安全护栏、`PeripheralActuator` 外设执行与免键盘文字输入，以及 `StandaloneVoiceRuntime` 语音收发与离线中文 TTS 播报；开发调试区可选开启 HTTPS 画面推流供 Mac 回归|
 |测试 App|`src/testapp`|常见手机能力的回归靶场：列表、表单、上传、相机、标签页、弹窗、WebView、媒体、画板、输入检测|
 |ESP32-S3 合一固件|`src/firmware/hid_bridge`|USB 绝对 HID、BLE 多点直驱绝对触控 + 相对鼠标回退、私有 BLE 控制与音频服务。核心 0 负责采音、WakeNet9、VAD 和 ADPCM，核心 1 负责 HID。Wi-Fi TCP 由开发开关启用|
 |Mac 编排|`scripts/`|画面接收端（`screen_receiver.py`）、HID 客户端（`hid_client.py`）、决策编排运行时（`agent_runtime.py`，观察复核、动作与回读、模型客户端分列 `agent_runtime_*.py`）与中文输入路由（`chinese_input.py`）|
@@ -27,11 +27,11 @@ fei_bot 是 Android 取屏 + Mac 决策 + ESP32 HID 执行的混合手机助手�
 
 ## 边界
 
-- 取屏 App 不执行点击、输入或启动应用；这些能力已从 App 内移除。
+- 手机 App 严禁声明 `canPerformGestures`，绝不经无障碍手势直接注入触控。开发期 Mac 画面共享模式仅采集并上送画面；生产独立助手模式下，由 `PeripheralActuator` 经 ESP32 硬件外设执行点击/长按/滑动、经免键盘四级路由完成文字输入，并按当前运行模式围栏（`DAILY` / `DEV_TEST`）由手机拉起许可应用；自动化回归只操作 `com.aifei.testapp` 与系统界面。
 - 新共享会话由取屏 App 的「开始共享画面」按钮授权；NFC（`aifei://wake`）与 USB 接入广播同样可拉起 App，并在前置权限（无障碍已绑定、已配对、通知已启用）齐备时免点击自动进入待命。权限缺失时停在引导界面，不自动退回后台，也不循环重试。
 - 无障碍自愈：`WakeIntentRouter` 只识别物理唤醒 Intent；`AccessibilitySelfHeal` 读取 `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES` 判定服务是否已登记，服务未绑定且持有 `WRITE_SECURE_SETTINGS` 时刷新启用列表并重绑；无该权限或通知未启用时展示缺失项引导。重试由 `SelfHealRetryPolicy` 限次（3 次）与冷却（60 秒）约束，成功待命后计数清零。
 - 自动待命以 `startForeground` 保活，通知保留「暂停/停止待命」入口；`canPerformGestures` 始终不声明，App 不执行手势。锁屏或熄屏时 `CaptureGate` 暂停取帧但保持待命会话，解锁后同一会话自动恢复取帧。
-- 语音链路：`VoiceStreamAssembler` 校验 BLE 音频帧序号并解码 IMA ADPCM 为 16kHz 单声道 PCM，`WavEncoder` 封装标准 WAV；`AsrClient` 以 OpenAI 兼容 multipart 提交，`SpeechCoordinator` 在播报前后经 `MuteControl` 下发 ESP32 静音/恢复，异常路径必定释放。`MuteControl` / `TtsEngine` 是集成接缝，BLE GATT 音频与连接管理的具体绑定待 t034/t036 合入后在集成阶段核对。
+- 语音链路：`StandaloneAgentHost` 将 `BleGattTransport.onAudioPacket` 与语音控制特征绑定到 `StandaloneVoiceRuntime` 与 `VoiceDialogCoordinator`；`VoiceStreamAssembler` 校验 BLE 音频帧序号并解码 IMA ADPCM 为 16kHz 单声道 PCM，`WavEncoder` 封装标准 WAV；`AsrClient` 复用单个 `OkHttpClient` 以 OpenAI 兼容 multipart 提交并接入会话取消生命周期；`OfflineTtsEngine` 仅选择已安装且不依赖网络的离线中文 `Voice`；`SpeechCoordinator` 在确认外设静音（`'m'`）后才开始播报，完成后经 220ms 尾音保护窗确认解除静音（`'u'`），异常与取消路径必定释放。
 - 回归只操作 `com.aifei.testapp` 与系统界面，不触碰第三方应用。
 - Mac 编排按精确包名放行前台与 `open_app`：测试 App、桌面、状态栏、文件选择器、权限弹窗与系统设置；前缀相似的包一律拒绝。
 - 文字输入只对测试 App 执行。系统界面上的 `input_text` 在点击目标控件前即被拒绝，ADB 与 HID 执行器各自复核目标包名。
@@ -51,7 +51,8 @@ fei_bot 是 Android 取屏 + Mac 决策 + ESP32 HID 执行的混合手机助手�
 `src/app/agent` 把编排从 Mac 迁到手机：
 
 - `LocalAgentStore` 将端侧设置、密钥、任务历史、偏好记忆和调试配对保存为单个带版本的 AES-GCM 快照，由 Android Keystore 密钥保护。旧数据经全量解析，加密快照原子提交并回读后才清理旧值。损坏数据保留供恢复。任务历史按数量和天数裁剪，任务截图在内存处理。板载唤醒词由 NVS 保存，App 从外设读取当前选择。
-- `LocalAgentRuntime` 实现「状态检查 → 第 0 层 `IntentFastPath` 直达 → 按需取帧 → `VlmClient` 决策 → 前台/风险复核 → 执行 → 按需等新帧回读」状态机。决策必须带当前帧序号，执行后拿不到更新帧即以 `blocked_stale` 停止，绝不把动作前旧帧当结果。
+- `LocalAgentRuntime` 实现「状态检查 → 第 0 层 `IntentFastPath` 直达 → 按需取帧 → `VlmClient` 决策 → 帧序号与前台/风险复核 → 执行 → 按需等新帧回读」状态机。视觉请求携带真实截图宽高与当次帧序号，系统提示按 `scopeMode`（`DAILY`/`DEV_TEST`）同步切换；缺少或错配帧序号的非风险决策在执行前一律以 `blocked_stale` 阻断，执行后拿不到更新帧同样以 `blocked_stale` 停止，绝不把动作前旧帧当结果。
+- 手动与语音任务入口统一经 `StandaloneAgentHost.runManagedGoal` 共用同一初始化、配置校验、任务互斥、急停复位与外设自动建连门禁；`LocalAgentController` 复用宿主共享的 `OkHttpClient` 与单一 `VlmClient`，所有急停入口统一经 `AgentStopHub` 取消在途 VLM/ASR 请求并释放外设。
 - 独立待命与按需取屏省电（`t041`）：`MainActivity` 默认以「脱离电脑独立助手」为主入口（无需电脑配对、无需 Wi-Fi，原 Mac 画面共享收折为可选开发调试区）；NFC/USB 物理唤醒在本地模型配置就绪时直接调用 `AiFeiAccessibilityService.startStandaloneStandby()` 进入前台保活待命并退回后台交还屏幕。独立待命空闲期不启动任何定时截图协程（严守零轮询截图）；仅在本地任务步内经 `OnDemandFrameSource` 按需调用 `captureOnDemandShot()` 实时截取单帧（内置 `>=360ms` 节拍及限频码 `3` 有界退避重试，见 `d005`），并经 `AccessibilityUiObserver` 实时读取当前活动窗口包名、控件摘要、密码框与防截屏受保护状态；任务结束或急停后立即恢复零截图休眠。
 - 生产入口全模块总装（`StandaloneAgentHost` / `PeripheralActuator`）：将 `LocalAgentController` 与真实 `BleBridgeSession` / `PointerExecutor` / 免键盘四级 `TextInputRouter`（`t044`）及 `AgentStopHub` 全局急停绑定；`AndroidManifest.xml` 声明标准 `<queries>`（`ACTION_MAIN`/`CATEGORY_LAUNCHER`）以支持 Android 11+ 应用拉起，并注册通知栏 `HardStopReceiver`（点按设置页或通知栏急停即取消在途请求并向已连接外设下发 `reset`）；`AgentSettingsActivity` 提供外设连接态、加密口令保存与板载唤醒词（`wake_list` / `wake_set`）下拉切换。
 - `RiskGuard` 与日常/测试双模式围栏（`t042`）：`AgentScopeMode` 提供「日常使用模式（`DAILY`，默认）」与「开发测试模式（`DEV_TEST`）」并在设置页可切；日常模式允许操作常规第三方应用，仍强制守住锁屏、`FLAG_SECURE`、密码框与支付/转账/密码/删除等高风险关键词；开发测试模式严格锁定只放行系统界面与 `com.aifei.testapp`（自动化回归入口强制启用），防止自动化测试触碰第三方账号。

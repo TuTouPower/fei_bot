@@ -43,6 +43,39 @@ class VlmProtocolTest {
     }
 
     @Test
+    fun `system prompt switches allowed scope between daily and dev-test modes`() {
+        val dailyJson = JSONObject(
+            VlmRequestBuilder.build(
+                config().copy(scopeMode = AgentScopeMode.DAILY),
+                "打开微信",
+                AgentFrameView("QUJD", 1080, 2400),
+                ObservationView("com.tencent.mm"),
+                emptyList(),
+                1,
+                1L,
+            )
+        )
+        val dailyPrompt = dailyJson.getJSONArray("messages").getJSONObject(0).getString("content")
+        assertTrue(dailyPrompt, dailyPrompt.contains("日常使用模式"))
+        assertTrue(dailyPrompt, !dailyPrompt.contains("只允许操作测试 App com.aifei.testapp"))
+
+        val devJson = JSONObject(
+            VlmRequestBuilder.build(
+                config().copy(scopeMode = AgentScopeMode.DEV_TEST),
+                "打开测试App",
+                AgentFrameView("QUJD", 1080, 2400),
+                ObservationView("com.aifei.testapp"),
+                emptyList(),
+                1,
+                1L,
+            )
+        )
+        val devPrompt = devJson.getJSONArray("messages").getJSONObject(0).getString("content")
+        assertTrue(devPrompt, devPrompt.contains("开发测试模式"))
+        assertTrue(devPrompt, devPrompt.contains("只允许操作测试 App com.aifei.testapp"))
+    }
+
+    @Test
     fun `parse clamps coordinates and keeps frame sequence`() {
         val content = JSONObject().put("thought", "点击").put("frame_seq", 7).put(
             "action", JSONObject().put("type", "tap").put("x", 1200).put("y", -5)

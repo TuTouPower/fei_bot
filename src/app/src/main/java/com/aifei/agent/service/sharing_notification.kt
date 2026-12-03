@@ -94,16 +94,16 @@ private fun BroadcastReceiver.runStopOffMainThread(work: () -> Unit) {
 
 class StopSharingReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        AgentStopHub.controller().trigger()
+        AgentStopHub.triggerStopOnly()
         AiFeiAccessibilityService.instance?.stopSharing("已停止待命")
         SharingNotification(context).hide()
-        runStopOffMainThread { AgentStopHub.hardStop() }
+        runStopOffMainThread { AgentStopHub.releaseHidOnly() }
     }
 }
 
 class HardStopReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        AgentStopHub.controller().trigger()
-        runStopOffMainThread { AgentStopHub.hardStop() }
+        AgentStopHub.triggerStopOnly()
+        runStopOffMainThread { AgentStopHub.releaseHidOnly() }
     }
 }

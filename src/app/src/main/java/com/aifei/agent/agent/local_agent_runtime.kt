@@ -5,6 +5,8 @@ internal data class AgentFrame(
     val jpegBase64: String,
     val digest: String,
     val capturedAtMs: Long,
+    val width: Int = 1080,
+    val height: Int = 2400,
 )
 
 internal interface FrameSource {
@@ -125,14 +127,15 @@ internal class LocalAgentRuntime(
                 return@repeat
             }
 
-            if (decision.frameSeq != null && decision.frameSeq != frame.seq) {
-                feedback.notify("任务受阻：决策帧已过期", FeedbackCategory.ERROR)
-                return RunResult(STATUS_BLOCKED_STALE, executed.size, blockedReason = "决策帧已过期", actions = executed)
-            }
-
             if (decision.risk) {
                 feedback.notify("检测到高风险，已暂停，请本人操作", FeedbackCategory.RISK_PAUSE)
                 return RunResult(STATUS_BLOCKED_RISK, executed.size, blockedReason = "模型标记高风险", actions = executed)
+            }
+
+            if (decision.frameSeq == null || decision.frameSeq != frame.seq) {
+                val reason = if (decision.frameSeq == null) "决策缺少帧序号" else "决策帧已过期"
+                feedback.notify("任务受阻：$reason", FeedbackCategory.ERROR)
+                return RunResult(STATUS_BLOCKED_STALE, executed.size, blockedReason = reason, actions = executed)
             }
 
             val after = observer.snapshot()
@@ -195,14 +198,6 @@ internal class LocalAgentRuntime(
         if (stop.isStopped()) return RunResult(STATUS_STOPPED, executed.size, actions = executed)
         feedback.notify("已达步数上限，任务停止", FeedbackCategory.ERROR)
         return RunResult(STATUS_MAX_STEPS, executed.size, actions = executed)
-    }
-
-    /** Abort in-flight work and release every HID key; returns elapsed milliseconds. */
-    fun stopAndRelease(): Long {
-        val elapsed = stop.trigger()
-        actuator.releaseAll()
-        feedback.notify("已急停")
-        return elapsed
     }
 
     private fun runFastPath(intent: SystemIntent, goal: String): RunResult {

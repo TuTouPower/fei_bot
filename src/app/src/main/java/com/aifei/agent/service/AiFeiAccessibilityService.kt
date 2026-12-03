@@ -158,6 +158,8 @@ class AiFeiAccessibilityService : AccessibilityService() {
                                         jpegBase64 = Base64.encodeToString(encoded.jpeg, Base64.NO_WRAP),
                                         digest = sha256Hex(encoded.jpeg),
                                         capturedAtMs = SystemClock.elapsedRealtime(),
+                                        width = encoded.screenWidth,
+                                        height = encoded.screenHeight,
                                     )
                                 }
                             } finally {

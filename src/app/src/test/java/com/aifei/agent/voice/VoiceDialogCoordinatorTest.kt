@@ -66,8 +66,9 @@ class VoiceDialogCoordinatorTest {
 
     private class FakeVoiceControl(var allowListen: Boolean = true) : PeripheralVoiceControl {
         val events = CopyOnWriteArrayList<String>()
-        override fun setMuted(muted: Boolean) {
+        override fun setMuted(muted: Boolean): Boolean {
             events += if (muted) "mute" else "unmute"
+            return true
         }
 
         override fun openFollowUpListen(): Boolean {
@@ -145,7 +146,7 @@ class VoiceDialogCoordinatorTest {
             },
             decider = object : Decider {
                 override fun decide(goal: String, frame: AgentFrame, observation: ObservationView, memory: List<String>, step: Int): Decision =
-                    dailyDecisions.removeFirst()
+                    dailyDecisions.removeFirst().copy(frameSeq = frame.seq)
             },
             actuator = object : Actuator {
                 override fun execute(action: AgentAction): ExecutionResult {
@@ -180,7 +181,7 @@ class VoiceDialogCoordinatorTest {
                 },
                 decider = object : Decider {
                     override fun decide(goal: String, frame: AgentFrame, observation: ObservationView, memory: List<String>, step: Int): Decision =
-                        Decision(action = action)
+                        Decision(action = action, frameSeq = frame.seq)
                 },
                 actuator = object : Actuator {
                     override fun execute(action: AgentAction): ExecutionResult {
@@ -211,7 +212,7 @@ class VoiceDialogCoordinatorTest {
             },
             decider = object : Decider {
                 override fun decide(goal: String, frame: AgentFrame, observation: ObservationView, memory: List<String>, step: Int): Decision =
-                    Decision(action = AgentAction.Tap(500, 500))
+                    Decision(action = AgentAction.Tap(500, 500), frameSeq = frame.seq)
             },
             actuator = object : Actuator {
                 override fun execute(action: AgentAction): ExecutionResult {
@@ -272,7 +273,7 @@ class VoiceDialogCoordinatorTest {
                 },
                 decider = object : Decider {
                     override fun decide(goal: String, frame: AgentFrame, observation: ObservationView, memory: List<String>, step: Int): Decision =
-                        script.removeFirst()
+                        script.removeFirst().copy(frameSeq = frame.seq)
                 },
                 actuator = object : Actuator {
                     override fun execute(action: AgentAction): ExecutionResult =
@@ -357,7 +358,7 @@ class VoiceDialogCoordinatorTest {
         val coordinator = VoiceDialogCoordinator(
             speech = speech,
             voiceControl = voiceControl,
-            transcribeWav = { AsrResult.Success(transcribedQueue.removeFirst()) },
+            transcribeWav = { _, _ -> AsrResult.Success(transcribedQueue.removeFirst()) },
             runGoal = { goal ->
                 launchedGoals += goal
                 when (launchedGoals.size) {
@@ -406,7 +407,7 @@ class VoiceDialogCoordinatorTest {
         val capped = VoiceDialogCoordinator(
             speech = speech,
             voiceControl = voiceControl,
-            transcribeWav = { AsrResult.Success("答复") },
+            transcribeWav = { _, _ -> AsrResult.Success("答复") },
             runGoal = { RunResult(LocalAgentRuntime.STATUS_ASK_USER, 0, reply = "继续问") },
             onHardStop = {},
             maxFollowUpTurns = 1,
@@ -441,7 +442,7 @@ class VoiceDialogCoordinatorTest {
             val coordinator = VoiceDialogCoordinator(
                 speech = speech,
                 voiceControl = voiceControl,
-                transcribeWav = { AsrResult.Success(transcripts.removeFirst()) },
+                transcribeWav = { _, _ -> AsrResult.Success(transcripts.removeFirst()) },
                 runGoal = {
                     taskStarted.countDown()
                     releaseTask.await(3, TimeUnit.SECONDS)
@@ -493,7 +494,7 @@ class VoiceDialogCoordinatorTest {
         val coordinator = VoiceDialogCoordinator(
             speech = speech,
             voiceControl = voiceControl,
-            transcribeWav = {
+            transcribeWav = { _, _ ->
                 if (throwAsr) throw IllegalStateException("asr boom")
                 AsrResult.Success("回答")
             },
@@ -582,7 +583,7 @@ class VoiceDialogCoordinatorTest {
             },
             decider = object : Decider {
                 override fun decide(goal: String, frame: AgentFrame, observation: ObservationView, memory: List<String>, step: Int): Decision =
-                    Decision(action = AgentAction.Wait(500), thought = "等待界面刷新")
+                    Decision(action = AgentAction.Wait(500), thought = "等待界面刷新", frameSeq = frame.seq)
             },
             actuator = object : Actuator {
                 override fun execute(action: AgentAction): ExecutionResult {
@@ -621,7 +622,7 @@ class VoiceDialogCoordinatorTest {
             val coordinator = VoiceDialogCoordinator(
                 speech = speech,
                 voiceControl = voiceControl,
-                transcribeWav = {
+                transcribeWav = { _, _ ->
                     asrEntered.countDown()
                     releaseAsr.await(3, TimeUnit.SECONDS)
                     try {
@@ -682,7 +683,7 @@ class VoiceDialogCoordinatorTest {
         val coordinator = VoiceDialogCoordinator(
             speech = speech,
             voiceControl = voiceControl,
-            transcribeWav = { AsrResult.Success(transcripts.removeFirst()) },
+            transcribeWav = { _, _ -> AsrResult.Success(transcripts.removeFirst()) },
             runGoal = { goal ->
                 launchedGoals += goal
                 RunResult(LocalAgentRuntime.STATUS_FINISHED, 1)
@@ -725,5 +726,56 @@ class VoiceDialogCoordinatorTest {
         assertEquals(VoiceDialogState.IDLE, coordinator.state)
         assertTrue("8s 续听超时不得调用 runGoal", launchedGoals.isEmpty())
         assertTrue("8s 续听超时不得误报错误提示: $statuses", statuses.none { it.contains("失败") || it.contains("异常") })
+    }
+
+    @Test
+    fun `cancelAll triggers active asr stop controller immediately during blocking ASR`() {
+        val tts = FakeTts()
+        val voiceControl = FakeVoiceControl()
+        val speech = SpeechCoordinator(
+            engine = tts,
+            mute = voiceControl,
+            feedback = object : VoiceFeedback { override fun notify(message: String) = Unit },
+        )
+        val asrEntered = CountDownLatch(1)
+        val stopFired = CountDownLatch(1)
+        val asrDone = CountDownLatch(1)
+        val asrPool = Executors.newSingleThreadExecutor()
+        val taskPool = Executors.newSingleThreadExecutor()
+        try {
+            val coordinator = VoiceDialogCoordinator(
+                speech = speech,
+                voiceControl = voiceControl,
+                transcribeWav = { _, asrStop ->
+                    asrStop.register { stopFired.countDown() }
+                    asrEntered.countDown()
+                    assertTrue("cancelAll 必须立即触发当前 ASR 停止控制器", stopFired.await(2, TimeUnit.SECONDS))
+                    assertTrue(asrStop.isStopped())
+                    try {
+                        AsrResult.Failure(AsrError.TRANSPORT_ERROR, "canceled")
+                    } finally {
+                        asrDone.countDown()
+                    }
+                },
+                runGoal = { RunResult(LocalAgentRuntime.STATUS_FINISHED, 1) },
+                onHardStop = {},
+                asrExecutor = asrPool,
+                taskExecutor = taskPool,
+            )
+
+            val adpcm = ByteArray(10) { 0x11 }
+            coordinator.onBleAudioPacket(buildPacket(BleVoiceGatt.FLAG_START, 0))
+            coordinator.onBleAudioPacket(buildPacket(BleVoiceGatt.FLAG_DATA, 1, adpcm))
+            coordinator.onBleAudioPacket(buildPacket(BleVoiceGatt.FLAG_END, 2))
+            assertTrue(asrEntered.await(2, TimeUnit.SECONDS))
+
+            coordinator.cancelAll()
+            assertTrue(stopFired.await(2, TimeUnit.SECONDS))
+            assertTrue(asrDone.await(2, TimeUnit.SECONDS))
+            assertEquals(VoiceDialogState.IDLE, coordinator.state)
+        } finally {
+            asrPool.shutdownNow()
+            taskPool.shutdownNow()
+        }
     }
 }
