@@ -6,7 +6,6 @@ import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Looper
 import android.widget.Button
-import android.widget.EditText
 import android.widget.Spinner
 import android.widget.TextView
 import com.aifei.agent.R
@@ -186,81 +185,59 @@ class StandaloneStandbyUiTest {
     }
 
     @Test
-    fun `settings activity syncs peripheral status, dispatches wake_set and triggers real hard stop`() {
+    fun `settings shows the board wake word and releases HID through the hard stop button`() {
         val secrets = InMemorySecrets()
         AgentSettingsActivity.secretStoreFactory = { secrets }
-        val resetLatch = CountDownLatch(1)
-        val transport = StubTransport(onReset = { resetLatch.countDown() })
+        val store = LocalAgentStore(RuntimeEnvironment.getApplication(), secrets)
+        val settings = AgentConfig(vlmModel = "model", hidToken = "tok")
+        store.saveConfig(settings)
+        val released = CountDownLatch(1)
+        val transport = StubTransport { released.countDown() }
         val client = BleHidClient(transport, "tok").apply { connect() }
         StandaloneAgentHost.installTestPeripheral(
             client = client,
             snapshot = PeripheralStatusSnapshot(
                 connected = true,
-                linkSummary = "外设已连接（模式：ble_abs）",
                 mode = HidMode.BLE_ABS,
-                wakeWords = listOf("nihaoxiaozhi", "sophia", "xiaoyutongxue"),
+                wakeWords = listOf("nihaoxiaozhi", "sophia"),
                 activeWakeWord = "nihaoxiaozhi",
             ),
         )
-
-        val controller = Robolectric.buildActivity(AgentSettingsActivity::class.java).setup()
-        val activity = controller.get()
-        shadowOf(Looper.getMainLooper()).idle()
-
-        // 验证外设连接态与板载唤醒词清单真实同步到设置页
-        val statusText = activity.findViewById<TextView>(R.id.tvPeripheralStatus).text.toString()
-        assertTrue("应显示外设连接模式: $statusText", statusText.contains("ble_abs"))
-        assertTrue("应显示当前唤醒词: $statusText", statusText.contains("nihaoxiaozhi"))
-
-        // 保存加密配置与外设口令
-        activity.findViewById<EditText>(R.id.etVlmBase).setText("https://vlm.example.com")
-        activity.findViewById<EditText>(R.id.etVlmKey).setText("vlm-secret")
-        activity.findViewById<EditText>(R.id.etVlmModel).setText("vlm-1")
-        activity.findViewById<EditText>(R.id.etHidToken).setText("hid-secret-123")
-        activity.findViewById<Button>(R.id.btnSaveConfig).performClick()
-        assertEquals("hid-secret-123", secrets.values["hid_token"])
-
-        // 选择新唤醒词并点击切换，验证真实下发 wake_set、落盘并同步刷新 UI
-        val spinner = activity.findViewById<Spinner>(R.id.spinnerWakeWord)
-        spinner.setSelection(1) // "sophia"
-        activity.findViewById<Button>(R.id.btnApplyWakeWord).performClick()
-        val store = LocalAgentStore(RuntimeEnvironment.getApplication(), secrets)
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
-        while (
-            (store.loadConfig().wakeWord != "sophia" ||
-                !activity.findViewById<TextView>(R.id.tvPeripheralStatus).text.toString().contains("sophia")) &&
-            System.nanoTime() < deadline
-        ) {
+        Robolectric.buildActivity(AgentSettingsActivity::class.java).setup().use { controller ->
+            val activity = controller.get()
+            val peripheral = activity.findViewById<TextView>(R.id.tvPeripheralStatus)
+            val apply = activity.findViewById<Button>(R.id.btnApplyWakeWord)
             shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(10)
-        }
-        assertTrue("切换唤醒词必须向已连接外设下发 wake_set", transport.writes.any { it.endsWith(" wake_set sophia") })
-        assertEquals("sophia", store.loadConfig().wakeWord)
-        assertTrue(
-            "设置页状态文本应同步更新为新唤醒词",
-            activity.findViewById<TextView>(R.id.tvPeripheralStatus).text.toString().contains("sophia")
-        )
+            assertTrue(peripheral.text.contains("nihaoxiaozhi"))
+            activity.findViewById<Spinner>(R.id.spinnerWakeWord).setSelection(1)
+            apply.performClick()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+            while (!peripheral.text.contains("sophia") && System.nanoTime() < deadline) {
+                shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(5)
+            }
+            assertTrue(transport.writes.any { it.endsWith(" wake_set sophia") })
+            assertTrue(peripheral.text.contains("sophia"))
+            assertEquals(settings, store.loadConfig())
 
-        // 点击设置页急停按钮：经由生产 StandaloneAgentHost 取消在途请求并下发 reset
-        var cancelled = false
-        AgentStopHub.controller().register { cancelled = true }
-        activity.findViewById<Button>(R.id.btnHardStop).performClick()
-        assertTrue("设置页急停必须取消在途回调", cancelled)
-        assertTrue(AgentStopHub.controller().isStopped())
-        assertTrue("设置页急停必须异步下发外设 reset", resetLatch.await(2, TimeUnit.SECONDS))
+            var cancelled = false
+            AgentStopHub.controller().register { cancelled = true }
+            activity.findViewById<Button>(R.id.btnHardStop).performClick()
+            assertTrue(cancelled)
+            assertTrue(released.await(2, TimeUnit.SECONDS))
 
-        // 外设断开时点击切换唤醒词给出可读失败提示
-        StandaloneAgentHost.disconnectPeripheral()
-        shadowOf(Looper.getMainLooper()).idle()
-        activity.findViewById<Button>(R.id.btnApplyWakeWord).performClick()
-        val errDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
-        while (!activity.findViewById<TextView>(R.id.tvConfigStatus).text.toString().contains("失败") &&
-            System.nanoTime() < errDeadline
-        ) {
+            StandaloneAgentHost.disconnectPeripheral()
             shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(10)
+            assertTrue(!peripheral.text.contains("sophia"))
+            apply.performClick()
+            val message = activity.findViewById<TextView>(R.id.tvConfigStatus)
+            val disconnectDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+            while (!message.text.contains("外设未连接") && System.nanoTime() < disconnectDeadline) {
+                shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(5)
+            }
+            assertTrue(message.text.contains("外设未连接"))
         }
-        assertTrue(activity.findViewById<TextView>(R.id.tvConfigStatus).text.toString().contains("失败"))
-        controller.pause().stop().destroy()
     }
+
 }

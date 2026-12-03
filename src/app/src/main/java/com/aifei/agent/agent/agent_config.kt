@@ -3,12 +3,6 @@ package com.aifei.agent.agent
 internal enum class AgentScopeMode {
     DAILY,
     DEV_TEST,
-    ;
-
-    companion object {
-        fun fromStored(raw: String?): AgentScopeMode =
-            entries.firstOrNull { it.name == raw } ?: DAILY
-    }
 }
 
 /** Local, on-device configuration. API keys are never kept in plain values here. */
@@ -20,14 +14,12 @@ internal data class AgentConfig(
     val vlmApiKey: String = "",
     val vlmModel: String = "",
     val hidToken: String = "",
-    val wakeWord: String = "",
     val scopeMode: AgentScopeMode = AgentScopeMode.DAILY,
     val announceSteps: Boolean = false,
     val maxSteps: Int = DEFAULT_MAX_STEPS,
     val stuckThreshold: Int = DEFAULT_STUCK_THRESHOLD,
     val maxHistory: Int = DEFAULT_MAX_HISTORY,
     val historyMaxAgeDays: Int = DEFAULT_HISTORY_MAX_AGE_DAYS,
-    val screenshotMaxAgeDays: Int = DEFAULT_SCREENSHOT_MAX_AGE_DAYS,
 ) {
     fun isStandaloneReady(): Boolean = validationError() == null
     fun validationError(): String? = when {
@@ -37,7 +29,7 @@ internal data class AgentConfig(
         maxSteps !in 1..MAX_STEPS_LIMIT -> "步数上限需在 1..$MAX_STEPS_LIMIT"
         stuckThreshold !in 1..maxSteps -> "无变化阈值需在 1..$maxSteps"
         maxHistory < 1 -> "历史条数上限须为正数"
-        historyMaxAgeDays < 1 || screenshotMaxAgeDays < 1 -> "清理天数须为正数"
+        historyMaxAgeDays < 1 -> "清理天数须为正数"
         else -> null
     }
 
@@ -55,7 +47,6 @@ internal data class AgentConfig(
         const val DEFAULT_STUCK_THRESHOLD = 3
         const val DEFAULT_MAX_HISTORY = 50
         const val DEFAULT_HISTORY_MAX_AGE_DAYS = 30
-        const val DEFAULT_SCREENSHOT_MAX_AGE_DAYS = 7
         const val MAX_STEPS_LIMIT = 30
 
         internal fun endpoint(baseUrl: String, path: String): String {

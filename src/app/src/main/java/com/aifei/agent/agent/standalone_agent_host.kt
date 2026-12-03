@@ -114,12 +114,10 @@ internal object StandaloneAgentHost {
         }
     }
 
-    fun selectWakeWord(store: LocalAgentStore, wordId: String): Boolean {
+    fun selectWakeWord(wordId: String): Boolean {
         val client = activeClient() ?: return false
         val ok = runCatching { client.wakeSet(wordId) }.getOrDefault(false)
         if (ok) {
-            val current = store.loadConfig()
-            store.saveConfig(current.copy(wakeWord = wordId))
             updatePeripheral { it.copy(activeWakeWord = wordId, lastError = null) }
         } else {
             updatePeripheral { it.copy(lastError = "切换唤醒词失败：$wordId") }

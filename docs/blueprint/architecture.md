@@ -50,7 +50,7 @@ fei_bot 是 Android 取屏 + Mac 决策 + ESP32 HID 执行的混合手机助手�
 
 `src/app/agent` 把编排从 Mac 迁到手机：
 
-- `LocalAgentStore` 用 `AndroidKeystoreSecretStore`（AES-GCM + Android Keystore）保存 ASR/VLM API Key 与外设鉴权口令（`hid_token`），普通 SharedPreferences 只存非敏感字段（含所选板载唤醒词）；任务历史按条数与天数裁剪，缓存帧按天数清理。
+- `LocalAgentStore` 将端侧设置、密钥、任务历史、偏好记忆和调试配对保存为单个带版本的 AES-GCM 快照，由 Android Keystore 密钥保护。旧数据经全量解析，加密快照原子提交并回读后才清理旧值。损坏数据保留供恢复。任务历史按数量和天数裁剪，任务截图在内存处理。板载唤醒词由 NVS 保存，App 从外设读取当前选择。
 - `LocalAgentRuntime` 实现「状态检查 → 第 0 层 `IntentFastPath` 直达 → 按需取帧 → `VlmClient` 决策 → 前台/风险复核 → 执行 → 按需等新帧回读」状态机。决策必须带当前帧序号，执行后拿不到更新帧即以 `blocked_stale` 停止，绝不把动作前旧帧当结果。
 - 独立待命与按需取屏省电（`t041`）：`MainActivity` 默认以「脱离电脑独立助手」为主入口（无需电脑配对、无需 Wi-Fi，原 Mac 画面共享收折为可选开发调试区）；NFC/USB 物理唤醒在本地模型配置就绪时直接调用 `AiFeiAccessibilityService.startStandaloneStandby()` 进入前台保活待命并退回后台交还屏幕。独立待命空闲期不启动任何定时截图协程（严守零轮询截图）；仅在本地任务步内经 `OnDemandFrameSource` 按需调用 `captureOnDemandShot()` 实时截取单帧（内置 `>=360ms` 节拍及限频码 `3` 有界退避重试，见 `d005`），并经 `AccessibilityUiObserver` 实时读取当前活动窗口包名、控件摘要、密码框与防截屏受保护状态；任务结束或急停后立即恢复零截图休眠。
 - 生产入口全模块总装（`StandaloneAgentHost` / `PeripheralActuator`）：将 `LocalAgentController` 与真实 `BleBridgeSession` / `PointerExecutor` / 免键盘四级 `TextInputRouter`（`t044`）及 `AgentStopHub` 全局急停绑定；`AndroidManifest.xml` 声明标准 `<queries>`（`ACTION_MAIN`/`CATEGORY_LAUNCHER`）以支持 Android 11+ 应用拉起，并注册通知栏 `HardStopReceiver`（点按设置页或通知栏急停即取消在途请求并向已连接外设下发 `reset`）；`AgentSettingsActivity` 提供外设连接态、加密口令保存与板载唤醒词（`wake_list` / `wake_set`）下拉切换。

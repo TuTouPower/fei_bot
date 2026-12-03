@@ -3,8 +3,11 @@ package com.aifei.agent.ui
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.text.InputType
+import android.view.View
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
@@ -13,11 +16,13 @@ import android.widget.RadioGroup
 import android.widget.Spinner
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.aifei.agent.R
+import com.aifei.agent.agent.AgentBackup
 import com.aifei.agent.agent.AgentConfig
 import com.aifei.agent.agent.AgentScopeMode
 import com.aifei.agent.agent.AndroidKeystoreSecretStore
@@ -27,9 +32,12 @@ import com.aifei.agent.agent.StandaloneAgentHost
 import com.aifei.agent.executor.BlePointerPolicy
 import com.aifei.agent.executor.BlePointerPreferenceStore
 import com.aifei.agent.executor.SharedPrefsBlePointerPreferenceStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okio.buffer
+import okio.source
 
 internal fun bindBlePointerPolicy(
     pointerGroup: RadioGroup,
@@ -68,6 +76,12 @@ class AgentSettingsActivity : AppCompatActivity() {
     }
     private val blePointerPrefs by lazy { SharedPrefsBlePointerPreferenceStore(this) }
     private var pendingConnectAction: (() -> Unit)? = null
+    private val exportBackup = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        uri?.let { requestBackupPassphrase(it, restore = false) }
+    }
+    private val restoreBackup = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { requestBackupPassphrase(it, restore = true) }
+    }
     private val bluetoothConnectPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -104,7 +118,11 @@ class AgentSettingsActivity : AppCompatActivity() {
         val announceStepsCheck = findViewById<CheckBox>(R.id.cbAnnounceSteps)
         val status = findViewById<TextView>(R.id.tvConfigStatus)
 
-        val config = store.loadConfig()
+        val saveButton = findViewById<Button>(R.id.btnSaveConfig)
+        val config = runCatching { store.loadConfig() }.getOrElse {
+            saveButton.isEnabled = false
+            AgentConfig()
+        }
         asrBase.setText(config.asrBaseUrl)
         asrKey.setText(config.asrApiKey)
         asrModel.setText(config.asrModel)
@@ -129,11 +147,7 @@ class AgentSettingsActivity : AppCompatActivity() {
 
         fun renderPeripheral() {
             val snap = StandaloneAgentHost.peripheralState.value
-            val desired = if (snap.connected) {
-                snap.activeWakeWord
-            } else {
-                store.loadConfig().wakeWord.ifBlank { snap.activeWakeWord }
-            }
+            val desired = snap.activeWakeWord.takeIf { snap.connected }.orEmpty()
             peripheralStatus.text = buildString {
                 append(snap.linkSummary)
                 if (desired.isNotBlank()) append(" ｜ 当前唤醒词：").append(desired)
@@ -160,7 +174,17 @@ class AgentSettingsActivity : AppCompatActivity() {
         bindBlePointerPolicy(pointerGroup, blePointerPrefs, deviceKey) { selected ->
             status.text = "已切换蓝牙指针模式：${selected.storageValue}"
         }
-        status.text = "API Key 与外设口令均存于系统 Keystore，不写入明文日志。"
+        status.text = if (saveButton.isEnabled) {
+            "设置、密钥、任务历史和偏好记忆在本机加密保存。"
+        } else {
+            "无法读取本机数据。可验证并恢复加密备份。"
+        }
+        findViewById<Button>(R.id.btnExportAgentBackup).setOnClickListener {
+            exportBackup.launch("aifei-agent-backup.aifei")
+        }
+        findViewById<Button>(R.id.btnRestoreAgentBackup).setOnClickListener {
+            restoreBackup.launch(arrayOf("*/*"))
+        }
 
         fun doConnectPeripheral() {
             val token = hidToken.text.toString().trim()
@@ -191,21 +215,20 @@ class AgentSettingsActivity : AppCompatActivity() {
             status.text = "正在切换板载唤醒词：$selectedWord…"
             lifecycleScope.launch {
                 val ok = withContext(Dispatchers.IO) {
-                    StandaloneAgentHost.selectWakeWord(store, selectedWord)
+                    StandaloneAgentHost.selectWakeWord(selectedWord)
                 }
                 status.text = if (ok) "已切换板载唤醒词：$selectedWord" else "外设未连接或切换唤醒词失败"
             }
         }
 
-        findViewById<Button>(R.id.btnSaveConfig).setOnClickListener {
+        saveButton.setOnClickListener {
             val steps = maxSteps.text.toString().toIntOrNull() ?: AgentConfig.DEFAULT_MAX_STEPS
-            val selectedWord = wakeSpinner.selectedItem?.toString().orEmpty()
             val selectedScope = if (scopeGroup.checkedRadioButtonId == R.id.rbScopeDevTest) {
                 AgentScopeMode.DEV_TEST
             } else {
                 AgentScopeMode.DAILY
             }
-            val updated = store.loadConfig().copy(
+            val updated = config.copy(
                 asrBaseUrl = asrBase.text.toString(),
                 asrApiKey = asrKey.text.toString(),
                 asrModel = asrModel.text.toString(),
@@ -213,7 +236,6 @@ class AgentSettingsActivity : AppCompatActivity() {
                 vlmApiKey = vlmKey.text.toString(),
                 vlmModel = vlmModel.text.toString(),
                 hidToken = hidToken.text.toString().trim(),
-                wakeWord = selectedWord,
                 scopeMode = selectedScope,
                 announceSteps = announceStepsCheck.isChecked,
                 maxSteps = steps,
@@ -222,14 +244,102 @@ class AgentSettingsActivity : AppCompatActivity() {
             if (error != null) {
                 status.text = error
             } else {
-                store.saveConfig(updated)
-                status.text = "已保存到本机；重启后保持。"
+                saveButton.isEnabled = false
+                lifecycleScope.launch {
+                    try {
+                        withContext(Dispatchers.IO) { store.saveConfig(updated) }
+                        status.text = "已保存到本机；重启后保持。"
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        status.text = "保存失败；请核对本机存储后重试。"
+                    } finally {
+                        saveButton.isEnabled = true
+                    }
+                }
             }
         }
 
         findViewById<Button>(R.id.btnHardStop).setOnClickListener {
             val elapsed = StandaloneAgentHost.hardStop()
             status.text = "已下发急停并释放外设（${elapsed}ms）。"
+        }
+    }
+
+    private fun requestBackupPassphrase(uri: Uri, restore: Boolean) {
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            isSaveEnabled = false
+        }
+        val status = findViewById<TextView>(R.id.tvConfigStatus)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(if (restore) "验证并恢复备份" else "为备份设置独立口令")
+            .setMessage(if (restore) {
+                "验证通过后将替换本机设置、密钥、任务历史和偏好记忆。"
+            } else {
+                "请输入至少 12 个字符的口令。换机恢复需要此口令。"
+            })
+            .setView(input)
+            .setNegativeButton("取消", null)
+            .setPositiveButton(if (restore) "恢复" else "导出", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val value = input.text
+                if (value.length < AgentBackup.MIN_PASSPHRASE_LENGTH) {
+                    input.error = "请输入至少 12 个字符的备份口令"
+                    return@setOnClickListener
+                }
+                val passphrase = CharArray(value.length) { value[it] }
+                value.clear()
+                dialog.dismiss()
+                lifecycleScope.launch {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            if (restore) {
+                                store.restoreBackup(readBackup(uri), passphrase)
+                            } else {
+                                val backup = store.exportBackup(passphrase)
+                                val stream = checkNotNull(contentResolver.openOutputStream(uri, "wt"))
+                                stream.use { it.write(backup.toByteArray(Charsets.UTF_8)) }
+                                store.verifyBackup(readBackup(uri), passphrase)
+                            }
+                        }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        status.text = if (restore) "恢复失败。请核对文件和备份口令。" else "导出或回读验证失败。"
+                        return@launch
+                    } finally {
+                        passphrase.fill('\u0000')
+                    }
+                    if (restore) {
+                        val disconnected = runCatching {
+                            StandaloneAgentHost.hardStop()
+                            StandaloneAgentHost.disconnectPeripheral()
+                        }
+                        if (disconnected.isSuccess) {
+                            recreate()
+                        } else {
+                            findViewById<Button>(R.id.btnSaveConfig).isEnabled = false
+                            status.text = "已恢复备份；外设未能断开，请重新打开设置并连接。"
+                        }
+                    } else {
+                        status.text = "加密备份已导出并通过回读验证。"
+                    }
+                }
+            }
+        }
+        dialog.setOnDismissListener { input.text.clear() }
+        dialog.show()
+    }
+
+    private fun readBackup(uri: Uri): String {
+        val stream = checkNotNull(contentResolver.openInputStream(uri))
+        return stream.source().buffer().use {
+            require(!it.request(AgentBackup.MAX_BYTES + 1)) { "备份文件超限" }
+            it.readUtf8()
         }
     }
 

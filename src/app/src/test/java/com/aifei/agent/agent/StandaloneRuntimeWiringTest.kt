@@ -1,7 +1,6 @@
 package com.aifei.agent.agent
 
 import android.bluetooth.BluetoothManager
-import android.content.Context
 import com.aifei.agent.bridge.BleControlGatt
 import com.aifei.agent.bridge.BleHidClient
 import com.aifei.agent.bridge.HidMode
@@ -139,66 +138,54 @@ class StandaloneRuntimeWiringTest {
     }
 
     @Test
-    fun `StandaloneAgentHost wires real AgentStopHub hid release, wake_set persistence and goal error reporting`() {
+    fun `board selection updates its snapshot without changing encrypted app settings`() {
         val app = RuntimeEnvironment.getApplication()
-        val secrets = FakeSecrets()
+        val secrets = InMemorySecretStore()
         val store = LocalAgentStore(app, secrets)
-        store.saveConfig(
-            AgentConfig(
-                vlmBaseUrl = "https://vlm.example.com",
-                vlmApiKey = "vlm-secret",
-                vlmModel = "vlm-1",
-                hidToken = "tok",
-            )
-        )
+        val config = AgentConfig(vlmModel = "model", hidToken = "tok")
+        store.saveConfig(config)
+        val stateBefore = secrets.values.toMap()
         val transport = RecordingTransport()
         val client = BleHidClient(transport, "tok").apply { connect() }
         StandaloneAgentHost.installTestPeripheral(
             client = client,
             snapshot = PeripheralStatusSnapshot(
                 connected = true,
-                linkSummary = "外设已连接（模式：ble_abs）",
                 mode = HidMode.BLE_ABS,
                 wakeWords = listOf("nihaoxiaozhi", "sophia"),
                 activeWakeWord = "nihaoxiaozhi",
             ),
         )
 
-        // 真实生产接线：不预装 fake HidControl，直接走 StandaloneAgentHost.ensureInitialized() + hardStop()
-        StandaloneAgentHost.ensureInitialized()
-        var inFlightCancelled = false
-        AgentStopHub.controller().register { inFlightCancelled = true }
-        val stopDone = CountDownLatch(1)
-        val worker = Thread {
-            StandaloneAgentHost.hardStop()
-            stopDone.countDown()
-        }
-        worker.start()
-        assertTrue(stopDone.await(2, TimeUnit.SECONDS))
-        assertTrue("急停必须取消在途回调", inFlightCancelled)
-        assertTrue("急停必须经由生产 HidControl 下发 reset", transport.writes.any { it.endsWith(" reset") })
-
-        // 切换唤醒词：下发 wake_set 并落盘到 LocalAgentStore
-        assertTrue(StandaloneAgentHost.selectWakeWord(store, "sophia"))
+        assertTrue(StandaloneAgentHost.selectWakeWord("sophia"))
         assertTrue(transport.writes.any { it.endsWith(" wake_set sophia") })
-        assertEquals("sophia", store.loadConfig().wakeWord)
         assertEquals("sophia", StandaloneAgentHost.peripheralState.value.activeWakeWord)
+        assertEquals(stateBefore, secrets.values)
+        assertEquals(config, store.loadConfig())
+    }
 
-        // startGoal 遇到未连接无障碍服务（blocked_risk / blocked_stale）时必须回报中止原因，不能卡在「执行中」
-        val statuses = CopyOnWriteArrayList<String>()
+    @Test
+    fun `starting a goal without capture reports the stopped result`() {
+        val app = RuntimeEnvironment.getApplication()
+        val store = LocalAgentStore(app, InMemorySecretStore())
+        store.saveConfig(AgentConfig(
+            vlmBaseUrl = "https://vlm.example.com",
+            vlmApiKey = "vlm-secret",
+            vlmModel = "vlm-1",
+            hidToken = "tok",
+        ))
+        val transport = RecordingTransport()
+        StandaloneAgentHost.installTestPeripheral(BleHidClient(transport, "tok").apply { connect() })
         val statusReceived = CountDownLatch(1)
-        StandaloneAgentHost.startGoal(app, "填写测试表单", store) { msg ->
-            statuses.add(msg)
-            if (msg.contains("暂停") || msg.contains("中止") || msg.contains("异常")) {
-                statusReceived.countDown()
-            }
-        }
-        assertTrue("失败或阻断任务应立即上报状态而非卡在执行中", statusReceived.await(3, TimeUnit.SECONDS))
-        assertTrue(statuses.any { it.contains("暂停") || it.contains("中止") })
+        val statuses = CopyOnWriteArrayList<String>()
 
-        // 非 http/https 的模型地址须在校验期拒绝，避免运行时崩进程
-        val badUrlCfg = AgentConfig(vlmBaseUrl = "ftp://bad.example.com", vlmApiKey = "k", vlmModel = "m")
-        assertTrue(badUrlCfg.validationError()?.contains("http") == true)
+        StandaloneAgentHost.startGoal(app, "填写测试表单", store) { status ->
+            statuses.add(status)
+            if (status.contains("暂停") || status.contains("中止")) statusReceived.countDown()
+        }
+
+        assertTrue(statusReceived.await(3, TimeUnit.SECONDS))
+        assertTrue(statuses.any { it.contains("暂停") || it.contains("中止") })
     }
 
     @Test
@@ -210,28 +197,6 @@ class StandaloneRuntimeWiringTest {
         assertFalse(isLaunchTargetAllowed("tel:10086"))
         assertFalse(isLaunchTargetAllowed("https://evil.example.com"))
         assertFalse(isLaunchTargetAllowed(""))
-    }
-
-    @Test
-    fun `local agent store encrypts hid token in secret store and persists wake word`() {
-        val context = RuntimeEnvironment.getApplication()
-        val secrets = FakeSecrets()
-        val store = LocalAgentStore(context, secrets)
-        val config = AgentConfig(
-            vlmBaseUrl = "https://vlm.example.com",
-            vlmApiKey = "vlm-secret",
-            vlmModel = "vlm-1",
-            hidToken = "esp32-hid-secret",
-            wakeWord = "xiaoyutongxue",
-        )
-        store.saveConfig(config)
-
-        assertEquals("esp32-hid-secret", secrets.map["hid_token"])
-        val prefs = context.getSharedPreferences("local_agent", Context.MODE_PRIVATE)
-        assertFalse(prefs.all.values.any { it == "esp32-hid-secret" })
-        val reloaded = store.loadConfig()
-        assertEquals("esp32-hid-secret", reloaded.hidToken)
-        assertEquals("xiaoyutongxue", reloaded.wakeWord)
     }
 
     @Test

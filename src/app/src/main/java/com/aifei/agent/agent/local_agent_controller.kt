@@ -35,7 +35,6 @@ internal class LocalAgentController(
                 createdAtMs = System.currentTimeMillis(),
             )
         )
-        store.cleanupScreenshots()
         return result
     }
 

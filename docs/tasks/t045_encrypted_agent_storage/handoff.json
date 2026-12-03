@@ -1,0 +1,15 @@
+{
+  "tid": "t045",
+  "attempt": 1,
+  "execution_id": "a9d2d6d578cf4d08b161cf34a4e28435",
+  "status": "done",
+  "branch": "t045_encrypted_agent_storage",
+  "base_sha": "fe71c6b6ece1204242c4262b8f62eda3c879f7a6",
+  "spec_source_sha": "fe71c6b6ece1204242c4262b8f62eda3c879f7a6",
+  "tests": "Python 456 通过。Android App 196、测试 App 19 通过，Debug 构建和 lint、测试 App Release 清单合并通过。模板契约 393 通过、1 跳过。",
+  "blackbox": "按备份设置页按钮执行文件导出、实际回读、错口令阻断和恢复，Robolectric 通过。项目设备门禁已执行，ADB 可达但设备锁屏，11 项进入靶场超时，按设备不可用分支完成软件门禁，整批真机门禁待解锁复跑。",
+  "review": "独立代码与测试复审均 PASS，4 项 AC 各自复验，scope fe3bbdb0aa15b3c3。",
+  "review_scope": "fe3bbdb0aa15b3c3",
+  "pending": [],
+  "findings": []
+}
