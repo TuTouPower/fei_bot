@@ -34,7 +34,9 @@ internal data class AgentState(
                     .put("status", record.status)
                     .put("reply", record.reply)
                     .put("steps", record.steps)
-                    .put("createdAtMs", record.createdAtMs))
+                    .put("createdAtMs", record.createdAtMs)
+                    .put("notes", JSONArray(record.notes))
+                    .put("note_progress", record.noteProgress ?: JSONObject.NULL))
             }
         })
         .put("user_memory", JSONObject(memory))
@@ -79,6 +81,17 @@ internal data class AgentState(
 
         fun readRecords(array: JSONArray): List<TaskRecord> = (0 until array.length()).map { index ->
             val record = array.getJSONObject(index)
+            val rawNotes = if (record.has("notes") && !record.isNull("notes")) {
+                val arrayNotes = record.getJSONArray("notes")
+                (0 until arrayNotes.length()).map { idx -> arrayNotes.get(idx) as String }
+            } else {
+                emptyList()
+            }
+            val noteProgress = if (record.has("note_progress") && !record.isNull("note_progress")) {
+                record.string("note_progress")
+            } else {
+                null
+            }
             TaskRecord(
                 id = record.string("id"),
                 goal = record.string("goal"),
@@ -86,6 +99,8 @@ internal data class AgentState(
                 reply = record.string("reply"),
                 steps = record.int("steps"),
                 createdAtMs = record.integral("createdAtMs"),
+                notes = rawNotes,
+                noteProgress = noteProgress,
             )
         }
 

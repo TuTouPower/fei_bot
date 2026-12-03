@@ -20,6 +20,7 @@ internal data class ObservationView(
     val callBannerPresent: Boolean = false,
     val callBannerHint: String? = null,
     val selfAppForeground: Boolean = false,
+    val notebook: NotebookSnapshot = NotebookSnapshot(),
 )
 
 internal sealed class AgentAction {
@@ -44,6 +45,8 @@ internal data class Decision(
     val askUser: String? = null,
     val frameSeq: Long? = null,
     val error: String? = null,
+    val notes: List<String> = emptyList(),
+    val progress: String? = null,
 ) {
     fun resolvedActions(): List<AgentAction> = when {
         actions.isNotEmpty() -> actions
@@ -63,6 +66,7 @@ internal object VlmRequestBuilder {
 检测到支付、转账、密码、删除、受保护界面或全屏来电接听页时置 risk=true，绝不代接或代挂来电；顶栏出现来电悬浮横幅时严禁点击横幅区域。
 若当前前台为本助手自身应用（com.aifei.agent），禁止对本应用界面元素下发点击或输入动作，只能输出 home 回桌面、launch 切往目标应用或 finish。
 若上下文提示「上一步动作后画面是否变化：否」，严禁假装操作成功或直接汇报已完成，应核对原因并调整位置或动作。
+跨屏比价、核单或统计汇总时，可在同一 JSON 中附带可选字段 "note":"当前画面可见的一条结构化事实（如店名/日期/金额）"（或 "notes":[...]）及可选 "progress":"已完成/总计" 写入任务小账本，并在同轮照常返回 swipe/tap/finish 等动作；上下文已记录的条目请勿重复摘录。
 """.trimIndent()
 
     fun systemPrompt(scopeMode: AgentScopeMode): String {
@@ -116,6 +120,7 @@ internal object VlmRequestBuilder {
             if (memory.isNotEmpty()) {
                 append("记忆：").append(memory.joinToString(" | ")).append('\n')
             }
+            appendNotebookContext(observation.notebook)
         }
         val content = JSONArray().apply {
             put(JSONObject().put("type", "text").put("text", contextText))
@@ -137,6 +142,21 @@ internal object VlmRequestBuilder {
             .put("max_tokens", 512)
             .toString()
     }
+
+    private fun StringBuilder.appendNotebookContext(nb: NotebookSnapshot) {
+        if (nb.progress.isNullOrBlank() && nb.notes.isEmpty() && !nb.truncated) return
+        append("当前任务小账本")
+        if (!nb.progress.isNullOrBlank()) {
+            append("（进度：").append(nb.progress).append("）")
+        }
+        if (nb.truncated) {
+            append("（已达容量上限，超出部分已截断）")
+        }
+        append("：\n")
+        nb.notes.forEachIndexed { idx, entry ->
+            append(idx + 1).append(". ").append(entry).append('\n')
+        }
+    }
 }
 
 internal object ActionParser {
@@ -148,23 +168,66 @@ internal object ActionParser {
 
         val frameSeq = json.optLong("frame_seq", -1L).takeIf { it >= 0 }
         val risk = json.optBoolean("risk", false)
-        val thought = json.optString("thought")
-        val reply = json.optString("reply").takeIf { it.isNotBlank() }
-        json.optString("ask_user").takeIf { it.isNotBlank() }?.let {
-            return Decision(askUser = it, risk = risk, thought = thought, frameSeq = frameSeq)
+        val thought = json.optNonBlankString("thought").orEmpty()
+        val reply = json.optNonBlankString("reply")
+        val notes = parseNotes(json)
+        val progress = json.optNonBlankString("progress")
+        json.optNonBlankString("ask_user")?.let {
+            return Decision(
+                askUser = it,
+                risk = risk,
+                thought = thought,
+                frameSeq = frameSeq,
+                notes = notes,
+                progress = progress,
+            )
         }
-        if (risk) return Decision(risk = true, thought = thought, frameSeq = frameSeq)
+        if (risk) {
+            return Decision(
+                risk = true,
+                thought = thought,
+                frameSeq = frameSeq,
+                notes = notes,
+                progress = progress,
+            )
+        }
 
         val rawActions = json.optJSONArray("actions")
         if (rawActions != null && rawActions.length() > 0) {
-            return parseChainActions(rawActions, thought, reply, frameSeq)
+            return parseChainActions(rawActions, thought, reply, frameSeq, notes, progress)
         }
 
         val (singleAction, singleError) = parseSingleAction(json.opt("action"), fallbackRoot = json)
         if (singleError != null || singleAction == null) {
             return Decision(error = singleError ?: "missing_action", thought = thought, frameSeq = frameSeq)
         }
-        return Decision(action = singleAction, thought = thought, reply = reply, frameSeq = frameSeq)
+        return Decision(
+            action = singleAction,
+            thought = thought,
+            reply = reply,
+            frameSeq = frameSeq,
+            notes = notes,
+            progress = progress,
+        )
+    }
+
+    private fun parseNotes(json: JSONObject): List<String> {
+        val result = mutableListOf<String>()
+        json.optNonBlankString("note")?.let { result.add(it) }
+        val rawArray = json.optJSONArray("notes")
+        if (rawArray != null) {
+            for (i in 0 until rawArray.length()) {
+                val entry = rawArray.opt(i) as? String ?: continue
+                val trimmed = entry.trim()
+                if (trimmed.isNotEmpty()) result.add(trimmed)
+            }
+        }
+        return result
+    }
+
+    private fun JSONObject.optNonBlankString(key: String): String? {
+        if (!has(key) || isNull(key)) return null
+        return (opt(key) as? String)?.trim()?.takeIf { it.isNotEmpty() }
     }
 
     private fun extractDecisionJson(response: String): Pair<JSONObject?, String?> {
@@ -195,6 +258,8 @@ internal object ActionParser {
         thought: String,
         reply: String?,
         frameSeq: Long?,
+        notes: List<String>,
+        progress: String?,
     ): Decision {
         if (rawActions.length() > MAX_CHAIN_ACTIONS) {
             return Decision(
@@ -220,6 +285,8 @@ internal object ActionParser {
             thought = thought,
             reply = reply,
             frameSeq = frameSeq,
+            notes = notes,
+            progress = progress,
         )
     }
 

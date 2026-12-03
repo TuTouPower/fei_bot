@@ -26,6 +26,8 @@ internal class LocalAgentController(
                 reply = result.reply,
                 steps = result.stepsExecuted,
                 createdAtMs = System.currentTimeMillis(),
+                notes = result.notes,
+                noteProgress = result.noteProgress,
             )
         )
         return result

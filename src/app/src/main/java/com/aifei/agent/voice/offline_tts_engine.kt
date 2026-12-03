@@ -9,14 +9,20 @@ import android.speech.tts.Voice
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
-internal class OfflineTtsEngine(context: Context) : TtsEngine {
+internal class OfflineTtsEngine(
+    context: Context,
+    private val onInitChanged: (() -> Unit)? = null,
+) : TtsEngine {
     private val initialized = AtomicBoolean(false)
+    private val released = AtomicBoolean(false)
     private val callbacks = ConcurrentHashMap<String, Pair<() -> Unit, (String) -> Unit>>()
     private val tts: TextToSpeech
 
     init {
         tts = TextToSpeech(context.applicationContext) { status ->
+            if (released.get()) return@TextToSpeech
             initialized.set(status == TextToSpeech.SUCCESS)
+            onInitChanged?.invoke()
         }
         tts.setAudioAttributes(
             AudioAttributes.Builder()
@@ -74,6 +80,8 @@ internal class OfflineTtsEngine(context: Context) : TtsEngine {
         pending.forEach { it.second("播报已取消") }
     }
 
+    fun isReady(): Boolean = initialized.get()
+
     override fun chineseOfflineAvailable(): Boolean =
         initialized.get() && selectOfflineVoice() != null
 
@@ -81,9 +89,12 @@ internal class OfflineTtsEngine(context: Context) : TtsEngine {
         TtsLanguagePolicy.selectOfflineChineseVoice(runCatching { tts.voices }.getOrNull())
 
     internal fun shutdown() {
+        released.set(true)
+        initialized.set(false)
         val pending = callbacks.values.toList()
         callbacks.clear()
         pending.forEach { it.second("播报已释放") }
+        tts.setOnUtteranceProgressListener(null)
         tts.shutdown()
     }
 }
