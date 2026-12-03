@@ -73,6 +73,8 @@ internal data class TaskRecord(
     val reply: String = "",
     val steps: Int = 0,
     val createdAtMs: Long,
+    val notes: List<String> = emptyList(),
+    val noteProgress: String? = null,
 )
 
 /** Pure retention logic shared by the Android store and its JVM tests. */

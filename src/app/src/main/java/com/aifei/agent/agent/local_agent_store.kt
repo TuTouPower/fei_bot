@@ -12,16 +12,18 @@ internal class LocalAgentStore(
     private val prefs = context.getSharedPreferences("local_agent", Context.MODE_PRIVATE)
     private val receiverPrefs = context.getSharedPreferences("screen_receiver", Context.MODE_PRIVATE)
 
-    fun loadConfig(): AgentConfig = synchronized(lock) { load().config }
+    fun loadSnapshot(): AgentState = synchronized(lock) { load() }
+
+    fun loadConfig(): AgentConfig = loadSnapshot().config
 
     fun saveConfig(config: AgentConfig) = update { it.copy(config = config) }
 
-    fun loadRecords(): List<TaskRecord> = synchronized(lock) { load().records }
+    fun loadRecords(): List<TaskRecord> = loadSnapshot().records
 
     fun append(record: TaskRecord, nowMs: Long = System.currentTimeMillis()) = update { state ->
         val config = state.config
         state.copy(records = HistoryPruner.prune(
-            state.records + record,
+            listOf(record) + state.records,
             nowMs,
             config.historyMaxAgeDays * DAY_MS,
             config.maxHistory,

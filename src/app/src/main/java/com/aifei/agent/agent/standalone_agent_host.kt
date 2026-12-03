@@ -41,9 +41,11 @@ internal object StandaloneAgentHost {
     }
     private val taskRunning = AtomicBoolean(false)
     private val peripheralFlow = MutableStateFlow(PeripheralStatusSnapshot())
+    private val recordVersionFlow = MutableStateFlow(0L)
     private val vlmHttpClient: OkHttpClient = VlmClient.defaultHttpClient()
 
     val peripheralState: StateFlow<PeripheralStatusSnapshot> = peripheralFlow.asStateFlow()
+    val recordVersion: StateFlow<Long> = recordVersionFlow.asStateFlow()
 
     @Volatile private var session: BleBridgeSession? = null
     @Volatile private var transport: BleGattTransport? = null
@@ -236,6 +238,7 @@ internal object StandaloneAgentHost {
             closeSessionLocked()
             taskRunning.set(false)
             peripheralFlow.value = PeripheralStatusSnapshot()
+            recordVersionFlow.value = 0L
             AgentStopHub.installStopListener(null)
             AgentStopHub.installHid(NoOpHidControl)
             AgentStopHub.controller().reset()
@@ -301,6 +304,7 @@ internal object StandaloneAgentHost {
                 return RunResult(LocalAgentRuntime.STATUS_STOPPED, 0)
             }
             val result = runner(appContext, goal, store, config, stop, onStatus, notifyVoiceFollowUp)
+            recordVersionFlow.value = recordVersionFlow.value + 1
             if (reportTerminalOnStatus) {
                 when {
                     result.status == LocalAgentRuntime.STATUS_FINISHED || result.status == LocalAgentRuntime.STATUS_ASK_USER -> Unit

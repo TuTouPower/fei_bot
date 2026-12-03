@@ -1,6 +1,8 @@
 package com.aifei.agent.ui
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -23,6 +25,8 @@ import com.aifei.agent.agent.LocalAgentStore
 import com.aifei.agent.agent.PeripheralStatusSnapshot
 import com.aifei.agent.agent.SecretStore
 import com.aifei.agent.agent.StandaloneAgentHost
+import com.aifei.agent.agent.TaskRecord
+import com.aifei.agent.agent.TaskSummaryFormatter
 import com.aifei.agent.databinding.ActivityMainBinding
 import com.aifei.agent.net.ReceiverPairing
 import com.aifei.agent.service.AccessibilitySelfHeal
@@ -48,6 +52,7 @@ class MainActivity : AppCompatActivity() {
     }
     private var pairing: ReceiverPairing? = null
     private var loadedConfig: AgentConfig? = null
+    private var latestTaskRecord: TaskRecord? = null
     private var localConfigReady = false
     private var localDataError: String? = null
     private var message: String? = null
@@ -164,6 +169,7 @@ class MainActivity : AppCompatActivity() {
             StandaloneAgentHost.hardStop()
             showMessage("已触发急停并释放外设")
         }
+        binding.btnCopyLatestTask.setOnClickListener { copyLatestTaskToClipboard() }
         binding.btnShare.setOnClickListener {
             if (AiFeiAccessibilityService.state.value.standbyMode == StandbyMode.MAC_SHARE) {
                 AiFeiAccessibilityService.instance?.stopSharing()
@@ -184,6 +190,12 @@ class MainActivity : AppCompatActivity() {
                 }
                 launch {
                     StandaloneAgentHost.peripheralState.collect { render() }
+                }
+                launch {
+                    StandaloneAgentHost.recordVersion.collect {
+                        reloadLocalSettings()
+                        render()
+                    }
                 }
             }
         }
@@ -331,16 +343,21 @@ class MainActivity : AppCompatActivity() {
 
     private fun reloadLocalSettings() {
         localDataError = null
-        val loaded = runCatching { agentStore.loadConfig() }
-        loadedConfig = loaded.getOrNull()
-        localConfigReady = loaded.getOrNull()?.isStandaloneReady() == true
-        if (loaded.isFailure) {
+        val snapshotResult = runCatching { agentStore.loadSnapshot() }
+        val snapshot = snapshotResult.getOrNull()
+        loadedConfig = snapshot?.config
+        localConfigReady = snapshot?.config?.isStandaloneReady() == true
+        if (snapshotResult.isFailure) {
             localDataError = "无法读取本机配置，请在设置中验证并恢复备份。"
+            pairing = null
+            latestTaskRecord = null
+            return
         }
-        pairing = runCatching { agentStore.loadPairing()?.let(ReceiverPairing::fromJson) }.getOrElse {
-            if (localDataError == null) localDataError = "无法读取调试配对，请重新导入有效配对文件。"
+        pairing = runCatching { snapshot?.pairing?.let(ReceiverPairing::fromJson) }.getOrElse {
+            localDataError = "无法读取调试配对，请重新导入有效配对文件。"
             null
         }
+        latestTaskRecord = snapshot?.records?.maxByOrNull { it.createdAtMs }
     }
 
     private fun notificationGranted(): Boolean =
@@ -453,6 +470,34 @@ class MainActivity : AppCompatActivity() {
         val detail = if (message == null) state.detail else null
         binding.tvDetail.text = detail
         binding.tvDetail.visibility = if (detail.isNullOrBlank()) View.GONE else View.VISIBLE
+        renderLatestTask(latestTaskRecord)
+    }
+
+    private fun renderLatestTask(record: TaskRecord?) {
+        if (record == null) {
+            binding.cardLatestTask.visibility = View.GONE
+            return
+        }
+        binding.cardLatestTask.visibility = View.VISIBLE
+        binding.tvLatestTaskMeta.text = TaskSummaryFormatter.formatMeta(record)
+        binding.tvLatestTaskReply.text = TaskSummaryFormatter.formatReply(record)
+        binding.tvLatestTaskNotes.text = TaskSummaryFormatter.formatNotesSection(record)
+    }
+
+    private fun copyLatestTaskToClipboard() {
+        val record = latestTaskRecord ?: return
+        val copied = runCatching {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                ?: error("剪贴板服务不可用")
+            clipboard.setPrimaryClip(
+                ClipData.newPlainText("aifei_task_summary", TaskSummaryFormatter.formatForCopy(record))
+            )
+        }
+        if (copied.isSuccess) {
+            showMessage("已复制最近任务结果与小账本摘录")
+        } else {
+            showMessage("复制失败：无法写入系统剪贴板")
+        }
     }
 
     private fun evaluateCurrentReport(

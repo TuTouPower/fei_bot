@@ -66,4 +66,6 @@ internal data class RunResult(
     val reply: String = "",
     val blockedReason: String = "",
     val actions: List<AgentAction> = emptyList(),
+    val notes: List<String> = emptyList(),
+    val noteProgress: String? = null,
 )
