@@ -32,8 +32,9 @@ class VoiceService {
       if (!link) return;
       size_t length = 0;
       const uint8_t *data = chr.getValue(&length);
-      if (!data || length != 1 || (data[0] != 'm' && data[0] != 'u')) return;
-      mute_.store((link << 2) | (data[0] == 'm' ? 1 : 2));
+      if (!data || length != 1 || (data[0] != 'm' && data[0] != 'u' && data[0] != 'l')) return;
+      const uint32_t code = data[0] == 'm' ? 1 : (data[0] == 'u' ? 2 : 3);
+      mute_.store((link << 2) | code);
     });
     audio_.onSubscribe([this](BLECharacteristic &, const BLEConnInfo &peer, uint16_t) {
       if (hid_.isCurrentPeer(peer)) subscriptionEpoch_.fetch_add(1);
@@ -220,12 +221,17 @@ class VoiceService {
 
   template <typename Send>
   void applyControls(CaptureState &state, Preferences &prefs, bool storageReady, uint32_t link,
-                     Send &&send) {
+                     bool ready, bool micReady, Send &&send) {
     const uint32_t mute = mute_.exchange(0);
     if ((mute >> 2) == link && (mute & 3)) {
-      state.stream.mute((mute & 3) == 1, millis(), send);
+      const uint32_t cmd = mute & 3;
+      const uint32_t now = millis();
+      state.stream.mute(cmd == 1, now, send);
       state.current.reset();
       state.used = 0;
+      if (cmd == 3 && ready && micReady) {
+        state.stream.triggerFollowUp(now, send);
+      }
     }
     const int requested = request_.exchange(-1);
     if (requested < 0) return;
@@ -299,7 +305,7 @@ class VoiceService {
                static_cast<bool>(audio_.notify(handle, data, length));
       };
       syncLink(state, link, subscription, ready, send);
-      applyControls(state, prefs, storageReady, link, send);
+      applyControls(state, prefs, storageReady, link, ready, micReady, send);
       pollButton(state, ready, micReady, send);
 
       int16_t samples[aifei::audio::kSamplesPerFrame];

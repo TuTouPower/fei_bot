@@ -26,6 +26,8 @@ internal class LocalAgentStore(
         vlmModel = prefs.getString(VLM_MODEL, "").orEmpty(),
         hidToken = secrets.read(HID_TOKEN).orEmpty(),
         wakeWord = prefs.getString(WAKE_WORD, "").orEmpty(),
+        scopeMode = AgentScopeMode.fromStored(prefs.getString(SCOPE_MODE, null)),
+        announceSteps = prefs.getBoolean(ANNOUNCE_STEPS, false),
         maxSteps = prefs.getInt(MAX_STEPS, AgentConfig.DEFAULT_MAX_STEPS),
         stuckThreshold = prefs.getInt(STUCK_THRESHOLD, AgentConfig.DEFAULT_STUCK_THRESHOLD),
         maxHistory = prefs.getInt(MAX_HISTORY, AgentConfig.DEFAULT_MAX_HISTORY),
@@ -43,6 +45,8 @@ internal class LocalAgentStore(
             .putString(VLM_BASE_URL, config.vlmBaseUrl)
             .putString(VLM_MODEL, config.vlmModel)
             .putString(WAKE_WORD, config.wakeWord)
+            .putString(SCOPE_MODE, config.scopeMode.name)
+            .putBoolean(ANNOUNCE_STEPS, config.announceSteps)
             .putInt(MAX_STEPS, config.maxSteps)
             .putInt(STUCK_THRESHOLD, config.stuckThreshold)
             .putInt(MAX_HISTORY, config.maxHistory)
@@ -129,6 +133,8 @@ internal class LocalAgentStore(
         const val VLM_MODEL = "vlm_model"
         const val HID_TOKEN = "hid_token"
         const val WAKE_WORD = "wake_word"
+        const val SCOPE_MODE = "scope_mode"
+        const val ANNOUNCE_STEPS = "announce_steps"
         const val MAX_STEPS = "max_steps"
         const val STUCK_THRESHOLD = "stuck_threshold"
         const val MAX_HISTORY = "max_history"

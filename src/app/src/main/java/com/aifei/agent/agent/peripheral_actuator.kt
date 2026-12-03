@@ -1,12 +1,78 @@
 package com.aifei.agent.agent
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import com.aifei.agent.bridge.BleHidClient
 import com.aifei.agent.bridge.HidLinkException
 import com.aifei.agent.bridge.HidMode
 import com.aifei.agent.executor.ExecutorAborted
 import com.aifei.agent.executor.PointerExecutor
+import com.aifei.agent.input.AccessibilityKeypadLocator
+import com.aifei.agent.input.AccessibilityNodeTextWriter
+import com.aifei.agent.input.AccessibilityPasteMenuLocator
+import com.aifei.agent.input.AccessibilitySubmitActionLocator
+import com.aifei.agent.input.AndroidClipboardWriter
+import com.aifei.agent.input.MouseMenuClipboardPaster
+import com.aifei.agent.input.PointerExecutorTapper
 import com.aifei.agent.input.TextInputException
 import com.aifei.agent.input.TextInputRouter
+import com.aifei.agent.service.AiFeiAccessibilityService
+
+private val VALID_PACKAGE_NAME = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$")
+
+/** 校验应用拉起目标：仅允许安全深链（aifei://）或受当前模式围栏放行的包名。 */
+internal fun isLaunchTargetAllowed(
+    target: String,
+    scopeMode: AgentScopeMode = AgentScopeMode.DEV_TEST,
+    packageAllowed: (String) -> Boolean = { pkg -> AgentPackages.isPackageAllowed(pkg, scopeMode) },
+): Boolean {
+    val trimmed = target.trim()
+    if (trimmed.isEmpty()) return false
+    if (trimmed.contains("://")) {
+        return trimmed.startsWith("aifei://", ignoreCase = true)
+    }
+    if (trimmed.contains(':')) return false
+    if (scopeMode == AgentScopeMode.DAILY && !VALID_PACKAGE_NAME.matches(trimmed)) return false
+    return packageAllowed(trimmed)
+}
+
+internal fun launchAllowedTarget(
+    context: Context,
+    target: String,
+    scopeMode: AgentScopeMode = AgentScopeMode.DEV_TEST,
+): Boolean {
+    val clean = target.trim()
+    if (!isLaunchTargetAllowed(clean, scopeMode)) return false
+    return runCatching {
+        val intent = if (clean.contains("://")) {
+            Intent(Intent.ACTION_VIEW, Uri.parse(clean))
+        } else {
+            context.packageManager.getLaunchIntentForPackage(clean) ?: return false
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+        true
+    }.getOrDefault(false)
+}
+
+internal fun buildStandaloneTextRouter(context: Context, executor: PointerExecutor): TextInputRouter {
+    val tapper = PointerExecutorTapper(executor)
+    val nodeWriter = AccessibilityNodeTextWriter(serviceProvider = { AiFeiAccessibilityService.instance })
+    val clipboardPaster = MouseMenuClipboardPaster(
+        clipboardWriter = AndroidClipboardWriter(context),
+        pointer = tapper,
+        pasteMenuLocator = AccessibilityPasteMenuLocator(serviceProvider = { AiFeiAccessibilityService.instance }),
+        inputAnchorProvider = { nodeWriter.focusedInputCenter() },
+    )
+    return TextInputRouter(
+        pointer = tapper,
+        nodeWriter = nodeWriter,
+        clipboardPaster = clipboardPaster,
+        keypadLocator = AccessibilityKeypadLocator(serviceProvider = { AiFeiAccessibilityService.instance }),
+        submitLocator = AccessibilitySubmitActionLocator(serviceProvider = { AiFeiAccessibilityService.instance }),
+    )
+}
 
 /** 外设连接与板载唤醒词状态快照，供设置页与主界面观察。 */
 internal data class PeripheralStatusSnapshot(

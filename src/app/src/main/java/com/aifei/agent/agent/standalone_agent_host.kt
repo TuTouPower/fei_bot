@@ -1,8 +1,6 @@
 package com.aifei.agent.agent
 
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.os.Looper
 import android.util.Log
 import com.aifei.agent.bridge.BleBridgeSession
@@ -11,22 +9,16 @@ import com.aifei.agent.bridge.BleGattTransport
 import com.aifei.agent.bridge.BleHidClient
 import com.aifei.agent.bridge.HidLinkException
 import com.aifei.agent.bridge.HidMode
-import com.aifei.agent.bridge.WakeWordCatalog
 import com.aifei.agent.executor.AndroidBleAbsProbe
 import com.aifei.agent.executor.PointerExecutor
 import com.aifei.agent.executor.SharedPrefsBlePointerPreferenceStore
-import com.aifei.agent.input.AccessibilityKeypadLocator
-import com.aifei.agent.input.AccessibilityNodeTextWriter
-import com.aifei.agent.input.AccessibilityPasteMenuLocator
-import com.aifei.agent.input.AccessibilitySubmitActionLocator
-import com.aifei.agent.input.AndroidClipboardWriter
-import com.aifei.agent.input.MouseMenuClipboardPaster
-import com.aifei.agent.input.PointerExecutorTapper
 import com.aifei.agent.input.TextInputRouter
 import com.aifei.agent.service.AccessibilityUiObserver
 import com.aifei.agent.service.AiFeiAccessibilityService
 import com.aifei.agent.service.CaptureShotResult
 import com.aifei.agent.service.OnDemandFrameSource
+import com.aifei.agent.voice.FilteredVoiceFeedback
+import com.aifei.agent.voice.StandaloneVoiceRuntime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -38,21 +30,7 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** 校验应用拉起目标：仅允许安全深链（aifei://）或受允许清单内的精确包名。 */
-internal fun isLaunchTargetAllowed(
-    target: String,
-    packageAllowed: (String) -> Boolean = AgentPackages::isAllowed,
-): Boolean {
-    val trimmed = target.trim()
-    if (trimmed.isEmpty()) return false
-    return if (trimmed.contains("://")) {
-        trimmed.startsWith("aifei://", ignoreCase = true)
-    } else {
-        packageAllowed(trimmed)
-    }
-}
-
-/** 生产入口总装：管理蓝牙执行桥、按需取屏画面源、窗口观察器、端侧控制器与全局急停。 */
+/** 生产入口总装：管理蓝牙执行桥、按需取屏画面源、窗口观察器、语音交互与全局急停。 */
 internal object StandaloneAgentHost {
     private const val TAG = "AiFeiStandalone"
     private val lock = Any()
@@ -66,9 +44,12 @@ internal object StandaloneAgentHost {
     val peripheralState: StateFlow<PeripheralStatusSnapshot> = peripheralFlow.asStateFlow()
 
     @Volatile private var session: BleBridgeSession? = null
+    @Volatile private var transport: BleGattTransport? = null
     @Volatile private var clientOverride: BleHidClient? = null
     @Volatile private var pointerExecutor: PointerExecutor? = null
     @Volatile private var textRouter: TextInputRouter? = null
+    @Volatile private var voiceRuntime: StandaloneVoiceRuntime? = null
+    @Volatile private var voiceStatusListener: ((String) -> Unit)? = null
 
     fun ensureInitialized() {
         synchronized(lock) {
@@ -98,6 +79,9 @@ internal object StandaloneAgentHost {
         return synchronized(lock) {
             closeSessionLocked()
             val newTransport = BleGattTransport(appContext)
+            newTransport.onAudioPacket = { packet ->
+                voiceRuntime?.onBleAudioPacket(packet)
+            }
             val discovery = BleDeviceDiscovery(appContext)
             var created: BleBridgeSession? = null
             val newSession = BleBridgeSession(newTransport, discovery, trimmed) { state ->
@@ -126,7 +110,7 @@ internal object StandaloneAgentHost {
                     )
                 }
             }
-            bindConnectedSessionLocked(appContext, newSession)
+            bindConnectedSessionLocked(appContext, newSession, newTransport)
         }
     }
 
@@ -154,11 +138,11 @@ internal object StandaloneAgentHost {
         val config = store.loadConfig()
         val configError = config.validationError()
         if (configError != null) {
-            publishTaskStatus(configError, onStatus)
+            onStatus(configError)
             return
         }
         if (!taskRunning.compareAndSet(false, true)) {
-            publishTaskStatus("已有本地任务在执行，请先急停或等待结束", onStatus)
+            onStatus("已有本地任务在执行，请先急停或等待结束")
             return
         }
         val stop = AgentStopHub.controller()
@@ -168,16 +152,16 @@ internal object StandaloneAgentHost {
                 if (activeClient()?.connected != true && config.hidToken.isNotBlank()) {
                     connectPeripheral(appContext, config.hidToken)
                 }
-                val result = executeConfiguredGoal(appContext, goal, store, config, stop, onStatus)
+                val result = executeConfiguredGoal(appContext, goal, store, config, stop, onStatus, notifyVoiceFollowUp = true)
                 when {
                     result.status == LocalAgentRuntime.STATUS_FINISHED || result.status == LocalAgentRuntime.STATUS_ASK_USER -> Unit
-                    result.status == LocalAgentRuntime.STATUS_STOPPED -> publishTaskStatus("任务已急停中止", onStatus)
-                    result.blockedReason.isNotBlank() -> publishTaskStatus("任务中止（${result.status}）：${result.blockedReason}", onStatus)
-                    else -> publishTaskStatus("任务中止（${result.status}）", onStatus)
+                    result.status == LocalAgentRuntime.STATUS_STOPPED -> onStatus("任务已急停中止")
+                    result.blockedReason.isNotBlank() -> onStatus("任务中止（${result.status}）：${result.blockedReason}")
+                    else -> onStatus("任务中止（${result.status}）")
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "startGoal failed: ${e.message}")
-                publishTaskStatus("任务异常：${e.message ?: e.javaClass.simpleName}", onStatus)
+                onStatus("任务异常：${e.message ?: e.javaClass.simpleName}")
             } finally {
                 taskRunning.set(false)
             }
@@ -186,16 +170,19 @@ internal object StandaloneAgentHost {
 
     fun hardStop(): Long {
         ensureInitialized()
+        voiceRuntime?.cancelAll()
         return AgentStopHub.hardStop()
     }
 
     fun disconnectPeripheral() {
+        voiceRuntime?.cancelAll()
         synchronized(lock) {
             closeSessionLocked()
             updatePeripheral { it.copy(connected = false, linkSummary = "外设已断开") }
         }
     }
 
+    internal fun activeTransport(): BleGattTransport? = transport
     internal fun activeClient(): BleHidClient? = clientOverride ?: session?.client
     internal fun activePointer(): PointerExecutor? = pointerExecutor
     internal fun activeTextRouter(): TextInputRouter? = textRouter
@@ -217,13 +204,59 @@ internal object StandaloneAgentHost {
         }
     }
 
+    internal fun installTestVoiceRuntime(runtime: StandaloneVoiceRuntime) {
+        synchronized(lock) {
+            voiceRuntime?.shutdown()
+            voiceRuntime = runtime
+        }
+    }
+
     internal fun resetForTest() {
         synchronized(lock) {
+            voiceRuntime?.shutdown()
+            voiceRuntime = null
+            voiceStatusListener = null
             closeSessionLocked()
             taskRunning.set(false)
             peripheralFlow.value = PeripheralStatusSnapshot()
             AgentStopHub.installHid(NoOpHidControl)
             AgentStopHub.controller().reset()
+        }
+    }
+
+    internal fun ensureVoiceRuntime(
+        appContext: Context,
+        store: LocalAgentStore,
+        onStatus: ((String) -> Unit)? = null,
+    ): StandaloneVoiceRuntime = synchronized(lock) {
+        if (onStatus != null) voiceStatusListener = onStatus
+        voiceRuntime ?: StandaloneVoiceRuntime(
+            context = appContext,
+            transportProvider = { transport },
+            configProvider = { store.loadConfig() },
+            runGoal = { spokenGoal -> runSpokenGoal(appContext, spokenGoal, store) },
+            onHardStop = { hardStop() },
+            onStatus = { msg -> voiceStatusListener?.invoke(msg) },
+        ).also { voiceRuntime = it }
+    }
+
+    private fun runSpokenGoal(appContext: Context, spokenGoal: String, store: LocalAgentStore): RunResult {
+        val statusCb: (String) -> Unit = { msg -> voiceStatusListener?.invoke(msg) }
+        val config = store.loadConfig()
+        config.validationError()?.let { err ->
+            statusCb(err)
+            return RunResult(LocalAgentRuntime.STATUS_BLOCKED_EXECUTION, 0, blockedReason = err)
+        }
+        if (!taskRunning.compareAndSet(false, true)) {
+            val busy = "已有本地任务在执行，请先急停或等待结束"
+            statusCb(busy)
+            return RunResult(LocalAgentRuntime.STATUS_BLOCKED_EXECUTION, 0, blockedReason = busy)
+        }
+        val stop = AgentStopHub.controller().apply { reset() }
+        return try {
+            executeConfiguredGoal(appContext, spokenGoal, store, config, stop, statusCb, notifyVoiceFollowUp = false)
+        } finally {
+            taskRunning.set(false)
         }
     }
 
@@ -234,52 +267,49 @@ internal object StandaloneAgentHost {
         config: AgentConfig,
         stop: HardStopController,
         onStatus: (String) -> Unit,
+        notifyVoiceFollowUp: Boolean,
     ): RunResult {
+        val voice = ensureVoiceRuntime(appContext, store, onStatus)
         val frameSource = OnDemandFrameSource(
-            captureOneShot = {
-                AiFeiAccessibilityService.instance?.captureOnDemandShot()
-                    ?: CaptureShotResult.Failed("无障碍服务未就绪")
-            },
+            captureOneShot = { AiFeiAccessibilityService.instance?.captureOnDemandShot() ?: CaptureShotResult.Failed("无障碍服务未就绪") },
             canCapture = { AiFeiAccessibilityService.instance?.canCaptureNow() == true },
             stop = stop,
         )
         val observer = AccessibilityUiObserver(
             serviceProvider = { AiFeiAccessibilityService.instance },
             secureFrameProvider = { frameSource.lastFrameSecure },
+            packageAllowed = { pkg -> AgentPackages.isPackageAllowed(pkg, config.scopeMode) },
         )
         val actuator = PeripheralActuator(
             clientProvider = { activeClient() },
             pointerProvider = { pointerExecutor },
             textRouterProvider = { textRouter },
-            launcher = { target -> launchTarget(appContext, target) },
+            launcher = { target -> launchAllowedTarget(appContext, target, config.scopeMode) },
             stop = stop,
         )
-        val feedback = object : AgentFeedback {
-            override fun notify(message: String) = publishTaskStatus(message, onStatus)
-        }
-        publishTaskStatus("执行中：$goal", onStatus)
-        val controller = LocalAgentController(
-            store = store,
-            config = config,
-            frames = frameSource,
-            observer = observer,
-            actuator = actuator,
-            feedback = feedback,
-            scope = scope,
+        val feedback = FilteredVoiceFeedback(
+            announceSteps = { store.loadConfig().announceSteps },
+            speech = voice.speech,
+            onUiMessage = onStatus,
+            speakAskUser = false,
         )
-        return controller.runGoalBlocking(goal)
-    }
-
-    private fun publishTaskStatus(message: String, onStatus: (String) -> Unit) {
-        onStatus(message)
+        onStatus("执行中：$goal")
+        val controller = LocalAgentController(store, config, frameSource, observer, actuator, feedback, scope)
+        val result = controller.runGoalBlocking(goal)
+        if (notifyVoiceFollowUp) voice.onGoalFinished(goal, result)
+        return result
     }
 
     private fun handleLinkTransition(origin: BleBridgeSession, state: String) {
+        var shouldCancelVoice = false
         synchronized(lock) {
             if (session !== origin) return
             when (state) {
-                "disconnected", "reconnect_failed" -> updatePeripheral {
-                    it.copy(connected = false, linkSummary = "外设已断开（$state）")
+                "disconnected", "reconnect_failed" -> {
+                    shouldCancelVoice = true
+                    updatePeripheral {
+                        it.copy(connected = false, linkSummary = "外设已断开（$state）")
+                    }
                 }
                 "reconnected" -> updatePeripheral {
                     it.copy(connected = true, linkSummary = "外设已自动重连", lastError = null)
@@ -287,13 +317,19 @@ internal object StandaloneAgentHost {
                 else -> Unit
             }
         }
+        if (shouldCancelVoice) {
+            voiceRuntime?.cancelAll()
+        }
     }
 
     private fun bindConnectedSessionLocked(
         appContext: Context,
         newSession: BleBridgeSession,
+        newTransport: BleGattTransport,
     ): PeripheralStatusSnapshot {
         session = newSession
+        transport = newTransport
+        ensureVoiceRuntime(appContext, LocalAgentStore(appContext, AndroidKeystoreSecretStore(appContext)))
         val prefs = SharedPrefsBlePointerPreferenceStore(appContext)
         val deviceKey = SharedPrefsBlePointerPreferenceStore.currentDeviceKey()
         val executor = PointerExecutor(
@@ -303,7 +339,7 @@ internal object StandaloneAgentHost {
             bleAbsProbe = AndroidBleAbsProbe(),
         )
         pointerExecutor = executor
-        textRouter = buildTextRouter(appContext, executor)
+        textRouter = buildStandaloneTextRouter(appContext, executor)
 
         val status = runCatching { newSession.client.statusInfo() }.getOrNull()
         val catalog = runCatching { newSession.client.wakeList() }.getOrNull()
@@ -336,42 +372,11 @@ internal object StandaloneAgentHost {
         }
     }
 
-    private fun buildTextRouter(context: Context, executor: PointerExecutor): TextInputRouter {
-        val tapper = PointerExecutorTapper(executor)
-        val nodeWriter = AccessibilityNodeTextWriter(serviceProvider = { AiFeiAccessibilityService.instance })
-        val clipboardPaster = MouseMenuClipboardPaster(
-            clipboardWriter = AndroidClipboardWriter(context),
-            pointer = tapper,
-            pasteMenuLocator = AccessibilityPasteMenuLocator(serviceProvider = { AiFeiAccessibilityService.instance }),
-            inputAnchorProvider = { nodeWriter.focusedInputCenter() },
-        )
-        return TextInputRouter(
-            pointer = tapper,
-            nodeWriter = nodeWriter,
-            clipboardPaster = clipboardPaster,
-            keypadLocator = AccessibilityKeypadLocator(serviceProvider = { AiFeiAccessibilityService.instance }),
-            submitLocator = AccessibilitySubmitActionLocator(serviceProvider = { AiFeiAccessibilityService.instance }),
-        )
-    }
-
-    private fun launchTarget(context: Context, target: String): Boolean {
-        val clean = target.trim()
-        if (!isLaunchTargetAllowed(clean)) return false
-        return runCatching {
-            val intent = if (clean.contains("://")) {
-                Intent(Intent.ACTION_VIEW, Uri.parse(clean))
-            } else {
-                context.packageManager.getLaunchIntentForPackage(clean) ?: return false
-            }
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent)
-            true
-        }.getOrDefault(false)
-    }
-
     private fun closeSessionLocked() {
+        transport?.onAudioPacket = null
         session?.close()
         session = null
+        transport = null
         clientOverride = null
         pointerExecutor = null
         textRouter = null

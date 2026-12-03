@@ -12,8 +12,10 @@ class VoiceSession {
   bool recording() const { return recording_; }
   bool muted(uint32_t now) { return vad_.muted(now); }
 
+  static constexpr uint32_t kFollowUpWaitMs = 6000;
+
   template <typename Send>
-  void trigger(uint32_t now, const Send &send) {
+  void trigger(uint32_t now, const Send &send, uint32_t speechWaitMs = kSpeechWaitMs) {
     if (vad_.trigger(now) != VadEvent::kSpeechStart) return;
     recording_ = sendFrame(AudioFlags::kStart, nullptr, 0, send);
     if (!recording_) {
@@ -21,7 +23,13 @@ class VoiceSession {
       return;
     }
     started_ = now;
+    speechWaitMs_ = speechWaitMs;
     heardSpeech_ = false;
+  }
+
+  template <typename Send>
+  void triggerFollowUp(uint32_t now, const Send &send) {
+    trigger(now, send, kFollowUpWaitMs);
   }
 
   template <typename Send>
@@ -46,7 +54,7 @@ class VoiceSession {
         stop(send);
         return;
       }
-    } else if (now - started_ >= kSpeechWaitMs) {
+    } else if (now - started_ >= speechWaitMs_) {
       stop(send);
       return;
     }
@@ -86,6 +94,7 @@ class VoiceSession {
   bool recording_ = false;
   bool heardSpeech_ = false;
   uint32_t started_ = 0;
+  uint32_t speechWaitMs_ = kSpeechWaitMs;
 };
 
 }  // namespace aifei::audio

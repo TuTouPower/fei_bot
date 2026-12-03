@@ -17,6 +17,16 @@ internal object AgentPackages {
     val ALLOWED_PACKAGES = setOf(TEST_APP, "com.aifei.agent") + SYSTEM_PACKAGES
 
     fun isAllowed(packageName: String): Boolean = packageName in ALLOWED_PACKAGES
+
+    /**
+     * 双模式应用围栏：
+     * - DAILY：日常使用允许操作任意非空包名（由 RiskGuard 继续守住锁屏/黑屏/密码框/高风险词）。
+     * - DEV_TEST：开发测试锁定只允许系统界面与测试靶场，防止自动化测试触碰第三方账号。
+     */
+    fun isPackageAllowed(packageName: String, mode: AgentScopeMode): Boolean = when (mode) {
+        AgentScopeMode.DAILY -> packageName.isNotBlank()
+        AgentScopeMode.DEV_TEST -> isAllowed(packageName)
+    }
 }
 
 internal sealed class SystemIntent {

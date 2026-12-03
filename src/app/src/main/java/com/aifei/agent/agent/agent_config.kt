@@ -1,5 +1,16 @@
 package com.aifei.agent.agent
 
+internal enum class AgentScopeMode {
+    DAILY,
+    DEV_TEST,
+    ;
+
+    companion object {
+        fun fromStored(raw: String?): AgentScopeMode =
+            entries.firstOrNull { it.name == raw } ?: DAILY
+    }
+}
+
 /** Local, on-device configuration. API keys are never kept in plain values here. */
 internal data class AgentConfig(
     val asrBaseUrl: String = "",
@@ -10,6 +21,8 @@ internal data class AgentConfig(
     val vlmModel: String = "",
     val hidToken: String = "",
     val wakeWord: String = "",
+    val scopeMode: AgentScopeMode = AgentScopeMode.DAILY,
+    val announceSteps: Boolean = false,
     val maxSteps: Int = DEFAULT_MAX_STEPS,
     val stuckThreshold: Int = DEFAULT_STUCK_THRESHOLD,
     val maxHistory: Int = DEFAULT_MAX_HISTORY,

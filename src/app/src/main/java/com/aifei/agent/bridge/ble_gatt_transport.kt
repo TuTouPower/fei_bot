@@ -102,6 +102,7 @@ class BleGattTransport(
 ) : HidTransport {
     @Volatile private var gatt: BluetoothGatt? = null
     @Volatile private var writeCharacteristic: BluetoothGattCharacteristic? = null
+    @Volatile private var voiceControlCharacteristic: BluetoothGattCharacteristic? = null
     @Volatile private var mtu = BleControlGatt.DEFAULT_MTU
     @Volatile private var writeStatus = BluetoothGatt.GATT_FAILURE
     private val commandLock = Any()
@@ -116,6 +117,7 @@ class BleGattTransport(
     @Volatile private var ready = CountDownLatch(1)
 
     var onDisconnected: (() -> Unit)? = null
+    var onAudioPacket: ((ByteArray) -> Unit)? = null
 
     private class ReplySlot(request: String) {
         val requestId = request.substringBefore(' ').toIntOrNull()
@@ -180,25 +182,42 @@ class BleGattTransport(
                 ready.countDown()
                 return
             }
-            val value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-            val started = if (Build.VERSION.SDK_INT >= 33) {
-                gatt.writeDescriptor(descriptor, value) == BluetoothStatusCodes.SUCCESS
-            } else {
-                descriptor.value = value
-                gatt.writeDescriptor(descriptor)
-            }
+            val started = BleVoiceGatt.writeDescriptorCompat(
+                gatt, descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            )
             if (!started) ready.countDown()
         }
 
         override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
-            if (gatt !== this@BleGattTransport.gatt || descriptor.uuid != BleControlGatt.CCCD_UUID ||
-                descriptor.characteristic.uuid != BleControlGatt.WRITE_UUID
-            ) return
-            if (status == BluetoothGatt.GATT_SUCCESS) {
-                writeCharacteristic = descriptor.characteristic
-                connected.set(true)
+            if (gatt !== this@BleGattTransport.gatt || descriptor.uuid != BleControlGatt.CCCD_UUID) return
+            when (descriptor.characteristic.uuid) {
+                BleControlGatt.WRITE_UUID -> {
+                    if (status != BluetoothGatt.GATT_SUCCESS) {
+                        ready.countDown()
+                        return
+                    }
+                    writeCharacteristic = descriptor.characteristic
+                    if (!subscribeVoiceIfPresent(gatt)) {
+                        connected.set(true)
+                        ready.countDown()
+                    }
+                }
+                BleVoiceGatt.AUDIO_UUID -> {
+                    connected.set(true)
+                    ready.countDown()
+                }
             }
-            ready.countDown()
+        }
+
+        private fun subscribeVoiceIfPresent(gatt: BluetoothGatt): Boolean {
+            val voiceSvc = gatt.getService(BleVoiceGatt.SERVICE_UUID) ?: return false
+            voiceControlCharacteristic = voiceSvc.getCharacteristic(BleVoiceGatt.CONTROL_UUID)
+            val audioChar = voiceSvc.getCharacteristic(BleVoiceGatt.AUDIO_UUID) ?: return false
+            val cccd = audioChar.getDescriptor(BleControlGatt.CCCD_UUID) ?: return false
+            if (!gatt.setCharacteristicNotification(audioChar, true)) return false
+            return BleVoiceGatt.writeDescriptorCompat(
+                gatt, cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            )
         }
 
         override fun onCharacteristicWrite(
@@ -206,8 +225,9 @@ class BleGattTransport(
             characteristic: BluetoothGattCharacteristic?,
             status: Int,
         ) {
+            val uuid = characteristic?.uuid
             if (gatt == null || gatt !== this@BleGattTransport.gatt ||
-                characteristic?.uuid != BleControlGatt.WRITE_UUID
+                (uuid != BleControlGatt.WRITE_UUID && uuid != BleVoiceGatt.CONTROL_UUID)
             ) return
             writeStatus = status
             writeAck.countDown()
@@ -217,10 +237,10 @@ class BleGattTransport(
             gatt: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic,
         ) {
-            if (Build.VERSION.SDK_INT < 33 && gatt === this@BleGattTransport.gatt &&
-                characteristic.uuid == BleControlGatt.WRITE_UUID
-            ) {
-                characteristic.value?.let { offerReply(String(it, StandardCharsets.UTF_8).trim()) }
+            if (Build.VERSION.SDK_INT >= 33 || gatt !== this@BleGattTransport.gatt) return
+            when (characteristic.uuid) {
+                BleControlGatt.WRITE_UUID -> characteristic.value?.let { offerReply(String(it, StandardCharsets.UTF_8).trim()) }
+                BleVoiceGatt.AUDIO_UUID -> characteristic.value?.let { onAudioPacket?.invoke(it) }
             }
         }
 
@@ -229,8 +249,10 @@ class BleGattTransport(
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray,
         ) {
-            if (gatt === this@BleGattTransport.gatt && characteristic.uuid == BleControlGatt.WRITE_UUID) {
-                offerReply(String(value, StandardCharsets.UTF_8).trim())
+            if (gatt !== this@BleGattTransport.gatt) return
+            when (characteristic.uuid) {
+                BleControlGatt.WRITE_UUID -> offerReply(String(value, StandardCharsets.UTF_8).trim())
+                BleVoiceGatt.AUDIO_UUID -> onAudioPacket?.invoke(value)
             }
         }
     }
@@ -316,14 +338,7 @@ class BleGattTransport(
         if (!connected.get() || connection !== gatt) throw HidLinkException("GATT 链路已断开")
         writeStatus = BluetoothGatt.GATT_FAILURE
         writeAck = CountDownLatch(1)
-        val writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-        val started = if (Build.VERSION.SDK_INT >= 33) {
-            connection.writeCharacteristic(characteristic, value, writeType) == BluetoothStatusCodes.SUCCESS
-        } else {
-            characteristic.writeType = writeType
-            characteristic.setValue(value)
-            connection.writeCharacteristic(characteristic)
-        }
+        val started = BleVoiceGatt.writeCharacteristicCompat(connection, characteristic, value)
         if (!started) throw HidLinkException("GATT 写入未启动")
         if (!writeAck.await(BleControlGatt.REPLY_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
             throw HidLinkException("GATT 写入超时")
@@ -331,6 +346,32 @@ class BleGattTransport(
         if (writeStatus != BluetoothGatt.GATT_SUCCESS) {
             throw HidLinkException("GATT 写入失败（状态 $writeStatus）")
         }
+    }
+
+    /** 向外设语音控制特征写入单字节指令：'m' 静音、'u' 解除静音、'l' 开启免唤醒续听。 */
+    internal fun hasVoiceControl(): Boolean = voiceControlCharacteristic != null
+
+    fun writeVoiceControl(cmd: Byte): Boolean = synchronized(attWriteLock) {
+        val connection = gatt ?: return false
+        val chr = voiceControlCharacteristic ?: return false
+        if (!connected.get()) return false
+        writeStatus = BluetoothGatt.GATT_FAILURE
+        writeAck = CountDownLatch(1)
+        val started = BleVoiceGatt.writeCharacteristicCompat(connection, chr, byteArrayOf(cmd))
+        if (!started) {
+            android.util.Log.w("BleGattTransport", "writeVoiceControl start failed cmd=$cmd props=${chr.properties}")
+            return false
+        }
+        val ok = try {
+            writeAck.await(BleControlGatt.REPLY_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+        if (!ok || writeStatus != BluetoothGatt.GATT_SUCCESS) {
+            android.util.Log.w("BleGattTransport", "writeVoiceControl cmd=$cmd ok=$ok status=$writeStatus")
+        }
+        ok && writeStatus == BluetoothGatt.GATT_SUCCESS
     }
 
     override fun state(): LinkState =
@@ -341,6 +382,7 @@ class BleGattTransport(
         val current = gatt
         gatt = null
         writeCharacteristic = null
+        voiceControlCharacteristic = null
         mtu = BleControlGatt.DEFAULT_MTU
         ready.countDown()
         writeStatus = BluetoothGatt.GATT_FAILURE
