@@ -300,7 +300,7 @@ internal object StandaloneAgentHost {
         return result
     }
 
-    private fun handleLinkTransition(origin: BleBridgeSession, state: String) {
+    internal fun handleLinkTransition(origin: BleBridgeSession, state: String) {
         var shouldCancelVoice = false
         synchronized(lock) {
             if (session !== origin) return

@@ -568,4 +568,162 @@ class VoiceDialogCoordinatorTest {
         assertNull(BleVoiceGatt.parseAudioPacket(valid.copyOf().apply { this[2] = 2 }))
         assertNull(BleVoiceGatt.parseAudioPacket(valid.copyOf().apply { this[6] = 99 }))
     }
+
+    @Test
+    fun `hard stop during actuator execution returns STATUS_STOPPED without blocked error speech`() {
+        val stop = HardStopController()
+        val notices = CopyOnWriteArrayList<String>()
+        val runtime = LocalAgentRuntime(
+            config = AgentRunConfig(maxSteps = 3, stuckThreshold = 2),
+            frames = simpleFrames(),
+            observer = object : UiObserver {
+                override fun snapshot(): UiSnapshot = UiSnapshot(AgentPackages.TEST_APP, allowedPackage = true)
+                override fun elements(): List<String> = emptyList()
+            },
+            decider = object : Decider {
+                override fun decide(goal: String, frame: AgentFrame, observation: ObservationView, memory: List<String>, step: Int): Decision =
+                    Decision(action = AgentAction.Wait(500), thought = "等待界面刷新")
+            },
+            actuator = object : Actuator {
+                override fun execute(action: AgentAction): ExecutionResult {
+                    stop.trigger()
+                    return ExecutionResult(false, "已急停")
+                }
+                override fun releaseAll() = Unit
+            },
+            feedback = object : com.aifei.agent.agent.AgentFeedback {
+                override fun notify(message: String) { notices += message }
+            },
+            stop = stop,
+        )
+
+        val result = runtime.run("等待并执行")
+        assertEquals(LocalAgentRuntime.STATUS_STOPPED, result.status)
+        assertTrue("动作执行中急停不得误报任务受阻: $notices", notices.none { it.contains("任务受阻") })
+    }
+
+    @Test
+    fun `cancelAll during blocking ASR discards stale transcript and never starts runGoal`() {
+        val tts = FakeTts()
+        val voiceControl = FakeVoiceControl()
+        val speech = SpeechCoordinator(
+            engine = tts,
+            mute = voiceControl,
+            feedback = object : VoiceFeedback { override fun notify(message: String) = Unit },
+        )
+        val asrEntered = CountDownLatch(1)
+        val releaseAsr = CountDownLatch(1)
+        val asrDone = CountDownLatch(1)
+        val launchedGoals = CopyOnWriteArrayList<String>()
+        val asrPool = Executors.newSingleThreadExecutor()
+        val taskPool = Executors.newSingleThreadExecutor()
+        try {
+            val coordinator = VoiceDialogCoordinator(
+                speech = speech,
+                voiceControl = voiceControl,
+                transcribeWav = {
+                    asrEntered.countDown()
+                    releaseAsr.await(3, TimeUnit.SECONDS)
+                    try {
+                        AsrResult.Success("打开测试应用")
+                    } finally {
+                        asrDone.countDown()
+                    }
+                },
+                runGoal = { goal ->
+                    launchedGoals += goal
+                    RunResult(LocalAgentRuntime.STATUS_FINISHED, 1)
+                },
+                onHardStop = {},
+                asrExecutor = asrPool,
+                taskExecutor = taskPool,
+            )
+
+            val adpcm = ByteArray(10) { 0x11 }
+            coordinator.onBleAudioPacket(buildPacket(BleVoiceGatt.FLAG_START, 0))
+            coordinator.onBleAudioPacket(buildPacket(BleVoiceGatt.FLAG_DATA, 1, adpcm))
+            coordinator.onBleAudioPacket(buildPacket(BleVoiceGatt.FLAG_END, 2))
+            assertTrue("ASR 应已进入阻塞请求", asrEntered.await(2, TimeUnit.SECONDS))
+
+            coordinator.cancelAll()
+            assertEquals(VoiceDialogState.IDLE, coordinator.state)
+            releaseAsr.countDown()
+            assertTrue(asrDone.await(2, TimeUnit.SECONDS))
+            // 等待 asrExecutor 和 taskExecutor 排空，确认未补发旧任务
+            asrPool.submit {}.get(2, TimeUnit.SECONDS)
+            taskPool.submit {}.get(2, TimeUnit.SECONDS)
+
+            assertTrue("ASR 在途被 cancelAll 后不得派发旧转写任务: $launchedGoals", launchedGoals.isEmpty())
+            assertEquals(VoiceDialogState.IDLE, coordinator.state)
+        } finally {
+            releaseAsr.countDown()
+            asrPool.shutdownNow()
+            taskPool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `follow-up cancels on spoken cancel keyword and times out cleanly after 8s with zero audio packets`() {
+        val tts = FakeTts()
+        val voiceControl = FakeVoiceControl()
+        val tailScheduler = ManualScheduler()
+        val followUpScheduler = ManualScheduler()
+        val speech = SpeechCoordinator(
+            engine = tts,
+            mute = voiceControl,
+            feedback = object : VoiceFeedback { override fun notify(message: String) = Unit },
+            tailGuardMs = SpeechCoordinator.DEFAULT_TAIL_GUARD_MS,
+            scheduleAfter = tailScheduler::schedule,
+        )
+        val launchedGoals = CopyOnWriteArrayList<String>()
+        val statuses = CopyOnWriteArrayList<String>()
+        var hardStopCount = 0
+        val transcripts = ArrayDeque(listOf("取消", "算了"))
+        val coordinator = VoiceDialogCoordinator(
+            speech = speech,
+            voiceControl = voiceControl,
+            transcribeWav = { AsrResult.Success(transcripts.removeFirst()) },
+            runGoal = { goal ->
+                launchedGoals += goal
+                RunResult(LocalAgentRuntime.STATUS_FINISHED, 1)
+            },
+            onHardStop = { hardStopCount++ },
+            onStatus = { statuses += it },
+            scheduleFollowUpTimeout = followUpScheduler::schedule,
+            asrExecutor = { it.run() },
+            taskExecutor = { it.run() },
+        )
+
+        // 1) AWAITING_FOLLOW_UP 状态下说出「取消」与「算了」：触发硬急停、不启动 runGoal、回到 IDLE
+        val adpcm = ByteArray(10) { 0x11 }
+        repeat(2) { idx ->
+            coordinator.onGoalFinished("主任务", RunResult(LocalAgentRuntime.STATUS_ASK_USER, 0, reply = "要继续吗？"))
+            tts.finishLast()
+            tailScheduler.runAll()
+            assertEquals(VoiceDialogState.AWAITING_FOLLOW_UP, coordinator.state)
+
+            coordinator.onBleAudioPacket(buildPacket(BleVoiceGatt.FLAG_START, 0))
+            coordinator.onBleAudioPacket(buildPacket(BleVoiceGatt.FLAG_DATA, 1, adpcm))
+            coordinator.onBleAudioPacket(buildPacket(BleVoiceGatt.FLAG_END, 2))
+            assertEquals(idx + 1, hardStopCount)
+            assertEquals(VoiceDialogState.IDLE, coordinator.state)
+            assertTrue("续听口令取消不得调用 runGoal", launchedGoals.isEmpty())
+        }
+
+        // 2) DEFAULT_FOLLOW_UP_TIMEOUT_MS (8000ms) 无任何音频包到达：安静退回 IDLE，不报错、不调用 runGoal
+        statuses.clear()
+        tts.spoken.clear()
+        coordinator.onGoalFinished("主任务", RunResult(LocalAgentRuntime.STATUS_ASK_USER, 0, reply = "发给谁？"))
+        tts.finishLast()
+        tailScheduler.runAll()
+        assertEquals(VoiceDialogState.AWAITING_FOLLOW_UP, coordinator.state)
+        assertEquals(
+            VoiceDialogCoordinator.DEFAULT_FOLLOW_UP_TIMEOUT_MS,
+            followUpScheduler.entries.last().delayMs,
+        )
+        followUpScheduler.runAll()
+        assertEquals(VoiceDialogState.IDLE, coordinator.state)
+        assertTrue("8s 续听超时不得调用 runGoal", launchedGoals.isEmpty())
+        assertTrue("8s 续听超时不得误报错误提示: $statuses", statuses.none { it.contains("失败") || it.contains("异常") })
+    }
 }

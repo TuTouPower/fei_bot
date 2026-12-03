@@ -1,6 +1,8 @@
 package com.aifei.agent.agent
 
+import android.bluetooth.BluetoothManager
 import android.content.Context
+import com.aifei.agent.bridge.BleControlGatt
 import com.aifei.agent.bridge.BleHidClient
 import com.aifei.agent.bridge.HidMode
 import com.aifei.agent.bridge.HidTransport
@@ -260,6 +262,68 @@ class StandaloneRuntimeWiringTest {
             assertEquals("关闭后不应再推送重连状态回调", listOf("disconnected"), states)
             assertTrue("close() 中断重连线程不得抛未捕获异常: $uncaught", uncaught.isEmpty())
             assertFalse("已关闭会话不得再发起连接", session.connect())
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(prevHandler)
+        }
+    }
+
+    @Test
+    fun `BleBridgeSession close interrupts blocked reconnect attempt and suppresses post-delay stale callbacks`() {
+        val app = RuntimeEnvironment.getApplication()
+        val adapter = app.getSystemService(BluetoothManager::class.java).adapter
+        val fakeDevice = adapter.getRemoteDevice("AA:BB:CC:DD:EE:FF")
+        val transport = com.aifei.agent.bridge.BleGattTransport(app)
+        val discovery = com.aifei.agent.bridge.BleDeviceDiscovery(app)
+        val states = CopyOnWriteArrayList<String>()
+        val connectEntered = CountDownLatch(1)
+        val connectInterrupted = CountDownLatch(1)
+        val shortDelayMs = 25L
+        val session = com.aifei.agent.bridge.BleBridgeSession(
+            transport = transport,
+            discovery = discovery,
+            token = "tok",
+            onStateChanged = { states.add(it) },
+            reconnectDelayMs = shortDelayMs,
+            resolveReconnectDevice = { fakeDevice },
+            connectTransport = {
+                connectEntered.countDown()
+                try {
+                    CountDownLatch(1).await(5, TimeUnit.SECONDS)
+                    true
+                } catch (e: InterruptedException) {
+                    connectInterrupted.countDown()
+                    throw e
+                }
+            },
+        )
+        val uncaught = CopyOnWriteArrayList<Throwable>()
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { _, e -> uncaught.add(e) }
+        try {
+            transport.onDisconnected?.invoke()
+            assertEquals(listOf("disconnected"), states)
+            assertTrue("应越过重连延迟并进入阻塞 connectTransport 阶段", connectEntered.await(2, TimeUnit.SECONDS))
+
+            session.close()
+            assertTrue("close() 必须中断正在阻塞的 reconnect 建连线程", connectInterrupted.await(2, TimeUnit.SECONDS))
+
+            // 完整等待超过全部重连退避窗口，确认绝不发射 reconnected / reconnect_failed 脏回调
+            Thread.sleep(shortDelayMs * (BleControlGatt.MAX_RECONNECT_ATTEMPTS + 3))
+            assertEquals("关闭并等待完整重连周期后不得出现过期重连回调", listOf("disconnected"), states)
+            assertTrue("中断阻塞重连不得抛未捕获异常: $uncaught", uncaught.isEmpty())
+
+            // 同时验证 StandaloneAgentHost 拒绝已替换/过期会话的状态回流
+            val activeClient = BleHidClient(RecordingTransport(), "tok").apply { connect() }
+            StandaloneAgentHost.installTestPeripheral(
+                client = activeClient,
+                snapshot = PeripheralStatusSnapshot(
+                    connected = true,
+                    linkSummary = "外设已连接（模式：ble_abs）",
+                    mode = HidMode.BLE_ABS,
+                ),
+            )
+            StandaloneAgentHost.handleLinkTransition(session, "disconnected")
+            assertTrue("过期会话的断连回调不得污染当前已连接状态", StandaloneAgentHost.peripheralState.value.connected)
         } finally {
             Thread.setDefaultUncaughtExceptionHandler(prevHandler)
         }

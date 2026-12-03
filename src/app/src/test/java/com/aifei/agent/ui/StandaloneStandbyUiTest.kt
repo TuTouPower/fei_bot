@@ -39,6 +39,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ServiceController
 import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -49,7 +50,7 @@ class StandaloneStandbyUiTest {
     private var service: ServiceController<AiFeiAccessibilityService>? = null
 
     private class InMemorySecrets : SecretStore {
-        val values = mutableMapOf<String, String>()
+        val values = ConcurrentHashMap<String, String>()
         override fun read(key: String): String? = values[key]
         override fun write(key: String, value: String) { values[key] = value }
     }

@@ -7,12 +7,29 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 装配 GATT 传输、设备记忆与协议客户端：断连回调必须落到客户端，
  * 否则空闲态断连后重连不会触发 reset 释放（AC-001）。
  */
-class BleBridgeSession(
+class BleBridgeSession internal constructor(
     private val transport: BleGattTransport,
     private val discovery: BleDeviceDiscovery,
     token: String,
+    private val reconnectDelayMs: Long,
+    private val resolveReconnectDevice: () -> BluetoothDevice?,
+    private val connectTransport: (BluetoothDevice) -> Boolean,
     private val onStateChanged: (String) -> Unit = {},
 ) {
+    constructor(
+        transport: BleGattTransport,
+        discovery: BleDeviceDiscovery,
+        token: String,
+        onStateChanged: (String) -> Unit = {},
+    ) : this(
+        transport = transport,
+        discovery = discovery,
+        token = token,
+        reconnectDelayMs = BleControlGatt.RECONNECT_DELAY_MS,
+        resolveReconnectDevice = { discovery.resolveLastDevice() },
+        connectTransport = { transport.connect(it) },
+        onStateChanged = onStateChanged,
+    )
     val client: BleHidClient = BleHidClient(transport, token)
     private val reconnecting = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
@@ -64,14 +81,14 @@ class BleBridgeSession(
                 repeat(BleControlGatt.MAX_RECONNECT_ATTEMPTS) {
                     if (closed.get()) return@Thread
                     try {
-                        Thread.sleep(BleControlGatt.RECONNECT_DELAY_MS)
+                        Thread.sleep(reconnectDelayMs)
                     } catch (_: InterruptedException) {
                         return@Thread
                     }
                     if (closed.get()) return@Thread
-                    val device = discovery.resolveLastDevice() ?: return@repeat
+                    val device = resolveReconnectDevice() ?: return@repeat
                     val reconnected = try {
-                        if (!transport.connect(device)) {
+                        if (!connectTransport(device)) {
                             false
                         } else if (closed.get()) {
                             runCatching { transport.close() }

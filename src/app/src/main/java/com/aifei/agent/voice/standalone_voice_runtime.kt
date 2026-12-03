@@ -20,6 +20,10 @@ internal class StandaloneVoiceRuntime(
     private val onHardStop: () -> Unit,
     private val onStatus: (String) -> Unit = {},
     ttsEngine: TtsEngine? = null,
+    private val writeVoiceControl: (Byte) -> Boolean = { cmd ->
+        transportProvider()?.writeVoiceControl(cmd) == true
+    },
+    tailGuardMs: Long = SpeechCoordinator.DEFAULT_TAIL_GUARD_MS,
 ) {
     private val bleControlExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "aifei-voice-ble").apply { isDaemon = true }
@@ -32,7 +36,7 @@ internal class StandaloneVoiceRuntime(
         override fun setMuted(muted: Boolean) {
             val cmd = if (muted) BleVoiceGatt.CMD_MUTE else BleVoiceGatt.CMD_UNMUTE
             bleControlExecutor.execute {
-                runCatching { transportProvider()?.writeVoiceControl(cmd) }
+                runCatching { writeVoiceControl(cmd) }
                     .onFailure { Log.w(TAG, "writeVoiceControl($cmd) failed: ${it.message}") }
             }
         }
@@ -40,7 +44,7 @@ internal class StandaloneVoiceRuntime(
         override fun openFollowUpListen(): Boolean = runCatching {
             // 与 setMuted 共用单线程队列，保证严格 FIFO 顺序：先 'u' 解除静音再 'l' 开麦续听
             bleControlExecutor.submit<Boolean> {
-                transportProvider()?.writeVoiceControl(BleVoiceGatt.CMD_LISTEN) == true
+                writeVoiceControl(BleVoiceGatt.CMD_LISTEN)
             }.get(VOICE_CTRL_WAIT_MS, TimeUnit.MILLISECONDS)
         }.onFailure {
             Log.w(TAG, "openFollowUpListen failed: ${it.message}")
@@ -53,7 +57,7 @@ internal class StandaloneVoiceRuntime(
         feedback = object : VoiceFeedback {
             override fun notify(message: String) = onStatus(message)
         },
-        tailGuardMs = SpeechCoordinator.DEFAULT_TAIL_GUARD_MS,
+        tailGuardMs = tailGuardMs,
     )
 
     val coordinator: VoiceDialogCoordinator = VoiceDialogCoordinator(
@@ -76,7 +80,7 @@ internal class StandaloneVoiceRuntime(
 
     fun shutdown() {
         cancelAll()
-        bleControlExecutor.shutdownNow()
+        bleControlExecutor.shutdown()
         ownedTts?.shutdown()
     }
 

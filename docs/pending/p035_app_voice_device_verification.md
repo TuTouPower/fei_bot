@@ -10,5 +10,6 @@ status: "todo"
 - 2026-12-02 真机记录：已安装最新 App/测试 App 并确认系统媒体回归通过；魅族 20 与 `AI Fei Bluetooth HID` 存在历史配对记录。
 - 2026-12-03T01:10:31+08:00 真机复查：系统枚举到 Google 与 Qualcomm 两个 TTS 服务，`tts_default_synth` 未显式设置。当前只确认引擎存在，离线中文语音包和实际播报仍未验证。
 - 2026-12-03T10:07:17+08:00 t042 真机复验与接口对齐：`BleVoiceGatt`/`BleGattTransport`/`StandaloneVoiceRuntime` 已完成与固件 `e6e2f001`/`e6e2f002`/`e6e2f003` 的同连接集成；魅族 20 实测确认默认 `com.google.android.tts` 内置 9 个本地离线中文音色（`zhCN=1`）并真实完成三组中文离线播报（`d006`，`onDone` 后扬声器排空 109–121ms，已内置 220ms 尾音保护窗），实测离线播报提问后按序写出加密 BLE `'m'`→`'u'`→`'l'` 全成功（`events=[m=true, u=true, l=true]`）。同步登记 `t042` Round 2 两项 minor 细化（`t042_code_f008` ASR 在途代际校验、`t042_test_f006` 续听取消/8s 超时/FIFO 补测）。
-- 未完成：10 轮真实 INMP441 唤醒-录音-ASR-TTS-续听往返、播报误唤醒、微信音视频并发需物理硅麦与外部 ASR Key 就绪后实测；另含 `t042_code_f008`/`t042_test_f006` 细化项。保持 todo。
+- 2026-12-03T10:41:00+08:00 纯代码细化闭环：已落地 `t042_code_f008`（`VoiceDialogCoordinator` 在 `FLAG_END`、阻塞 ASR 返回与 `taskExecutor` 完成前核验 `followUpToken` 代际，`cancelAll()` 在途触发后丢弃过期转写且不再派发 `runGoal`；`StandaloneVoiceRuntime.shutdown()` 改用 `shutdown()` 让末次 `'u'` 排空）与 `t042_test_f006`（补齐 `AWAITING_FOLLOW_UP` 语音取消、8000ms 无包续听超时与真实 `StandaloneVoiceRuntime` 严格 `'m'`→`'u'`→`'l'` FIFO 单测），全量单测、构建、lint、契约测试与魅族 20 回归全绿。
+- 未完成：10 轮真实 INMP441 唤醒-录音-ASR-TTS-续听往返、播报误唤醒、微信音视频并发需物理硅麦与外部 ASR Key 就绪后实测。保持 todo。
 - 处理：未开；待物理麦克风与账号配置就绪后补验。

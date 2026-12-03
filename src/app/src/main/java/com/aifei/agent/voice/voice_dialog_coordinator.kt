@@ -107,8 +107,8 @@ internal class VoiceDialogCoordinator(
                 assembler.onFrame(AudioFrame(packet.seq, packet.payload))
             }
             BleVoiceGatt.FLAG_END -> {
-                val capture = synchronized(lock) { assembler.finish() }
-                asrExecutor.execute { handleCapturedSpeech(capture) }
+                val (capture, captureToken) = synchronized(lock) { assembler.finish() to followUpToken }
+                asrExecutor.execute { handleCapturedSpeech(capture, captureToken) }
             }
         }
     }
@@ -182,19 +182,22 @@ internal class VoiceDialogCoordinator(
         speech.cancel()
     }
 
-    private fun handleCapturedSpeech(capture: VoiceCapture?) {
+    private fun handleCapturedSpeech(capture: VoiceCapture?, captureToken: Long) {
         val followUpContext = synchronized(lock) {
+            if (followUpToken != captureToken) return
             val ctx = if (state == VoiceDialogState.AWAITING_FOLLOW_UP) pendingFollowUp else null
             if (ctx != null) cancelFollowUpTimerLocked()
             ctx
         }
         if (capture == null) {
             // 续听窗无有效声音或静音超时：安静退回待命，不误报错误
-            if (followUpContext != null) resetToIdle()
+            if (followUpContext != null) resetToIdleIfTokenMatches(captureToken)
             return
         }
         val asr = runCatching { transcribeWav(WavEncoder.encode(capture)) }
             .getOrElse { err -> AsrResult.Failure(AsrError.TRANSPORT_ERROR, err.message ?: err.javaClass.simpleName) }
+        // 阻塞 ASR 期间若已发生 cancelAll()/硬急停/会话切代，立即丢弃过期转写结果
+        if (synchronized(lock) { followUpToken != captureToken }) return
         val text = when (asr) {
             is AsrResult.Success -> asr.text.trim()
             is AsrResult.Failure -> {
@@ -202,13 +205,13 @@ internal class VoiceDialogCoordinator(
                     onStatus("语音识别失败（${asr.error}）")
                     speech.speak("语音识别失败，请重试")
                 } else {
-                    resetToIdle()
+                    resetToIdleIfTokenMatches(captureToken)
                 }
                 return
             }
         }
         if (text.isEmpty()) {
-            if (followUpContext != null) resetToIdle()
+            if (followUpContext != null) resetToIdleIfTokenMatches(captureToken)
             return
         }
         if (VoiceCancelKeywords.isCancel(text)) {
@@ -222,24 +225,30 @@ internal class VoiceDialogCoordinator(
         } else {
             text
         }
-        val accepted = synchronized(lock) {
-            if (state == VoiceDialogState.RUNNING_TASK) {
-                false
-            } else {
-                state = VoiceDialogState.RUNNING_TASK
-                true
+        val dispatchResult = synchronized(lock) {
+            when {
+                followUpToken != captureToken -> -1L
+                state == VoiceDialogState.RUNNING_TASK -> -2L
+                else -> {
+                    state = VoiceDialogState.RUNNING_TASK
+                    followUpToken
+                }
             }
         }
-        if (!accepted) {
+        if (dispatchResult == -1L) return
+        if (dispatchResult == -2L) {
             onStatus("已有任务在执行中，可说「取消」中止")
             return
         }
+        val taskToken = dispatchResult
         taskExecutor.execute {
+            if (synchronized(lock) { followUpToken != taskToken }) return@execute
             val result = runCatching { runGoal(effectiveGoal) }.getOrElse { err ->
                 onStatus("语音任务执行异常：${err.message ?: err.javaClass.simpleName}")
-                resetToIdle()
+                resetToIdleIfTokenMatches(taskToken)
                 return@execute
             }
+            if (synchronized(lock) { followUpToken != taskToken }) return@execute
             // 多轮追问保留完整累计上下文，避免第 2–3 轮丢弃首轮回答
             onGoalFinished(effectiveGoal, result)
         }
@@ -248,6 +257,7 @@ internal class VoiceDialogCoordinator(
     private fun onFollowUpTimeout(expectedToken: Long) {
         synchronized(lock) {
             if (followUpToken != expectedToken || state != VoiceDialogState.AWAITING_FOLLOW_UP) return
+            followUpToken += 1
             cancelFollowUpTimerLocked()
             pendingFollowUp = null
             assembler.discard()
@@ -264,8 +274,9 @@ internal class VoiceDialogCoordinator(
         }
     }
 
-    private fun resetToIdle() {
+    private fun resetToIdleIfTokenMatches(expectedToken: Long) {
         synchronized(lock) {
+            if (followUpToken != expectedToken) return
             followUpToken += 1
             cancelFollowUpTimerLocked()
             pendingFollowUp = null

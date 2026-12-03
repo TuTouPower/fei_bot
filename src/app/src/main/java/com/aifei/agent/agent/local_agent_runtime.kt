@@ -115,6 +115,7 @@ internal class LocalAgentRuntime(
                 passwordField = before.passwordField,
             )
             val decision = decider.decide(goal, frame, observation, memory(), stepIndex + 1)
+            if (stop.isStopped()) return RunResult(STATUS_STOPPED, executed.size, actions = executed)
             if (decision.error != null) {
                 stuck++
                 if (stuck >= config.stuckThreshold) {
@@ -163,6 +164,7 @@ internal class LocalAgentRuntime(
 
             val result = actuator.execute(action)
             if (!result.ok) {
+                if (stop.isStopped()) return RunResult(STATUS_STOPPED, executed.size, actions = executed)
                 val reason = result.reason.ifBlank { "执行失败" }
                 feedback.notify("任务受阻：$reason", FeedbackCategory.ERROR)
                 return RunResult(STATUS_BLOCKED_EXECUTION, executed.size, blockedReason = result.reason, actions = executed)
@@ -215,6 +217,9 @@ internal class LocalAgentRuntime(
             SystemIntent.Back -> AgentAction.Back
         }
         val result = actuator.execute(action)
+        if (!result.ok && stop.isStopped()) {
+            return RunResult(STATUS_STOPPED, 0)
+        }
         val status = if (result.ok) STATUS_FINISHED else STATUS_BLOCKED_EXECUTION
         feedback.notify(
             if (result.ok) "已直达目标界面" else "直达失败：${result.reason}",

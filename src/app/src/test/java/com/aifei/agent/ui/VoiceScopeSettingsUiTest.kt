@@ -16,6 +16,7 @@ import com.aifei.agent.agent.RunResult
 import com.aifei.agent.agent.SecretStore
 import com.aifei.agent.agent.StandaloneAgentHost
 import com.aifei.agent.bridge.BleHidClient
+import com.aifei.agent.bridge.BleVoiceGatt
 import com.aifei.agent.bridge.HidTransport
 import com.aifei.agent.bridge.LinkState
 import com.aifei.agent.voice.StandaloneVoiceRuntime
@@ -49,11 +50,21 @@ class VoiceScopeSettingsUiTest {
     private class FakeTts : TtsEngine {
         val spoken = CopyOnWriteArrayList<String>()
         var stopped = false
+        private var lastDone: (() -> Unit)? = null
         override fun speak(text: String, onDone: () -> Unit, onError: (String) -> Unit) {
             spoken += text
+            lastDone = onDone
         }
-        override fun stop() { stopped = true }
+        override fun stop() {
+            stopped = true
+            lastDone = null
+        }
         override fun chineseOfflineAvailable(): Boolean = true
+        fun finishLast() {
+            val cb = lastDone
+            lastDone = null
+            cb?.invoke()
+        }
     }
 
     @Before
@@ -154,5 +165,51 @@ class VoiceScopeSettingsUiTest {
         assertTrue("急停必须停止正在播报的离线 TTS", fakeTts.stopped)
         assertTrue(AgentStopHub.controller().isStopped())
         assertTrue("生产急停必须下发外设 reset", resetLatch.await(2, TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun `StandaloneVoiceRuntime serializes mute unmute listen BLE control bytes in strict FIFO order`() {
+        val app = RuntimeEnvironment.getApplication()
+        val fakeTts = FakeTts()
+        val writtenBytes = CopyOnWriteArrayList<Byte>()
+        val listenWritten = CountDownLatch(1)
+        val voice = StandaloneVoiceRuntime(
+            context = app,
+            transportProvider = { null },
+            configProvider = { AgentConfig() },
+            runGoal = { RunResult(LocalAgentRuntime.STATUS_FINISHED, 1) },
+            onHardStop = {},
+            ttsEngine = fakeTts,
+            writeVoiceControl = { cmd ->
+                // 刻意拉长 'm' 与 'u' 的写入耗时，验证单线程 bleControlExecutor 仍严格保持 'm' -> 'u' -> 'l' FIFO
+                if (cmd == BleVoiceGatt.CMD_MUTE || cmd == BleVoiceGatt.CMD_UNMUTE) {
+                    Thread.sleep(25)
+                }
+                writtenBytes += cmd
+                if (cmd == BleVoiceGatt.CMD_LISTEN) {
+                    listenWritten.countDown()
+                }
+                true
+            },
+            tailGuardMs = 20L,
+        )
+        try {
+            voice.onGoalFinished("发送消息", RunResult(LocalAgentRuntime.STATUS_ASK_USER, 1, reply = "发给哪位联系人？"))
+            assertEquals(VoiceDialogState.SPEAKING_QUESTION, voice.coordinator.state)
+            fakeTts.finishLast()
+
+            assertTrue("尾音窗后应按序下发 'l' 开启续听", listenWritten.await(2, TimeUnit.SECONDS))
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            while (voice.coordinator.state != VoiceDialogState.AWAITING_FOLLOW_UP && System.nanoTime() < deadline) {
+                Thread.sleep(10)
+            }
+            assertEquals(VoiceDialogState.AWAITING_FOLLOW_UP, voice.coordinator.state)
+            assertEquals(
+                listOf(BleVoiceGatt.CMD_MUTE, BleVoiceGatt.CMD_UNMUTE, BleVoiceGatt.CMD_LISTEN),
+                writtenBytes.toList(),
+            )
+        } finally {
+            voice.shutdown()
+        }
     }
 }

@@ -3,7 +3,6 @@ package com.aifei.agent.service
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Rect
 import android.os.Looper
-import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import com.aifei.agent.agent.Actuator
