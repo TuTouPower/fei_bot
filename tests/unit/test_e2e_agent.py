@@ -87,14 +87,23 @@ def test_adb_input_text_rejected_on_system_ui_before_sending():
     assert adb.shell.call_count == 0
 
 
-def test_adb_input_text_allowed_on_test_app():
+# 旧契约测试 test_adb_input_text_allowed_on_test_app 已整体移除：
+# 测试 App 上走 `adb shell input text` 会被第三方中文输入法（如微信输入法）吞入拼音缓冲，
+# Adb.input_text 仅面向 com.aifei.testapp，已统一改为 TestTextReceiver 广播注入。
+def test_adb_input_text_routes_ascii_and_chinese_via_testapp_broadcast():
     adb = Adb()
     adb.shell = Mock()
     adb.current_package = Mock(return_value="com.aifei.testapp")
 
-    adb.input_text("hello")
+    adb.input_text("Alice")
+    adb.input_text("你好 world")
 
-    assert adb.shell.call_args.args == ("input text hello",)
+    calls = [call.args[0] for call in adb.shell.call_args_list]
+    assert calls == [
+        "am broadcast -a com.aifei.testapp.action.SET_TEXT -n com.aifei.testapp/.TestTextReceiver --es text Alice",
+        "am broadcast -a com.aifei.testapp.action.SET_TEXT -n com.aifei.testapp/.TestTextReceiver --es text '你好 world'",
+    ]
+    assert not any(cmd.startswith("input text ") for cmd in calls)
 
 
 def test_hid_input_text_enforces_testapp_guard_and_explicit_keyboard_flag():

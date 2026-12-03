@@ -244,10 +244,8 @@ class Adb(AdbBase):
         if not input_text_allowed(package):
             raise E2EError(f"拒绝向 {package} 输入文字，仅测试 App 允许输入")
         router = ChineseInputRouter(
-            ascii_sender=self.input_ascii_text,
-            key_sender=lambda combo: self.key({"space": "KEYCODE_SPACE", "enter": "KEYCODE_ENTER"}.get(combo, "KEYCODE_SPACE")),
             testapp_sender=self._send_testapp_text,
-            strategy="auto",
+            strategy="testapp_broadcast",
         )
         try:
             router.dispatch(text, package=package)
