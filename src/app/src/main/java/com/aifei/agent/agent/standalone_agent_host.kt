@@ -7,8 +7,16 @@ import com.aifei.agent.bridge.BleBridgeSession
 import com.aifei.agent.bridge.BleDeviceDiscovery
 import com.aifei.agent.bridge.BleGattTransport
 import com.aifei.agent.bridge.BleHidClient
+import com.aifei.agent.bridge.BleOtaClient
+import com.aifei.agent.bridge.BleOtaGatt
 import com.aifei.agent.bridge.HidLinkException
 import com.aifei.agent.bridge.HidMode
+import com.aifei.agent.bridge.OtaImageValidator
+import com.aifei.agent.bridge.OtaPhase
+import com.aifei.agent.bridge.OtaProtocolParser
+import com.aifei.agent.bridge.OtaTransport
+import com.aifei.agent.bridge.OtaUpgradeOutcome
+import com.aifei.agent.bridge.ValidatedOtaImage
 import com.aifei.agent.executor.AndroidBleAbsProbe
 import com.aifei.agent.executor.PointerExecutor
 import com.aifei.agent.executor.SharedPrefsBlePointerPreferenceStore
@@ -31,7 +39,17 @@ import okhttp3.OkHttpClient
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** 生产入口总装：管理蓝牙执行桥、按需取屏画面源、窗口观察器、语音交互与全局急停。 */
+internal data class OtaUiState(
+    val active: Boolean = false,
+    val selectedImage: ValidatedOtaImage? = null,
+    val selectedSummary: String = "未选择固件包",
+    val phase: OtaPhase? = null,
+    val progressPercent: Int = 0,
+    val statusMessage: String = "",
+    val errorMessage: String? = null,
+)
+
+/** 生产入口总装：管理蓝牙执行桥、按需取屏画面源、语音交互、无线固件升级与全局急停。 */
 internal object StandaloneAgentHost {
     private const val TAG = "AiFeiStandalone"
     private val lock = Any()
@@ -40,10 +58,17 @@ internal object StandaloneAgentHost {
         Thread(runnable, "aifei-hard-stop").apply { isDaemon = true }
     }
     private val taskRunning = AtomicBoolean(false)
+    private val otaRunning = AtomicBoolean(false)
+    private val executionLock = Any()
+    private val otaCancelled = AtomicBoolean(false)
     private val peripheralFlow = MutableStateFlow(PeripheralStatusSnapshot())
+    private val otaFlow = MutableStateFlow(OtaUiState())
     private val vlmHttpClient: OkHttpClient = VlmClient.defaultHttpClient()
 
     val peripheralState: StateFlow<PeripheralStatusSnapshot> = peripheralFlow.asStateFlow()
+    val otaState: StateFlow<OtaUiState> = otaFlow.asStateFlow()
+
+    @Volatile private var otaTransportFactory: ((Context, String) -> OtaTransport)? = null
 
     @Volatile private var session: BleBridgeSession? = null
     @Volatile private var transport: BleGattTransport? = null
@@ -53,6 +78,9 @@ internal object StandaloneAgentHost {
     @Volatile private var voiceRuntime: StandaloneVoiceRuntime? = null
     @Volatile private var voiceStatusListener: ((String) -> Unit)? = null
     @Volatile internal var testVlmHttpClient: OkHttpClient? = null
+    @Volatile private var connectedHidToken: String = ""
+
+    internal fun activeHidToken(): String = connectedHidToken
 
     fun ensureInitialized() {
         synchronized(lock) {
@@ -116,6 +144,7 @@ internal object StandaloneAgentHost {
                     )
                 }
             }
+            connectedHidToken = trimmed
             bindConnectedSessionLocked(appContext, newSession, newTransport)
         }
     }
@@ -152,12 +181,307 @@ internal object StandaloneAgentHost {
 
     fun hardStop(): Long {
         ensureInitialized()
+        otaCancelled.set(true)
         return AgentStopHub.hardStop()
+    }
+
+    fun selectOtaFirmware(fileName: String, input: java.io.InputStream): Result<ValidatedOtaImage> {
+        if (otaRunning.get()) {
+            return Result.failure(IllegalStateException("无线升级正在进行中，无法更换固件包"))
+        }
+        return runCatching {
+            OtaImageValidator.validate(fileName, input)
+        }.onSuccess { image ->
+            val verLabel = image.embeddedVersion?.let { "版本 $it ｜ " } ?: ""
+            val shaShort = image.sha256Hex.take(12)
+            otaFlow.value = OtaUiState(
+                active = false,
+                selectedImage = image,
+                selectedSummary = "已校验：${image.fileName} ｜ ${verLabel}${image.sizeBytes / 1024} KB ｜ SHA-256: $shaShort…",
+                statusMessage = "固件镜像校验通过，可开始无线升级。",
+                errorMessage = null,
+            )
+        }.onFailure { err ->
+            val msg = err.message ?: "固件校验失败"
+            otaFlow.update {
+                it.copy(
+                    active = false,
+                    selectedImage = null,
+                    selectedSummary = "校验未通过：$msg",
+                    statusMessage = "",
+                    errorMessage = msg,
+                )
+            }
+        }
+    }
+
+    fun reportOtaSelectionError(reason: String) {
+        if (otaRunning.get()) return
+        otaFlow.update {
+            it.copy(
+                active = false,
+                selectedImage = null,
+                selectedSummary = "校验未通过：$reason",
+                statusMessage = "",
+                errorMessage = reason,
+            )
+        }
+    }
+
+    fun abortOtaUpgrade() {
+        otaCancelled.set(true)
+        otaFlow.update { it.copy(statusMessage = "正在中止无线升级…") }
+    }
+
+    fun startOtaUpgrade(
+        context: Context,
+        token: String,
+        windowBytes: Int = BleOtaGatt.DEFAULT_WINDOW_BYTES,
+        useWriteWithoutResponse: Boolean = true,
+    ) {
+        val image = otaFlow.value.selectedImage ?: run {
+            otaFlow.update { it.copy(errorMessage = "请先选择并校验有效的 ESP32-S3 固件包") }
+            return
+        }
+        val rejection = synchronized(executionLock) {
+            when {
+                taskRunning.get() -> "当前有任务正在执行，请先停止后再升级固件"
+                otaRunning.get() -> ""
+                else -> {
+                    otaRunning.set(true)
+                    null
+                }
+            }
+        }
+        if (rejection != null) {
+            if (rejection.isNotEmpty()) {
+                otaFlow.update { it.copy(errorMessage = rejection) }
+            }
+            return
+        }
+        val appContext = context.applicationContext
+        val trimmedToken = token.trim().ifEmpty { connectedHidToken }
+        otaCancelled.set(false)
+        otaFlow.update {
+            it.copy(
+                active = true,
+                phase = OtaPhase.PREPARING,
+                progressPercent = 0,
+                statusMessage = "准备无线升级…",
+                errorMessage = null,
+            )
+        }
+        scope.launch {
+            runOtaUpgradeBlocking(
+                appContext = appContext,
+                token = trimmedToken,
+                image = image,
+                windowBytes = windowBytes,
+                useWriteWithoutResponse = useWriteWithoutResponse,
+            )
+        }
+    }
+
+    internal fun runOtaUpgradeBlocking(
+        appContext: Context,
+        token: String,
+        image: ValidatedOtaImage,
+        windowBytes: Int = BleOtaGatt.DEFAULT_WINDOW_BYTES,
+        useWriteWithoutResponse: Boolean = true,
+    ): OtaUpgradeOutcome {
+        return try {
+            val startedAtMs = android.os.SystemClock.elapsedRealtime()
+            var transferLogged = false
+            Log.i(
+                TAG,
+                "OTA start ver=${image.embeddedVersion ?: "?"} size=${image.sizeBytes} window=$windowBytes writeNoResp=$useWriteWithoutResponse",
+            )
+            val otaTransport = otaTransportFactory?.invoke(appContext, token)
+                ?: createLiveOtaTransport(appContext, token)
+            val outcome = BleOtaClient(otaTransport).upgrade(
+                image = image,
+                windowBytes = windowBytes,
+                useWriteWithoutResponse = useWriteWithoutResponse,
+                onProgress = { progress ->
+                    if (!transferLogged && progress.phase == OtaPhase.REBOOTING) {
+                        transferLogged = true
+                        val transferMs = android.os.SystemClock.elapsedRealtime() - startedAtMs
+                        Log.i(TAG, "OTA transfer+flash complete in ${transferMs}ms")
+                    }
+                    val pct = if (progress.totalBytes > 0) {
+                        (progress.sentBytes * 100L / progress.totalBytes).toInt().coerceIn(0, 100)
+                    } else 0
+                    otaFlow.update {
+                        it.copy(
+                            active = true,
+                            phase = progress.phase,
+                            progressPercent = pct,
+                            statusMessage = progress.message,
+                            errorMessage = null,
+                        )
+                    }
+                },
+                isCancelled = { otaCancelled.get() },
+            )
+            val elapsedMs = android.os.SystemClock.elapsedRealtime() - startedAtMs
+            Log.i(TAG, "OTA finished in ${elapsedMs}ms: $outcome")
+            applyOtaOutcome(outcome)
+            outcome
+        } catch (err: Exception) {
+            val reason = err.message ?: err.javaClass.simpleName
+            Log.w(TAG, "OTA failed: $reason")
+            val outcome = OtaUpgradeOutcome.Failed(reason)
+            applyOtaOutcome(outcome)
+            outcome
+        } finally {
+            otaCancelled.set(false)
+            synchronized(executionLock) {
+                otaRunning.set(false)
+            }
+        }
+    }
+
+    private fun applyOtaOutcome(outcome: OtaUpgradeOutcome) {
+        when (outcome) {
+            is OtaUpgradeOutcome.Succeeded -> {
+                updatePeripheral {
+                    it.copy(
+                        fwVersion = outcome.after.version,
+                        otaSlot = outcome.after.slot,
+                        otaState = outcome.after.state,
+                        otaRollbackDetected = outcome.after.rollbackDetected,
+                        otaLastInvalidSlot = outcome.after.lastInvalidSlot,
+                    )
+                }
+                otaFlow.update {
+                    it.copy(
+                        active = false,
+                        phase = OtaPhase.COMPLETED,
+                        progressPercent = 100,
+                        statusMessage = "升级成功：已切换至 ${outcome.after.slot}（版本 ${outcome.after.version}）并完成自检。",
+                        errorMessage = null,
+                    )
+                }
+            }
+            is OtaUpgradeOutcome.RolledBack -> {
+                updatePeripheral {
+                    it.copy(
+                        fwVersion = outcome.after.version,
+                        otaSlot = outcome.after.slot,
+                        otaState = outcome.after.state,
+                        otaRollbackDetected = outcome.after.rollbackDetected,
+                        otaLastInvalidSlot = outcome.after.lastInvalidSlot,
+                    )
+                }
+                otaFlow.update {
+                    it.copy(
+                        active = false,
+                        phase = OtaPhase.ROLLED_BACK,
+                        progressPercent = 0,
+                        statusMessage = outcome.reason,
+                        errorMessage = outcome.reason,
+                    )
+                }
+            }
+            is OtaUpgradeOutcome.Cancelled -> otaFlow.update {
+                it.copy(
+                    active = false,
+                    phase = OtaPhase.CANCELLED,
+                    progressPercent = 0,
+                    statusMessage = "已取消无线升级，原分区保持不变。",
+                    errorMessage = null,
+                )
+            }
+            is OtaUpgradeOutcome.Failed -> otaFlow.update {
+                it.copy(
+                    active = false,
+                    phase = OtaPhase.FAILED,
+                    statusMessage = "升级失败：${outcome.reason}",
+                    errorMessage = outcome.reason,
+                )
+            }
+        }
+    }
+
+    private fun ensureLivePeripheralControl(appContext: Context, token: String) {
+        val current = activeClient()
+        if (current != null && current.connected) {
+            if (runCatching { current.connect() }.isSuccess) {
+                return
+            }
+        }
+        if (token.isNotBlank()) {
+            connectPeripheral(appContext, token)
+        }
+    }
+
+    private fun createLiveOtaTransport(appContext: Context, token: String): OtaTransport {
+        ensureLivePeripheralControl(appContext, token)
+        return object : OtaTransport {
+            override fun isConnected(): Boolean = activeClient()?.connected == true
+
+            override fun maxChunkPayloadBytes(): Int =
+                transport?.otaMaxPayloadBytes() ?: BleOtaGatt.MAX_CHUNK_PAYLOAD
+
+            override fun sendControl(command: String): String {
+                val client = activeClient() ?: throw HidLinkException("外设未连接")
+                if (command.startsWith("ota_begin ")) {
+                    transport?.drainOtaNotifications()
+                }
+                if (command == "ota_end") {
+                    val currentSession = session
+                    val prevAutoReconnect = currentSession?.autoReconnectEnabled ?: true
+                    currentSession?.autoReconnectEnabled = false
+                    return try {
+                        client.send(command)
+                    } catch (error: Exception) {
+                        currentSession?.autoReconnectEnabled = prevAutoReconnect
+                        throw error
+                    }
+                }
+                return client.send(command)
+            }
+
+            override fun writeDataChunk(packet: ByteArray, withResponse: Boolean) {
+                val tx = transport ?: throw HidLinkException("GATT 链路未连接")
+                tx.writeOtaChunk(packet, withResponse)
+            }
+
+            override fun flushAck(
+                expectedTotal: Int,
+                windowAckExpected: Boolean,
+                timeoutMs: Long,
+            ): String {
+                val tx = transport ?: throw HidLinkException("GATT 链路未连接")
+                return tx.pollOtaNotify(timeoutMs)
+            }
+
+            override fun waitRebootAndReconnect(timeoutMs: Long): Boolean {
+                val deadline = android.os.SystemClock.elapsedRealtime() + timeoutMs
+                Thread.sleep(350L)
+                synchronized(lock) { closeSessionLocked() }
+                Thread.sleep(1500L)
+                while (android.os.SystemClock.elapsedRealtime() < deadline) {
+                    if (otaCancelled.get()) return false
+                    val snap = connectPeripheral(appContext, token)
+                    if (snap.connected && activeClient()?.connected == true) {
+                        return true
+                    }
+                    Thread.sleep(1000L)
+                }
+                return false
+            }
+        }
+    }
+
+    internal fun installTestOtaTransport(factory: ((Context, String) -> OtaTransport)?) {
+        otaTransportFactory = factory
     }
 
     fun disconnectPeripheral() {
         voiceRuntime?.cancelAll()
         synchronized(lock) {
+            connectedHidToken = ""
             closeSessionLocked()
             updatePeripheral {
                 PeripheralStatusSnapshot(
@@ -233,8 +557,13 @@ internal object StandaloneAgentHost {
             voiceRuntime?.shutdown()
             voiceRuntime = null
             voiceStatusListener = null
+            connectedHidToken = ""
             closeSessionLocked()
             taskRunning.set(false)
+            otaRunning.set(false)
+            otaCancelled.set(false)
+            otaTransportFactory = null
+            otaFlow.value = OtaUiState()
             peripheralFlow.value = PeripheralStatusSnapshot()
             AgentStopHub.installStopListener(null)
             AgentStopHub.installHid(NoOpHidControl)
@@ -286,10 +615,19 @@ internal object StandaloneAgentHost {
             onStatus(err)
             return RunResult(LocalAgentRuntime.STATUS_BLOCKED_EXECUTION, 0, blockedReason = err)
         }
-        if (!taskRunning.compareAndSet(false, true)) {
-            val busy = "已有本地任务在执行，请先急停或等待结束"
-            onStatus(busy)
-            return RunResult(LocalAgentRuntime.STATUS_BLOCKED_EXECUTION, 0, blockedReason = busy)
+        val blockedReason = synchronized(executionLock) {
+            when {
+                otaRunning.get() -> "外设正在无线升级固件，请等待完成或中止后再启动任务"
+                taskRunning.get() -> "已有本地任务在执行，请先急停或等待结束"
+                else -> {
+                    taskRunning.set(true)
+                    null
+                }
+            }
+        }
+        if (blockedReason != null) {
+            onStatus(blockedReason)
+            return RunResult(LocalAgentRuntime.STATUS_BLOCKED_EXECUTION, 0, blockedReason = blockedReason)
         }
         val stop = AgentStopHub.controller().apply { reset() }
         return try {
@@ -316,7 +654,9 @@ internal object StandaloneAgentHost {
             onStatus("任务异常：$reason")
             RunResult(LocalAgentRuntime.STATUS_BLOCKED_EXECUTION, 0, blockedReason = reason)
         } finally {
-            taskRunning.set(false)
+            synchronized(executionLock) {
+                taskRunning.set(false)
+            }
         }
     }
 
@@ -446,6 +786,10 @@ internal object StandaloneAgentHost {
         val statusError = statusResult.exceptionOrNull()?.let {
             "读取外设状态失败：${it.message ?: it.javaClass.simpleName}"
         }
+        val otaInfo = runCatching { OtaProtocolParser.parseInfo(client.send("ota_info")) }.getOrNull()
+        val rollbackWarning = if (otaInfo?.rollbackDetected == true) {
+            "检测到最近一次升级已回滚（无效槽位：${otaInfo.lastInvalidSlot ?: "未知"}）"
+        } else null
         return PeripheralStatusSnapshot(
             connected = true,
             linkSummary = "外设已连接（模式：${status?.mode?.name?.lowercase() ?: "unknown"}）",
@@ -453,10 +797,15 @@ internal object StandaloneAgentHost {
             wakeWords = words,
             activeWakeWord = active,
             wakeCatalogError = wakeError,
-            lastError = statusError ?: wakeError,
+            lastError = statusError ?: wakeError ?: rollbackWarning,
             blePaired = status?.blePaired,
             pairingWindowOpen = status?.pairingWindowOpen,
             pairingWindowRemainingSec = status?.pairingWindowRemainingSec,
+            fwVersion = otaInfo?.version.orEmpty(),
+            otaSlot = otaInfo?.slot.orEmpty(),
+            otaState = otaInfo?.state.orEmpty(),
+            otaRollbackDetected = otaInfo?.rollbackDetected ?: false,
+            otaLastInvalidSlot = otaInfo?.lastInvalidSlot,
         )
     }
 

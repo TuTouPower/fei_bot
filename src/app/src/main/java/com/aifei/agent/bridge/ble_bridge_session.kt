@@ -33,6 +33,7 @@ class BleBridgeSession internal constructor(
     val client: BleHidClient = BleHidClient(transport, token)
     private val reconnecting = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
+    @Volatile var autoReconnectEnabled: Boolean = true
     @Volatile
     private var reconnectThread: Thread? = null
 
@@ -41,7 +42,7 @@ class BleBridgeSession internal constructor(
             if (!closed.get()) {
                 client.onDisconnected()
                 onStateChanged("disconnected")
-                autoReconnect()
+                if (autoReconnectEnabled) autoReconnect()
             }
         }
     }
@@ -75,7 +76,7 @@ class BleBridgeSession internal constructor(
     }
 
     private fun autoReconnect() {
-        if (closed.get() || !reconnecting.compareAndSet(false, true)) return
+        if (!autoReconnectEnabled || closed.get() || !reconnecting.compareAndSet(false, true)) return
         val thread = Thread {
             try {
                 repeat(BleControlGatt.MAX_RECONNECT_ATTEMPTS) {

@@ -97,6 +97,10 @@ class String {
   }
   bool operator==(const String &other) const { return value_ == other.value_; }
   bool operator==(const char *other) const { return value_ == (other ? other : ""); }
+  bool operator!=(const String &other) const { return value_ != other.value_; }
+  bool startsWith(const char *prefix) const {
+    return prefix && value_.rfind(prefix, 0) == 0;
+  }
   String &operator+=(const String &other) {
     value_ += other.value_;
     return *this;

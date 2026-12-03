@@ -152,3 +152,17 @@ python3 scripts/hid_client.py homescreen
 ```
 
 Coordinates are normalized 0–1000. The client reads `status` before dispatching `tap`/`swipe`/`hold` and sends `in_mode <mode> ...` commands (`usb_abs`/`ble_abs` direct gestures or `ble_rel` firmware `home` + bounded `move`). Use `python3 scripts/hid_client.py raw "..."` for untouched board commands, for example `python3 scripts/hid_client.py raw "hold 500 500 650"`. The body is sent exactly once without being parsed as another subcommand.
+
+## BLE OTA firmware upgrade
+
+The unified firmware exposes a dedicated encrypted BLE GATT OTA service alongside the HID and voice services so users can upgrade the application slot (`app0` / `app1`) wirelessly from the phone without re-flashing `nvs` or `model`:
+
+- **Service UUID**: `b2fe0000-5a1e-4c1f-9a20-3d0b1c2e4f01`
+    - **Data characteristic** (`b2fe0001-5a1e-4c1f-9a20-3d0b1c2e4f01`, `Write | WriteNR`, `WriteEncrypted`): 4-byte little-endian offset prefix followed by up to 496 payload bytes per packet.
+    - **Notify characteristic** (`b2fe0002-5a1e-4c1f-9a20-3d0b1c2e4f01`, `Read | Notify`, `ReadEncrypted`): window flow-control replies (`ack <received_bytes>`) every `window_bytes` (default `4096`, tuned with `WRITE_TYPE_NO_RESPONSE`) or error notifications (`err ...`).
+- **Control commands** (over authenticated `a1fe0000-...` GATT control channel after `hello <HID_TOKEN>`):
+    - `ota_info`: returns current running version, active/next slot, self-test state (`valid` / `pending_verify`), `max_bytes`, `rollback_detected`, `last_invalid`, and `running_sha256`.
+    - `ota_begin <size> <sha256> [window_bytes]`: releases active HID inputs, pauses Core-0 WakeNet/voice inference, validates bounds/state, opens sequential `esp_ota_begin` on the inactive slot, and returns negotiated `chunk_max` and `window_bytes`.
+    - `ota_end`: checks full byte count, constant-time SHA-256, and `esp_ota_end()` image integrity, activates the target slot via `esp_ota_set_boot_partition()`, persists `pending_slot`/`pending_sha` in NVS `"ota"`, and reboots cleanly after a 250 ms grace period.
+    - `ota_abort`: aborts the active OTA session, discards staging state, and resumes normal HID/voice operation without changing the boot slot.
+- **Deferred boot self-test & hardware rollback**: `verifyRollbackLater()` returns `true` so `initArduino()` does not auto-confirm newly flashed images before `setup()`. Only after BLE HID, GATT, OTA, and Core-0 voice initialization stay healthy for 1 s does `pollBootConfirm()` call `esp_ota_mark_app_valid_cancel_rollback()`. Startup failure or a 5 s init timeout calls `esp_ota_mark_app_invalid_rollback_and_reboot()`, letting the ESP-IDF bootloader fall back to the previous valid slot automatically.

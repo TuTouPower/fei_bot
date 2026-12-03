@@ -1,0 +1,17 @@
+{
+  "tid": "t056",
+  "attempt": 1,
+  "execution_id": "c79e18894440441b8f761fda844e1fdc",
+  "status": "done",
+  "branch": "t056_ble_ota_firmware_upgrade",
+  "base_sha": "d28bef4ba8d993f13227d66e071ced818e7bdf7d",
+  "spec_source_sha": "d28bef4ba8d993f13227d66e071ced818e7bdf7d",
+  "tests": "`./src/firmware/build.sh`（ESP32-S3 合一固件编译通过，1,202,628 B）｜`./src/gradlew -p src :app:testDebugUnitTest :testapp:testDebugUnitTest :testapp:processReleaseMainManifest assembleDebug lintDebug` 通过（`app` 225 passed、`testapp` 19 passed，0 failed / 0 errors / 0 skipped，lint 与 release 清单合并无错）｜`py_compile scripts/*.py tests/e2e/*.py` 通过｜`pytest tests/unit -q`（480 passed）｜`pytest .repo_template/tests -q -m contract`（393 passed, 1 skipped）",
+  "blackbox": "已在魅族 20 + ESP32-S3 N16R8 真机完成 BLE 无线 OTA 闭环演练与 Round 1 修复复测：含 1.2 MB `app0 <-> app1 <-> app0` 双向正常切换（最高传输速率 ~47 KiB/s、全流程 27.6–32.5 s）、双写法吞吐对比（约 40 KiB/s vs 8 KiB/s）、坏包拒收、传输中途 `ota_abort` 取消、自检异常固件自动回滚（回连显式上报 `last_invalid=app0`）、旧绑定 GATT 缓存自动刷新以及 13 套唤醒词与蓝牙配对保留校验",
+  "review": "Round 2 代码评审 `PASS`（0 新 finding，Round 1 全部 8 条已处置；`coverage = 4 / 5`，AC-001..AC-004 `TICK-VALID` / `re_verified`，AC-005 `TICK-VALID` / `trust_prior`）；Round 2 测试评审 `PASS`（Round 1 全部 5 条已消除，新增 1 条非阻断 minor `t056_test_f006` 已登记 `p041` 遗留；`coverage = 4 / 5`，AC 全部 `TICK-VALID`）",
+  "review_scope": "124293847707e1b5",
+  "pending": [
+    "p041"
+  ],
+  "findings": []
+}

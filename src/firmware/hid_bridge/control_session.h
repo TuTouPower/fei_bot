@@ -105,6 +105,9 @@ class GattControlSession {
   }
 
   bool authenticated() const { return authenticated_; }
+  void touch(uint32_t now_ms) {
+    if (authenticated_) last_activity_ = now_ms;
+  }
   uint32_t epoch() const { return epoch_; }
   uint32_t lastActivityMs() const { return last_activity_; }
 

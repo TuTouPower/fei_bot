@@ -3,6 +3,7 @@
 #include "arduino_stubs.h"
 #include <array>
 #include <functional>
+#include <map>
 
 struct TestAddress {
     std::string value;
@@ -25,8 +26,8 @@ class BLEServer;
 class BLECharacteristic;
 class BLEService;
 struct BLEUUID {
+    explicit BLEUUID(const char* raw = "") : value(raw ? raw : "") {}
     std::string value;
-    explicit BLEUUID(const char* raw) : value(raw ? raw : "") {}
 };
 enum BLEProperty { Read = 1, Write = 2, WriteNR = 4, Notify = 8 };
 enum class BLEPermission { ReadEncrypted, WriteEncrypted };
@@ -41,6 +42,7 @@ inline std::vector<TestAddress> bonded_devices;
 inline BLEConnInfo peer;
 inline std::function<void(BLECharacteristic&, const BLEConnInfo&)> control_write;
 inline std::function<void(BLECharacteristic&, const BLEConnInfo&)> voice_control_write;
+inline std::function<void(BLECharacteristic&, const BLEConnInfo&)> ota_data_write;
 inline std::string control_value;
 inline std::vector<std::string> control_replies;
 inline std::vector<std::vector<uint8_t>> voice_packets;
@@ -65,6 +67,7 @@ inline uint32_t min_notify_interval_ms = 0;
 inline uint32_t last_notify_ms = 0;
 inline size_t notify_failures = 0;
 inline bool disconnect_on_conn_info = false;
+inline std::map<std::string, BLEPermission> characteristic_permissions;
 }
 
 class BLEServer {
@@ -93,11 +96,14 @@ public:
 
 class BLECharacteristic {
 public:
-    explicit BLECharacteristic(uint8_t id = 0) : id_(id) {}
+    explicit BLECharacteristic(uint8_t id = 0, std::string uuid = "")
+        : id_(id), uuid_(std::move(uuid)) {}
     explicit operator bool() const { return true; }
     void onWrite(const decltype(ble_sdk::control_write)& callback) {
         if (id_ == 6) {
             ble_sdk::voice_control_write = callback;
+        } else if (uuid_.rfind("b2fe", 0) == 0) {
+            ble_sdk::ota_data_write = callback;
         } else {
             ble_sdk::control_write = callback;
         }
@@ -157,15 +163,17 @@ public:
 
 private:
     uint8_t id_;
+    std::string uuid_;
 };
 
 class BLEService {
 public:
     explicit operator bool() const { return true; }
-    BLECharacteristic createCharacteristic(BLEUUID uuid, int, BLEPermission) {
-        if (uuid.value == "e6e2f002-5c8a-4a0e-9a3d-2f1b0c7d8e11") return BLECharacteristic(5);
-        if (uuid.value == "e6e2f003-5c8a-4a0e-9a3d-2f1b0c7d8e11") return BLECharacteristic(6);
-        return BLECharacteristic();
+    BLECharacteristic createCharacteristic(BLEUUID uuid, int, BLEPermission perm) {
+        ble_sdk::characteristic_permissions[uuid.value] = perm;
+        if (uuid.value == "e6e2f002-5c8a-4a0e-9a3d-2f1b0c7d8e11") return BLECharacteristic(5, uuid.value);
+        if (uuid.value == "e6e2f003-5c8a-4a0e-9a3d-2f1b0c7d8e11") return BLECharacteristic(6, uuid.value);
+        return BLECharacteristic(0, uuid.value);
     }
 };
 

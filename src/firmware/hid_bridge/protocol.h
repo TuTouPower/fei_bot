@@ -4,6 +4,7 @@
 // directly and exercise the same code the ESP32 sketch runs.
 #pragma once
 
+#include <cctype>
 #include <cerrno>
 #include <cstddef>
 #include <cstdlib>
@@ -49,6 +50,10 @@ enum class Kind {
   kKey,
   kHomescreen,
   kBack,
+  kOtaInfo,
+  kOtaBegin,
+  kOtaEnd,
+  kOtaAbort,
   kUnknown,
 };
 
@@ -102,6 +107,14 @@ inline const char *kindName(Kind kind) {
       return "homescreen";
     case Kind::kBack:
       return "back";
+    case Kind::kOtaInfo:
+      return "ota_info";
+    case Kind::kOtaBegin:
+      return "ota_begin";
+    case Kind::kOtaEnd:
+      return "ota_end";
+    case Kind::kOtaAbort:
+      return "ota_abort";
     default:
       return "unknown";
   }
@@ -205,6 +218,45 @@ inline bool parseNumbers(const std::string &text, int min_count, int max_count, 
   return true;
 }
 
+inline bool parseOtaBeginArgs(const std::string &arg, Command *out) {
+  const std::string trimmed = trimSpaces(arg);
+  const std::size_t sp1 = trimmed.find(' ');
+  if (sp1 == std::string::npos) return false;
+  const std::string sizeStr = trimmed.substr(0, sp1);
+  const std::string rest1 = trimSpaces(trimmed.substr(sp1 + 1));
+  const std::size_t sp2 = rest1.find(' ');
+  const std::string shaStr = sp2 == std::string::npos ? rest1 : rest1.substr(0, sp2);
+  const std::string winStr =
+      sp2 == std::string::npos ? std::string() : trimSpaces(rest1.substr(sp2 + 1));
+
+  long sizeVal = 0;
+  int cnt = 0;
+  std::string err;
+  if (!parseNumbers(sizeStr, 1, 1, &sizeVal, &cnt, &err) || sizeVal <= 0 ||
+      sizeVal > 16L * 1024L * 1024L) {
+    return false;
+  }
+  if (shaStr.size() != 64) return false;
+  std::string normalizedSha;
+  normalizedSha.reserve(64);
+  for (char ch : shaStr) {
+    const unsigned char uch = static_cast<unsigned char>(ch);
+    if (!std::isxdigit(uch)) return false;
+    normalizedSha.push_back(static_cast<char>(std::tolower(uch)));
+  }
+  long windowVal = 4096;
+  if (!winStr.empty() &&
+      (!parseNumbers(winStr, 1, 1, &windowVal, &cnt, &err) || windowVal < 0 || windowVal > 65536)) {
+    return false;
+  }
+  out->kind = Kind::kOtaBegin;
+  out->values[0] = sizeVal;
+  out->values[1] = windowVal;
+  out->count = 2;
+  out->text = normalizedSha;
+  return true;
+}
+
 inline Parsed parseCommand(const std::string &line) {
   Parsed parsed;
   std::size_t begin = 0;
@@ -258,6 +310,16 @@ inline Parsed parseCommand(const std::string &line) {
   if (name == "click") return noArgs() ? finish(Kind::kClick) : fail("usage: click");
   if (name == "homescreen") return noArgs() ? finish(Kind::kHomescreen) : fail("usage: homescreen");
   if (name == "back") return noArgs() ? finish(Kind::kBack) : fail("usage: back");
+  if (name == "ota_info") return noArgs() ? finish(Kind::kOtaInfo) : fail("usage: ota_info");
+  if (name == "ota_end") return noArgs() ? finish(Kind::kOtaEnd) : fail("usage: ota_end");
+  if (name == "ota_abort") return noArgs() ? finish(Kind::kOtaAbort) : fail("usage: ota_abort");
+  if (name == "ota_begin") {
+    if (!parseOtaBeginArgs(arg, &parsed.command)) {
+      return fail("usage: ota_begin SIZE SHA256 [WINDOW]");
+    }
+    parsed.ok = true;
+    return parsed;
+  }
 
   if (name == "result" || name == "key") {
     const std::string token = trimSpaces(arg);

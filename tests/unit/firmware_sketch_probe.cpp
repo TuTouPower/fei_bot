@@ -8,9 +8,12 @@
 
 #include "Arduino.h"
 #include "BLE.h"
+#include "Preferences.h"
 #include "USBHID.h"
 #include "USBHIDMouse.h"
 #include "WiFi.h"
+#include "esp_ota_ops.h"
+#include "ota_session.h"
 #include "secrets.h"
 
 extern WiFiClient client;
@@ -19,6 +22,10 @@ extern void setup();
 extern void loop();
 
 namespace {
+
+constexpr const char *kControlUuid = "a1fe0001-5a1e-4c1f-9a20-3d0b1c2e4f01";
+constexpr const char *kOtaDataUuid = "b2fe0001-5a1e-4c1f-9a20-3d0b1c2e4f01";
+constexpr const char *kOtaNotifyUuid = "b2fe0002-5a1e-4c1f-9a20-3d0b1c2e4f01";
 
 std::string hex(const std::string &value) {
   static const char digits[] = "0123456789abcdef";
@@ -219,6 +226,292 @@ int main(int argc, char **argv) {
     testConnect(auth() + "9 ping\n");
     pump();
     printReplies();
+  } else if (scenario == "gatt_ota_happy_and_input_lock") {
+    firmware_test::usb_mounted = false;
+    firmware_ota_stub::reset();
+    firmware_ble_stub::reset();
+    Preferences::clearAll();
+    {
+      Preferences prefs;
+      prefs.begin("ble_hid", false);
+      prefs.putString("phone", "aa:bb:cc:dd:ee:01");
+    }
+    setup();
+    firmware_ble_stub::pairRelativeOnly(1, "aa:bb:cc:dd:ee:01");
+    loop();
+    resetLogs();
+    firmware_ble_stub::gatt_notifications.clear();
+
+    firmware_ble_stub::gattWriteText(kControlUuid, "hello " + std::string(HID_TOKEN));
+    firmware_ble_stub::gattWriteText(kControlUuid, "1 press");
+    loop();
+    // Build a minimal 512B ESP32-S3 binary.
+    std::vector<uint8_t> img(512, 0x5a);
+    img[0] = 0xE9;
+    img[1] = 4;
+    img[12] = 0x09;
+    img[13] = 0x00;
+    uint8_t digest[32];
+    aifei::Sha256 h;
+    h.init();
+    h.update(img.data(), img.size());
+    h.finish(digest);
+    const std::string sha = aifei::Sha256::hexLower(digest);
+
+    firmware_ble_stub::gattWriteText(kControlUuid, "2 ota_begin 512 " + sha + " 256");
+    loop();
+    // While OTA is active, ordinary input commands must be blocked.
+    firmware_ble_stub::gattWriteText(kControlUuid, "3 move 10 20");
+    loop();
+
+    for (std::size_t off = 0; off < img.size(); off += 256) {
+      std::vector<uint8_t> pkt(4 + 256);
+      pkt[0] = static_cast<uint8_t>(off & 0xff);
+      pkt[1] = static_cast<uint8_t>((off >> 8) & 0xff);
+      pkt[2] = static_cast<uint8_t>((off >> 16) & 0xff);
+      pkt[3] = static_cast<uint8_t>((off >> 24) & 0xff);
+      std::memcpy(pkt.data() + 4, img.data() + off, 256);
+      firmware_ble_stub::gattWrite(kOtaDataUuid, pkt);
+      loop();
+    }
+    firmware_ble_stub::gattWriteText(kControlUuid, "4 ota_end");
+    loop();
+    firmware_test::clock_ms += 300;
+    loop();
+
+    uint8_t writtenDigest[32];
+    aifei::Sha256 wh;
+    wh.init();
+    if (!firmware_ota_stub::written_image.empty()) {
+      wh.update(firmware_ota_stub::written_image.data(), firmware_ota_stub::written_image.size());
+    }
+    wh.finish(writtenDigest);
+    const std::string writtenSha = aifei::Sha256::hexLower(writtenDigest);
+    Preferences verifyPrefs;
+    verifyPrefs.begin("ble_hid", true);
+    const String savedPhone = verifyPrefs.getString("phone");
+
+    std::string mouseEv;
+    for (std::size_t i = 0; i < test_mouse_events.size(); ++i) {
+      if (i) mouseEv.push_back(',');
+      mouseEv += test_mouse_events[i];
+    }
+    for (const auto &entry : firmware_ble_stub::gatt_notifications) {
+      const std::string msg(entry.second.begin(), entry.second.end());
+      std::printf("gatt=%s|%s\n", entry.first == kOtaNotifyUuid ? "ota" : "ctrl", msg.c_str());
+    }
+    std::printf("boot_slot=%d ota_open=%d written=%zu restarts=%d mouse_events=%s last_buttons=%u sha_match=%d nvs_phone=%s\n",
+                firmware_ota_stub::boot_slot, firmware_ota_stub::ota_open ? 1 : 0,
+                firmware_ota_stub::written_image.size(), firmware_ota_stub::restart_calls,
+                mouseEv.c_str(), static_cast<unsigned>(firmware_ble_stub::last_mouse_buttons),
+                writtenSha == sha ? 1 : 0, savedPhone.c_str());
+  } else if (scenario == "gatt_ota_disconnect_and_abort_unlock") {
+    firmware_test::usb_mounted = false;
+    firmware_ota_stub::reset();
+    firmware_ble_stub::reset();
+    Preferences::clearAll();
+    setup();
+    firmware_ble_stub::pairRelativeOnly(1, "aa:bb:cc:dd:ee:01");
+    loop();
+    resetLogs();
+    firmware_ble_stub::gatt_notifications.clear();
+
+    std::vector<uint8_t> img(512, 0x5a);
+    img[0] = 0xE9;
+    img[1] = 4;
+    img[12] = 0x09;
+    img[13] = 0x00;
+    uint8_t digest[32];
+    aifei::Sha256 h;
+    h.init();
+    h.update(img.data(), img.size());
+    h.finish(digest);
+    const std::string goodSha = aifei::Sha256::hexLower(digest);
+    const std::string sha(64, 'b');
+
+    firmware_ble_stub::gattWriteText(kControlUuid, "hello " + std::string(HID_TOKEN));
+    firmware_ble_stub::gattWriteText(kControlUuid, "1 ota_begin 512 " + sha + " 256");
+    loop();
+    std::vector<uint8_t> pkt(4 + 256);
+    std::memcpy(pkt.data() + 4, img.data(), 256);
+    firmware_ble_stub::gattWrite(kOtaDataUuid, pkt);
+    loop();
+    firmware_ble_stub::gattWriteText(kControlUuid, "2 ota_abort");
+    loop();
+    firmware_ble_stub::gattWriteText(kControlUuid, "3 move 5 0");
+    loop();
+    firmware_ble_stub::gattWriteText(kControlUuid, "4 ota_begin 512 " + sha + " 256");
+    loop();
+    // Simulate peer disconnect during active OTA.
+    BLEServer srv;
+    srv.disconnect(1);
+    loop();
+    const int afterDiscBootSlot = firmware_ota_stub::boot_slot;
+    const int afterDiscAborts = firmware_ota_stub::abort_calls;
+    const int afterDiscOpen = firmware_ota_stub::ota_open ? 1 : 0;
+
+    // Reconnect after OTA disconnect, verify HID works and a new OTA succeeds cleanly.
+    firmware_ble_stub::pairRelativeOnly(2, "aa:bb:cc:dd:ee:01");
+    loop();
+    firmware_ble_stub::gattWriteText(kControlUuid, "hello " + std::string(HID_TOKEN));
+    firmware_ble_stub::gattWriteText(kControlUuid, "5 move 15 0");
+    loop();
+    firmware_ble_stub::gattWriteText(kControlUuid, "6 ota_begin 512 " + goodSha + " 512");
+    loop();
+    std::vector<uint8_t> fullPkt0(4 + 256, 0);
+    std::memcpy(fullPkt0.data() + 4, img.data(), 256);
+    std::vector<uint8_t> fullPkt1(4 + 256, 0);
+    fullPkt1[1] = 1;
+    std::memcpy(fullPkt1.data() + 4, img.data() + 256, 256);
+    firmware_ble_stub::gattWrite(kOtaDataUuid, fullPkt0);
+    loop();
+    firmware_ble_stub::gattWrite(kOtaDataUuid, fullPkt1);
+    loop();
+    firmware_ble_stub::gattWriteText(kControlUuid, "7 ota_end");
+    loop();
+    std::printf("disc_slot=%d aborts=%d disc_open=%d final_slot=%d\n",
+                afterDiscBootSlot, afterDiscAborts, afterDiscOpen, firmware_ota_stub::boot_slot);
+    for (const auto &entry : firmware_ble_stub::gatt_notifications) {
+      const std::string msg(entry.second.begin(), entry.second.end());
+      std::printf("gatt=%s|%s\n", entry.first == kOtaNotifyUuid ? "ota" : "ctrl", msg.c_str());
+    }
+  } else if (scenario == "gatt_ota_auth_and_security_guards") {
+    firmware_test::usb_mounted = false;
+    firmware_ota_stub::reset();
+    firmware_ble_stub::reset();
+    Preferences::clearAll();
+    setup();
+    loop();
+    resetLogs();
+    firmware_ble_stub::gatt_notifications.clear();
+
+    std::vector<uint8_t> img(512, 0x5a);
+    img[0] = 0xE9;
+    img[1] = 4;
+    img[12] = 0x09;
+    img[13] = 0x00;
+    uint8_t digest[32];
+    aifei::Sha256 h;
+    h.init();
+    h.update(img.data(), img.size());
+    h.finish(digest);
+    const std::string sha = aifei::Sha256::hexLower(digest);
+
+    // 1. Unencrypted peer write attempts must be blocked by GATT permissions.
+    {
+      BLEServer srv;
+      firmware_ble_stub::peer = {1, {"aa:bb:cc:dd:ee:01"}, false};
+      if (firmware_ble_stub::on_connected) firmware_ble_stub::on_connected(srv, firmware_ble_stub::peer);
+      firmware_ble_stub::gattWriteText(kControlUuid, "1 ota_info");
+      firmware_ble_stub::gattWriteText(kControlUuid, "2 ota_begin 512 " + sha);
+      firmware_ble_stub::gattWrite(kOtaDataUuid, {0, 0, 0, 0, 0x5a});
+      loop();
+      srv.disconnect(1);
+      loop();
+    }
+    const int rejectedUnenc = firmware_ble_stub::rejected_unencrypted_writes;
+    const int unencOpen = firmware_ota_stub::ota_open ? 1 : 0;
+
+    // 2. Encrypted peer without `hello` (and after 10s idle timeout) rejects all OTA commands.
+    firmware_ble_stub::pairRelativeOnly(1, "aa:bb:cc:dd:ee:01");
+    loop();
+    firmware_ble_stub::gatt_notifications.clear();
+    firmware_ble_stub::gattWriteText(kControlUuid, "1 ota_info");
+    loop();
+    firmware_ble_stub::gattWriteText(kControlUuid, "2 ota_begin 512 " + sha);
+    loop();
+    firmware_ble_stub::gattWriteText(kControlUuid, "3 ota_end");
+    loop();
+    firmware_ble_stub::gattWriteText(kControlUuid, "4 ota_abort");
+    loop();
+    firmware_ble_stub::gattWriteText(kControlUuid, "hello wrong_token");
+    loop();
+    firmware_ble_stub::gattWriteText(kControlUuid, "hello " + std::string(HID_TOKEN));
+    loop();
+    firmware_test::clock_ms += 10005;
+    firmware_ble_stub::gattWriteText(kControlUuid, "5 ota_begin 512 " + sha);
+    loop();
+    const int unauthOpen = firmware_ota_stub::ota_open ? 1 : 0;
+
+    // 3. Wi-Fi TCP must refuse BLE-only OTA commands.
+    testConnect(auth() + "1 ota_begin 512 " + sha + "\n2 ota_end\n3 ota_abort\n");
+    pump();
+
+    // 4. Complete OTA then test 250ms kRebooting grace window: ota_abort & disconnect must NOT cancel restart.
+    firmware_ble_stub::gattWriteText(kControlUuid, "hello " + std::string(HID_TOKEN));
+    loop();
+    firmware_ble_stub::gattWriteText(kControlUuid, "6 ota_begin 512 " + sha + " 512");
+    loop();
+    std::vector<uint8_t> pkt0(4 + 256, 0);
+    std::memcpy(pkt0.data() + 4, img.data(), 256);
+    std::vector<uint8_t> pkt1(4 + 256, 0);
+    pkt1[1] = 1;
+    std::memcpy(pkt1.data() + 4, img.data() + 256, 256);
+    firmware_ble_stub::gattWrite(kOtaDataUuid, pkt0);
+    loop();
+    firmware_ble_stub::gattWrite(kOtaDataUuid, pkt1);
+    loop();
+    firmware_ble_stub::gattWriteText(kControlUuid, "7 ota_end");
+    loop();
+    firmware_ble_stub::gattWriteText(kControlUuid, "8 ota_abort");
+    loop();
+    BLEServer srv;
+    srv.disconnect(1);
+    loop();
+    firmware_test::clock_ms += 300;
+    loop();
+
+    for (const auto &entry : firmware_ble_stub::gatt_notifications) {
+      const std::string msg(entry.second.begin(), entry.second.end());
+      std::printf("gatt=%s|%s\n", entry.first == kOtaNotifyUuid ? "ota" : "ctrl", msg.c_str());
+    }
+    printReplies();
+    std::printf("rejected_unenc=%d unenc_open=%d unauth_open=%d boot_slot=%d restarts=%d\n",
+                rejectedUnenc, unencOpen, unauthOpen, firmware_ota_stub::boot_slot,
+                firmware_ota_stub::restart_calls);
+  } else if (scenario == "ota_boot_confirm_and_rollback_report") {
+    firmware_test::usb_mounted = false;
+    firmware_ota_stub::reset();
+    firmware_ble_stub::reset();
+    Preferences::clearAll();
+    // Simulate first boot into app1 in PENDING_VERIFY state.
+    firmware_ota_stub::running_slot = 1;
+    firmware_ota_stub::boot_slot = 1;
+    firmware_ota_stub::states[0] = ESP_OTA_IMG_VALID;
+    firmware_ota_stub::states[1] = ESP_OTA_IMG_PENDING_VERIFY;
+    Preferences p;
+    p.begin("ota", false);
+    p.putString("pending_slot", "app1");
+    p.putString("pending_sha", std::string(64, 'c').c_str());
+
+    setup();
+    loop();
+    const int beforeConfirmCalls = firmware_ota_stub::mark_valid_calls;
+    firmware_test::clock_ms += 1100;
+    loop();
+    const int afterConfirmCalls = firmware_ota_stub::mark_valid_calls;
+
+    // Now simulate a failed boot that rolled back to app0 with last_invalid=app1.
+    firmware_ota_stub::reset();
+    firmware_ble_stub::reset();
+    Preferences::clearAll();
+    p.begin("ota", false);
+    p.putString("pending_slot", "app1");
+    p.putString("pending_sha", std::string(64, 'd').c_str());
+    firmware_ota_stub::running_slot = 0;
+    firmware_ota_stub::last_invalid_slot = 1;
+    setup();
+    firmware_ble_stub::pairRelativeOnly(1, "aa:bb:cc:dd:ee:01");
+    loop();
+    firmware_ble_stub::gatt_notifications.clear();
+    firmware_ble_stub::gattWriteText(kControlUuid, "hello " + std::string(HID_TOKEN));
+    firmware_ble_stub::gattWriteText(kControlUuid, "1 ota_info");
+    loop();
+    std::printf("confirm_before=%d confirm_after=%d\n", beforeConfirmCalls, afterConfirmCalls);
+    for (const auto &entry : firmware_ble_stub::gatt_notifications) {
+      const std::string msg(entry.second.begin(), entry.second.end());
+      std::printf("gatt=%s|%s\n", entry.first == kOtaNotifyUuid ? "ota" : "ctrl", msg.c_str());
+    }
   } else {
     std::fprintf(stderr, "unknown scenario\n");
     return 2;

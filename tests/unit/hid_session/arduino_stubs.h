@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <type_traits>
@@ -188,30 +189,63 @@ inline constexpr auto KeyboardLayout_en_US = [] {
 inline void log_e(const char*) {}
 inline void log_i(const char*, ...) {}
 struct Preferences {
-    bool begin(const char*, bool) { return true; }
+    bool begin(const char* ns, bool) {
+        ns_ = ns ? ns : "";
+        return true;
+    }
+    bool isKey(const char* key) const {
+        return key && store().count(ns_ + ":" + key) > 0;
+    }
     bool clear() {
         if (fail_clear) return false;
+        store().clear();
         phone = "";
         if (on_clear) on_clear();
         return true;
     }
-    bool remove(const char*) { phone = ""; return true; }
+    bool remove(const char* key) {
+        if (!key) return false;
+        const bool erased = store().erase(ns_ + ":" + key) > 0;
+        if (std::strcmp(key, "phone") == 0) {
+            phone = "";
+            return true;
+        }
+        return erased;
+    }
     String getString(const char* key) const {
-        if (key && std::strcmp(key, "wake") == 0) return wake;
-        return phone;
+        if (!key) return String("");
+        if (std::strcmp(key, "wake") == 0) return wake;
+        const auto it = store().find(ns_ + ":" + key);
+        if (it != store().end()) return String(it->second);
+        if (std::strcmp(key, "phone") == 0) return phone;
+        return String("");
     }
     size_t putString(const char* key, const String& value) {
-        if (key && std::strcmp(key, "wake") == 0) {
+        if (!key) return 0;
+        if (std::strcmp(key, "wake") == 0) {
             wake = value;
             return wake.length();
         }
-        phone = value;
-        return phone.length();
+        store()[ns_ + ":" + key] = value.c_str();
+        if (std::strcmp(key, "phone") == 0) phone = value;
+        return value.length();
     }
     static inline String phone;
     static inline String wake = "nihaoxiaozhi";
     static inline bool fail_clear = false;
     static inline std::function<void()> on_clear;
+    static std::map<std::string, std::string>& store() {
+        static std::map<std::string, std::string> s;
+        return s;
+    }
+    static void clearAll() {
+        store().clear();
+        phone = "";
+        fail_clear = false;
+    }
+
+private:
+    std::string ns_;
 };
 
 using BaseType_t = int;
@@ -278,12 +312,11 @@ inline srmodel_list_t* esp_srmodel_init(const char*) {
     static srmodel_list_t list{1, names};
     return &list;
 }
-struct esp_partition_t { int dummy; };
-inline constexpr int ESP_PARTITION_TYPE_DATA = 1;
+#include "esp_ota_ops.h"
 inline constexpr int ESP_PARTITION_SUBTYPE_ANY = 0xff;
-inline constexpr int ESP_OK = 0;
 inline const esp_partition_t* esp_partition_find_first(int, int, const char*) {
-    static const esp_partition_t part{0};
+    static const esp_partition_t part{
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_APP_OTA_0, 0, 0, "model"};
     return &part;
 }
 inline int esp_partition_read(const esp_partition_t*, size_t, void* dst, size_t size) {

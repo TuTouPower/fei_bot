@@ -27,6 +27,7 @@
 #include "control_session.h"
 #include "dual_hid.h"
 #include "gatt_control.h"
+#include "ota_service.h"
 #include "pairing_window.h"
 #include "protocol.h"
 #include "routing.h"
@@ -48,6 +49,8 @@ static_assert(ARDUINO_RUNNING_CORE == 1, "HID loop must use core 1");
 
 static BleHid bleHid;
 static BleGattControl gatt;
+static BleOtaService ota;
+static bool subsystemsReady = false;
 static uint32_t controlLink = 0;
 static bool bleAbsEnabled = true;
 static aifei::ActivePath lastActivePath = aifei::ActivePath::kUsbAbs;
@@ -265,6 +268,9 @@ String statusJson() {
   json += ",\"ble_paired\":" + String(bleHid.paired() ? "true" : "false");
   json += ",\"pairing_window_open\":" + String(bleHid.pairingWindowOpen() ? "true" : "false");
   json += ",\"pairing_window_remaining_sec\":" + String(bleHid.pairingWindowRemainingSec());
+  json += ",\"fw_version\":\"" + String(AIFEI_FW_VERSION) + "\"";
+  json += ",\"ota_slot\":\"" + ota.slotName() + "\"";
+  json += ",\"ota_active\":" + String(ota.active() ? "true" : "false");
   json += "}";
   return json;
 }
@@ -451,9 +457,11 @@ String runCommonCommand(const aifei::Command &command) {
   if (!command.expectedPath.empty() && command.expectedPath != aifei::pathName(lastActivePath)) {
     return "err pointer path changed";
   }
+  if (ota.blocksCommand(command.kind)) return "err ota in progress";
   if (command.kind == Kind::kPing) return "ok";
   if (command.kind == Kind::kResult) return recentReply(String(command.text.c_str()));
   if (command.kind == Kind::kStatus) return "ok " + statusJson();
+  if (command.kind == Kind::kOtaInfo) return "ok " + ota.infoJson();
   if (command.kind == Kind::kBleMode) {
     bleAbsEnabled = command.text == "abs";
     refreshActivePath();
@@ -478,6 +486,10 @@ String runCommand(const aifei::Command &command) {
   if (command.kind == Kind::kReset) {
     releaseAll();
     return "ok";
+  }
+  if (command.kind == Kind::kOtaBegin || command.kind == Kind::kOtaEnd ||
+      command.kind == Kind::kOtaAbort) {
+    return "err ota requires ble";
   }
   if (!hidReady()) return "err hid unavailable";
   return runInputCommand(command);
@@ -600,7 +612,8 @@ void processLine(const std::string &line, bool overflow) {
 
 // BLE GATT commands share the Wi-Fi command semantics but are validated by the
 // GATT session state machine before they reach here.
-String runGattCommand(const aifei::Command &command, const String &request_id, uint32_t link) {
+String runGattCommand(const aifei::Command &command, const String &request_id, uint32_t link,
+                      uint16_t handle = 0) {
   GattCommandScope scope(link);
   wakeUsbIfMounted();
   refreshActivePath();
@@ -618,6 +631,35 @@ String runGattCommand(const aifei::Command &command, const String &request_id, u
     } else if (command.kind == aifei::Kind::kReset) {
       releaseAll();
       reply = "ok";
+    } else if (command.kind == aifei::Kind::kOtaBegin) {
+      releaseAll();
+#if ENABLE_VOICE
+      voice.setOtaBusy(true);
+#endif
+      reply = ota.beginOta(static_cast<uint32_t>(command.values[0]), command.text,
+                           static_cast<uint32_t>(command.values[1]), link, handle);
+      if (!reply.startsWith("ok")) {
+#if ENABLE_VOICE
+        voice.setOtaBusy(false);
+#endif
+      }
+    } else if (command.kind == aifei::Kind::kOtaEnd) {
+      reply = ota.endOta(link);
+      if (!reply.startsWith("ok")) {
+#if ENABLE_VOICE
+        voice.setOtaBusy(false);
+#endif
+      }
+    } else if (command.kind == aifei::Kind::kOtaAbort) {
+      if (ota.rebooting()) {
+        reply = "err ota rebooting";
+      } else {
+        ota.abortOta();
+#if ENABLE_VOICE
+        voice.setOtaBusy(false);
+#endif
+        reply = "ok";
+      }
     } else if (!hidReady()) {
       reply = "err hid unavailable";
     } else {
@@ -681,19 +723,31 @@ bool performControlledUnpair() {
   return true;
 }
 
+extern "C" bool verifyRollbackLater() { return true; }
+
 void setup() {
   Serial.begin(115200);
+  Serial.println(aifei::kFirmwareMeta);
 #if !ENABLE_VOICE
   pinMode(aifei::kPinResetButton, INPUT_PULLUP);
 #endif
-  if (!bleHid.begin([](BLEServer server) {
-        if (!gatt.begin(server, HID_TOKEN, [](const BLEConnInfo &peer) {
-              return bleHid.ownerLink(peer);
-            })) log_e("BLE GATT control init failed");
+  ota.initBootState();
+  bool gattOk = false;
+  bool otaOk = false;
+  const bool bleOk = bleHid.begin([&gattOk, &otaOk](BLEServer server) {
+    gattOk = gatt.begin(server, HID_TOKEN, [](const BLEConnInfo &peer) {
+      return bleHid.ownerLink(peer);
+    });
+    if (!gattOk) log_e("BLE GATT control init failed");
+    otaOk = ota.begin(server, [](const BLEConnInfo &peer) {
+      return bleHid.ownerLink(peer);
+    });
+    if (!otaOk) log_e("BLE GATT OTA init failed");
 #if ENABLE_VOICE
-        voiceReady = voice.begin(server);
+    voiceReady = voice.begin(server);
 #endif
-      })) log_e("BLE HID initialization failed");
+  });
+  if (!bleOk) log_e("BLE HID initialization failed");
   mouse.begin();
   consumer.begin();
   USB.productName("AI Fei HID");
@@ -708,6 +762,9 @@ void setup() {
     voiceReady = false;
     log_e("Voice service initialization failed");
   }
+  subsystemsReady = bleOk && gattOk && otaOk && voiceReady;
+#else
+  subsystemsReady = bleOk && gattOk && otaOk;
 #endif
 #if ENABLE_WIFI_DEBUG
   WiFi.mode(WIFI_STA);
@@ -731,40 +788,25 @@ void setup() {
 #endif
 }
 
-void loop() {
-  esp_task_wdt_reset();
-  bleHid.service();
+void abortReceivingOta() {
+  if (!ota.receiving()) return;
+  ota.abortOta();
 #if ENABLE_VOICE
-  if (voice.consumeUnpairRequest()) {
-    performControlledUnpair();
-  }
-#else
-  if (resetButton.poll(digitalRead(aifei::kPinResetButton) == LOW, false, false, millis())) {
-    performControlledUnpair();
-  }
+  voice.setOtaBusy(false);
 #endif
-  const uint32_t link = bleHid.ownerLink();
-  if (controlLink != link) {
-    if (controlLink) releaseAll();
-    gatt.onDisconnect();
-    controlLink = link;
-  }
-  if (gatt.session().timedOut(millis())) gatt.onDisconnect();
-  if (gatt.session().consumeRelease()) releaseAll();
+}
 
-  refreshActivePath();
-  flushSessionRelease();
-
-#if ENABLE_VOICE
-  replyToWakeChange(link);
-#endif
+void processGattControlFrames(uint32_t link) {
   std::string frame;
   uint16_t handle = 0;
   uint32_t frameLink = 0;
   while (gatt.takeFrame(&frame, &handle, &frameLink)) {
     if (!link || frameLink != link || link != bleHid.ownerLink()) continue;
     const aifei::GattFrameResult out = gatt.session().feed(frame, millis());
-    if (out.releaseRequired) releaseAll();
+    if (out.releaseRequired) {
+      abortReceivingOta();
+      releaseAll();
+    }
     if (out.kind != aifei::GattFrameResult::Kind::kCommand) {
       if (link == bleHid.ownerLink()) gatt.notifyReply(out.reply, handle);
       continue;
@@ -773,13 +815,14 @@ void loop() {
     String reply;
 #if ENABLE_VOICE
     if (out.command.kind == aifei::Kind::kWakeSet) {
-      reply = requestWakeChange(out.command, id, handle, link);
+      reply = ota.blocksCommand(out.command.kind) ? String("err ota in progress")
+                                                  : requestWakeChange(out.command, id, handle, link);
       if (!reply.length()) continue;
       keepReply(id, reply);
     } else
 #endif
     {
-      reply = runGattCommand(out.command, id, link);
+      reply = runGattCommand(out.command, id, link, handle);
     }
     const bool committedUnpair = out.command.kind == aifei::Kind::kUnpair && reply == "ok";
     const bool stillConnected = link == bleHid.ownerLink();
@@ -797,6 +840,54 @@ void loop() {
     }
     if (!stillConnected) break;
   }
+}
+
+void loop() {
+  esp_task_wdt_reset();
+  bleHid.service();
+#if ENABLE_VOICE
+  ota.pollBootConfirm(subsystemsReady, voiceReady && voice.initialized());
+  if (voice.consumeUnpairRequest()) {
+    performControlledUnpair();
+  }
+#else
+  ota.pollBootConfirm(subsystemsReady, true);
+  if (resetButton.poll(digitalRead(aifei::kPinResetButton) == LOW, false, false, millis())) {
+    performControlledUnpair();
+  }
+#endif
+  const uint32_t link = bleHid.ownerLink();
+  if (controlLink != link) {
+    if (controlLink) releaseAll();
+    abortReceivingOta();
+    gatt.onDisconnect();
+    controlLink = link;
+  }
+  if (gatt.session().timedOut(millis())) {
+    abortReceivingOta();
+    gatt.onDisconnect();
+  }
+  if (gatt.session().consumeRelease()) releaseAll();
+
+  ota.pollTransfer(
+      link, [&]() { gatt.session().touch(millis()); },
+      [&]() {
+#if ENABLE_VOICE
+        voice.setOtaBusy(false);
+#endif
+      });
+  ota.pollReboot([&]() {
+    bleHid.disconnectOwner();
+    delay(80);
+  });
+
+  refreshActivePath();
+  flushSessionRelease();
+
+#if ENABLE_VOICE
+  replyToWakeChange(link);
+#endif
+  processGattControlFrames(link);
 
   if (holdUntil && (int32_t)(millis() - holdUntil) >= 0) {
     mouse.release(MOUSE_LEFT);

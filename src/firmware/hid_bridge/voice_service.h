@@ -57,6 +57,7 @@ class VoiceService {
   int takeResult() { return result_.exchange(-1); }
   bool consumeUnpairRequest() { return unpairRequested_.exchange(false); }
   bool initialized() const { return initialized_.load(); }
+  void setOtaBusy(bool busy) { otaBusy_.store(busy); }
 
  private:
   using WakeChange = aifei::audio::WakeChange;
@@ -328,6 +329,12 @@ class VoiceService {
     initModels(state, prefs, storageReady);
 
     for (;;) {
+      if (otaBusy_.load()) {
+        state.stream.abort();
+        state.used = 0;
+        delay(5);
+        continue;
+      }
       captureStep(state, mic, micReady, prefs, storageReady);
     }
   }
@@ -342,5 +349,6 @@ class VoiceService {
   std::atomic<int> result_{-1};
   std::atomic<bool> unpairRequested_{false};
   std::atomic<bool> initialized_{false};
+  std::atomic<bool> otaBusy_{false};
   int16_t wakeSamples_[kMaxWakeSamples];
 };
