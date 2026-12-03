@@ -149,12 +149,20 @@ class AgentSettingsActivity : AppCompatActivity() {
         wakeSpinner.adapter = wakeAdapter
 
         val applyWakeButton = findViewById<Button>(R.id.btnApplyWakeWord)
+        val unpairButton = findViewById<Button>(R.id.btnUnpairPeripheral)
 
         fun renderPeripheral() {
             val snap = StandaloneAgentHost.peripheralState.value
             val desired = snap.activeWakeWord.takeIf { snap.connected }.orEmpty()
             peripheralStatus.text = buildString {
                 append(snap.linkSummary)
+                when {
+                    snap.blePaired == true -> append(" ｜ 主人已绑定")
+                    snap.blePaired == false && snap.pairingWindowOpen == true ->
+                        append(" ｜ 配对窗开放中（剩余 ${snap.pairingWindowRemainingSec ?: 0} 秒）")
+                    snap.blePaired == false && snap.pairingWindowOpen == false ->
+                        append(" ｜ 未绑定且配对窗已关闭")
+                }
                 when {
                     !snap.connected -> Unit
                     snap.wakeCatalogError != null -> append(" ｜ ").append(snap.wakeCatalogError)
@@ -172,6 +180,7 @@ class AgentSettingsActivity : AppCompatActivity() {
                 wakeSpinner.setSelection(selectedIndex)
             }
             applyWakeButton.isEnabled = snap.connected && wakeWords.isNotEmpty()
+            unpairButton.isEnabled = snap.connected
         }
         renderPeripheral()
 
@@ -216,6 +225,27 @@ class AgentSettingsActivity : AppCompatActivity() {
                 bluetoothConnectPermission.launch(Manifest.permission.BLUETOOTH_CONNECT)
             } else {
                 doConnectPeripheral()
+            }
+        }
+
+        unpairButton.setOnClickListener {
+            if (!StandaloneAgentHost.peripheralState.value.connected) {
+                status.text = "外设未连接"
+                return@setOnClickListener
+            }
+            unpairButton.isEnabled = false
+            status.text = "正在解除外设绑定并重开 3 分钟配对窗…"
+            lifecycleScope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    StandaloneAgentHost.unpairPeripheral()
+                }
+                val snap = StandaloneAgentHost.peripheralState.value
+                status.text = if (ok) {
+                    "已解除绑定，请在新手机蓝牙中配对并重新连接外设。"
+                } else {
+                    unpairButton.isEnabled = snap.connected
+                    snap.lastError ?: "解除外设绑定失败"
+                }
             }
         }
 

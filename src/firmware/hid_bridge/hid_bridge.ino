@@ -27,6 +27,7 @@
 #include "control_session.h"
 #include "dual_hid.h"
 #include "gatt_control.h"
+#include "pairing_window.h"
 #include "protocol.h"
 #include "routing.h"
 
@@ -60,6 +61,8 @@ struct PendingWakeReply {
   uint32_t session = 0;
 };
 static PendingWakeReply wakeReply;
+#else
+static aifei::PairingResetButton resetButton;
 #endif
 static DualMouse mouse(bleHid);
 static DualConsumer consumer(bleHid);
@@ -259,6 +262,9 @@ String statusJson() {
   json += ",\"ble_abs\":true";
   json += ",\"path_guard\":true";
   json += ",\"keyboard\":false";
+  json += ",\"ble_paired\":" + String(bleHid.paired() ? "true" : "false");
+  json += ",\"pairing_window_open\":" + String(bleHid.pairingWindowOpen() ? "true" : "false");
+  json += ",\"pairing_window_remaining_sec\":" + String(bleHid.pairingWindowRemainingSec());
   json += "}";
   return json;
 }
@@ -457,12 +463,18 @@ String runCommonCommand(const aifei::Command &command) {
   return String();
 }
 
+bool performControlledUnpair();
+void resetControlAfterUnpair();
+
 String runCommand(const aifei::Command &command) {
   using aifei::Kind;
   wakeUsbIfMounted();
   refreshActivePath();
   const String common = runCommonCommand(command);
   if (common.length()) return common;
+  if (command.kind == Kind::kUnpair) {
+    return performControlledUnpair() ? "ok" : "err unpair failed";
+  }
   if (command.kind == Kind::kReset) {
     releaseAll();
     return "ok";
@@ -600,7 +612,10 @@ String runGattCommand(const aifei::Command &command, const String &request_id, u
   }
 #endif
   if (!reply.length()) {
-    if (command.kind == aifei::Kind::kReset) {
+    if (command.kind == aifei::Kind::kUnpair) {
+      releaseAll();
+      reply = bleHid.clearStoredOwner() ? "ok" : "err unpair failed";
+    } else if (command.kind == aifei::Kind::kReset) {
       releaseAll();
       reply = "ok";
     } else if (!hidReady()) {
@@ -651,8 +666,26 @@ static_assert(aifei::kAxisMax == AbsMouse::FULL, "protocol axis range must match
 static_assert(aifei::kRelativeMax == AbsMouse::MAX_MOVE,
               "protocol relative range must match AbsMouse::MAX_MOVE");
 
+void resetControlAfterUnpair() {
+  gatt.onDisconnect();
+  controlLink = 0;
+#if ENABLE_VOICE
+  wakeReply = {};
+#endif
+}
+
+bool performControlledUnpair() {
+  releaseAll();
+  if (!bleHid.unpair()) return false;
+  resetControlAfterUnpair();
+  return true;
+}
+
 void setup() {
   Serial.begin(115200);
+#if !ENABLE_VOICE
+  pinMode(aifei::kPinResetButton, INPUT_PULLUP);
+#endif
   if (!bleHid.begin([](BLEServer server) {
         if (!gatt.begin(server, HID_TOKEN, [](const BLEConnInfo &peer) {
               return bleHid.ownerLink(peer);
@@ -701,6 +734,15 @@ void setup() {
 void loop() {
   esp_task_wdt_reset();
   bleHid.service();
+#if ENABLE_VOICE
+  if (voice.consumeUnpairRequest()) {
+    performControlledUnpair();
+  }
+#else
+  if (resetButton.poll(digitalRead(aifei::kPinResetButton) == LOW, false, false, millis())) {
+    performControlledUnpair();
+  }
+#endif
   const uint32_t link = bleHid.ownerLink();
   if (controlLink != link) {
     if (controlLink) releaseAll();
@@ -739,13 +781,21 @@ void loop() {
     {
       reply = runGattCommand(out.command, id, link);
     }
-    if (link == bleHid.ownerLink()) {
+    const bool committedUnpair = out.command.kind == aifei::Kind::kUnpair && reply == "ok";
+    const bool stillConnected = link == bleHid.ownerLink();
+    if (stillConnected) {
       const String numbered = id + " " + reply;
       gatt.notifyReply(numbered.c_str(), handle);
+      if (committedUnpair) delay(60);
     } else {
       releaseAll();
+    }
+    if (committedUnpair) {
+      bleHid.finishUnpair();
+      resetControlAfterUnpair();
       break;
     }
+    if (!stillConnected) break;
   }
 
   if (holdUntil && (int32_t)(millis() - holdUntil) >= 0) {

@@ -82,6 +82,7 @@ def test_absolute_commands_allowed_only_on_usb_path(probe, command):
         "back",
         "home",
         "status",
+        "unpair",
         "ping",
     ],
 )
@@ -197,3 +198,17 @@ def test_reauth_handover_releases_held_inputs(probe):
 
 def test_disconnect_arms_one_release_and_deauthenticates(probe):
     assert run_probe(probe, "disconnect", "tok3n") == "release=1 second=0 auth=0"
+
+
+def test_unpair_requires_authenticated_gatt_session(probe):
+    out = session_lines(
+        probe,
+        [(100, "1 unpair"), (110, "hello tok3n"), (120, "2 unpair")],
+    )
+    lines = out.strip().splitlines()
+    assert lines[0] == (
+        f"kind=rejected release=0 reply={b'err auth'.hex()} id= cmd=unknown auth=0 epoch=0"
+    )
+    assert lines[2] == (
+        f"kind=command release=0 reply= id={b'2'.hex()} cmd=unpair auth=1 epoch=1"
+    )

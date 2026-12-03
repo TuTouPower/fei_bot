@@ -12,6 +12,9 @@ data class HidStatus(
     val bleAbsCapable: Boolean,
     val pathGuard: Boolean,
     val keyboardEnabled: Boolean = false,
+    val blePaired: Boolean? = null,
+    val pairingWindowOpen: Boolean? = null,
+    val pairingWindowRemainingSec: Int? = null,
 )
 
 interface HidTransport {
@@ -37,8 +40,12 @@ class BleHidClient(
     private val token: String,
     private val maxPending: Int = 4,
 ) {
+    private class SessionAuthExpiredException : Exception()
+
     private val stateLock = Any()
+    private val authLock = Any()
     private var nextId = 1
+    private var authEpoch = 0
     private val pending = mutableListOf<Int>()
     private var authenticated = false
     private var resetOnReconnect = false
@@ -58,21 +65,55 @@ class BleHidClient(
     val pendingCount: Int
         get() = synchronized(stateLock) { pending.size }
 
-    fun connect() {
-        if (transport.state() != LinkState.CONNECTED) {
-            throw HidLinkException("BLE 链路未连接，拒绝鉴权")
-        }
-        val reply = transport.write("hello $token").trim()
-        if (reply != "ok hello") {
-            throw HidLinkException("BLE 鉴权失败")
-        }
-        val needsReset = synchronized(stateLock) {
-            authenticated = true
-            resetOnReconnect
-        }
-        if (needsReset) {
-            send("reset")
-            synchronized(stateLock) { resetOnReconnect = false }
+    fun connect() = authenticateSession(expectedAuthEpoch = null, expectedStopEpoch = null)
+
+    private fun authenticateSession(expectedAuthEpoch: Int?, expectedStopEpoch: Int?) {
+        synchronized(authLock) {
+            val shouldHandshake = synchronized(stateLock) {
+                if (stopping || (expectedStopEpoch != null && expectedStopEpoch != stopEpoch)) {
+                    throw HidLinkException("指令已由急停或断连取消")
+                }
+                expectedAuthEpoch == null || authEpoch == expectedAuthEpoch
+            }
+            if (!shouldHandshake) return
+            if (transport.state() != LinkState.CONNECTED) {
+                if (expectedAuthEpoch != null) markDisconnected()
+                throw HidLinkException("BLE 链路未连接，拒绝鉴权")
+            }
+            val reply = try {
+                transport.write("hello $token").trim()
+            } catch (error: Exception) {
+                markDisconnected()
+                throw HidLinkException("BLE 鉴权通信失败: ${error.message}")
+            }
+            if (reply != "ok hello") {
+                markDisconnected()
+                throw HidLinkException("BLE 鉴权失败")
+            }
+            val needsReset = synchronized(stateLock) {
+                if (stopping || transport.state() != LinkState.CONNECTED ||
+                    (expectedStopEpoch != null && expectedStopEpoch != stopEpoch)
+                ) {
+                    if (transport.state() != LinkState.CONNECTED || expectedStopEpoch != null) {
+                        markDisconnected()
+                    }
+                    throw HidLinkException("指令已由急停或断连取消")
+                }
+                authenticated = true
+                resetOnReconnect
+            }
+            if (needsReset) {
+                try {
+                    send("reset", expectedStopEpoch = expectedStopEpoch, allowReauth = false)
+                } catch (error: Exception) {
+                    markDisconnected()
+                    throw error
+                }
+            }
+            synchronized(stateLock) {
+                if (needsReset) resetOnReconnect = false
+                authEpoch++
+            }
         }
     }
 
@@ -81,8 +122,12 @@ class BleHidClient(
     internal fun sendInGesture(command: String, expectedStopEpoch: Int): String =
         send(command, expectedStopEpoch)
 
-    private fun send(command: String, expectedStopEpoch: Int?): String {
-        val id = synchronized(stateLock) {
+    private fun send(
+        command: String,
+        expectedStopEpoch: Int?,
+        allowReauth: Boolean = true,
+    ): String {
+        val (id, capturedAuthEpoch, capturedStopEpoch) = synchronized(stateLock) {
             if (stopping || (expectedStopEpoch != null && expectedStopEpoch != stopEpoch)) {
                 throw HidLinkException("指令已由急停或断连取消")
             }
@@ -90,7 +135,7 @@ class BleHidClient(
             if (pending.size >= maxPending) {
                 throw HidLinkException("待发队列已满（上限 $maxPending），拒绝堆积")
             }
-            nextId++.also { pending.add(it) }
+            Triple(nextId++.also { pending.add(it) }, authEpoch, stopEpoch)
         }
         return try {
             exchange(id, command) { request ->
@@ -98,6 +143,25 @@ class BleHidClient(
                     synchronized(stateLock) { id in pending }
                 }
             }
+        } catch (_: SessionAuthExpiredException) {
+            synchronized(stateLock) { pending.remove(id) }
+            val canRetry = allowReauth &&
+                expectedStopEpoch == null &&
+                transport.state() == LinkState.CONNECTED &&
+                synchronized(stateLock) { !stopping && stopEpoch == capturedStopEpoch }
+            if (canRetry) {
+                authenticateSession(
+                    expectedAuthEpoch = capturedAuthEpoch,
+                    expectedStopEpoch = capturedStopEpoch,
+                )
+                return send(
+                    command,
+                    expectedStopEpoch = capturedStopEpoch,
+                    allowReauth = false,
+                )
+            }
+            markDisconnected()
+            throw HidLinkException("BLE 会话鉴权已失效")
         } finally {
             synchronized(stateLock) { pending.remove(id) }
         }
@@ -106,7 +170,12 @@ class BleHidClient(
     private fun exchange(id: Int, command: String, write: (String) -> String): String {
         return try {
             val reply = write(HidProtocol.buildRequest(id, command))
-            HidProtocol.replyPayload(reply, id) ?: throw HidLinkException("收到非本指令回复: $reply")
+            HidProtocol.replyPayload(reply, id) ?: run {
+                if (reply.trim() == "err auth") throw SessionAuthExpiredException()
+                throw HidLinkException("收到非本指令回复: $reply")
+            }
+        } catch (error: SessionAuthExpiredException) {
+            throw error
         } catch (error: HidProtocolException) {
             throw HidLinkException(error.message ?: "指令被拒绝")
         } catch (error: HidLinkException) {
@@ -139,6 +208,20 @@ class BleHidClient(
         return send("wake_set $normalized") == "ok"
     }
 
+    /** 受控解除当前主人绑定并重开外设 3 分钟配对窗口。 */
+    fun unpair(): Boolean {
+        val ok = send("unpair") == "ok"
+        if (ok) {
+            synchronized(stateLock) {
+                authenticated = false
+                stopEpoch++
+                pending.clear()
+                resetOnReconnect = false
+            }
+        }
+        return ok
+    }
+
     /** 急停可越过正在等待应答的手势，且不占普通待发队列。 */
     fun emergencyStop() {
         val id = synchronized(stateLock) {
@@ -154,6 +237,8 @@ class BleHidClient(
         }
         try {
             exchange(id, "reset", transport::writeEmergency)
+        } catch (_: SessionAuthExpiredException) {
+            synchronized(stateLock) { resetOnReconnect = true }
         } catch (_: HidLinkException) {
             synchronized(stateLock) { resetOnReconnect = true }
         } finally {

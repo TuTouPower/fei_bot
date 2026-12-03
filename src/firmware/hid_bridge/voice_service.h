@@ -10,8 +10,12 @@
 #include <utility>
 
 #include "ble_hid.h"
+#include "pairing_window.h"
 #include "voice_session.h"
 #include "wake_selection.h"
+
+static_assert(aifei::audio::kPinPtt == aifei::kPinResetButton,
+              "PTT and pairing reset share the same physical button pin");
 
 class VoiceService {
  public:
@@ -51,6 +55,7 @@ class VoiceService {
   const aifei::audio::WakeSelection &selection() const { return selection_; }
   void request(int index) { request_.store(index); }
   int takeResult() { return result_.exchange(-1); }
+  bool consumeUnpairRequest() { return unpairRequested_.exchange(false); }
   bool initialized() const { return initialized_.load(); }
 
  private:
@@ -137,17 +142,18 @@ class VoiceService {
     }
   };
 
+ public:
   struct CaptureState {
     Model current;
     Model candidate;
     aifei::audio::VoiceSession stream;
+    aifei::PairingResetButton resetButton;
     uint32_t oldLink = 0;
     uint32_t oldSubscription = 0;
-    bool lastButton = false;
-    bool ptt = false;
-    uint32_t buttonChanged = 0;
     size_t used = 0;
   };
+
+ private:
 
   bool initMic(I2SClass &mic) {
     using namespace aifei::audio;
@@ -249,17 +255,18 @@ class VoiceService {
     result_.store(static_cast<int>(result));
   }
 
+ public:
   template <typename Send>
   void pollButton(CaptureState &state, bool ready, bool micReady, Send &&send) {
     const bool button = digitalRead(aifei::audio::kPinPtt) == LOW;
     const uint32_t now = millis();
-    if (button != state.lastButton) {
-      state.lastButton = button;
-      state.buttonChanged = now;
+    if (state.resetButton.poll(button, state.stream.recording(), state.stream.heardSpeech(), now)) {
+      state.stream.abort();
+      state.used = 0;
+      unpairRequested_.store(true);
+      return;
     }
-    if (state.ptt == button || now - state.buttonChanged < 20) return;
-    state.ptt = button;
-    if (state.ptt && ready && micReady && !mute_.load()) {
+    if (state.resetButton.justPressed() && ready && micReady && !mute_.load()) {
       state.used = 0;
       state.current.reset();
       state.stream.trigger(now, send);
@@ -285,6 +292,33 @@ class VoiceService {
     }
   }
 
+  void captureStep(CaptureState &state, I2SClass &mic, bool micReady, Preferences &prefs,
+                   bool storageReady) {
+    uint16_t handle = 0;
+    const uint32_t link = hid_.ownerLink(&handle);
+    const uint32_t subscription = subscriptionEpoch_.load();
+    const bool ready = link && audio_.isSubscribed(handle) &&
+                       server_.getConnInfo(handle).getMTU() >=
+                           aifei::audio::VoiceSession::kPacketBytes + 3;
+    const auto send = [&](const uint8_t *data, size_t length) {
+      return ready && hid_.ownerLink() == link && subscriptionEpoch_.load() == subscription &&
+             static_cast<bool>(audio_.notify(handle, data, length));
+    };
+    syncLink(state, link, subscription, ready, send);
+    applyControls(state, prefs, storageReady, link, ready, micReady, send);
+    pollButton(state, ready, micReady, send);
+
+    int16_t samples[aifei::audio::kSamplesPerFrame];
+    if (!micReady || mic.readBytes(reinterpret_cast<char *>(samples), sizeof(samples)) !=
+                         sizeof(samples)) {
+      delay(1);
+      return;
+    }
+    if (!ready || hid_.ownerLink() != link || mute_.load()) return;
+    processFrame(state, samples, millis(), send);
+  }
+
+ private:
   void capture() {
     I2SClass mic;
     const bool micReady = initMic(mic);
@@ -294,28 +328,7 @@ class VoiceService {
     initModels(state, prefs, storageReady);
 
     for (;;) {
-      uint16_t handle = 0;
-      const uint32_t link = hid_.ownerLink(&handle);
-      const uint32_t subscription = subscriptionEpoch_.load();
-      const bool ready = link && audio_.isSubscribed(handle) &&
-                         server_.getConnInfo(handle).getMTU() >=
-                             aifei::audio::VoiceSession::kPacketBytes + 3;
-      const auto send = [&](const uint8_t *data, size_t length) {
-        return ready && hid_.ownerLink() == link && subscriptionEpoch_.load() == subscription &&
-               static_cast<bool>(audio_.notify(handle, data, length));
-      };
-      syncLink(state, link, subscription, ready, send);
-      applyControls(state, prefs, storageReady, link, ready, micReady, send);
-      pollButton(state, ready, micReady, send);
-
-      int16_t samples[aifei::audio::kSamplesPerFrame];
-      if (!micReady || mic.readBytes(reinterpret_cast<char *>(samples), sizeof(samples)) !=
-                           sizeof(samples)) {
-        delay(1);
-        continue;
-      }
-      if (!ready || hid_.ownerLink() != link || mute_.load()) continue;
-      processFrame(state, samples, millis(), send);
+      captureStep(state, mic, micReady, prefs, storageReady);
     }
   }
 
@@ -327,6 +340,7 @@ class VoiceService {
   std::atomic<uint32_t> mute_{0};
   std::atomic<int> request_{-1};
   std::atomic<int> result_{-1};
+  std::atomic<bool> unpairRequested_{false};
   std::atomic<bool> initialized_{false};
   int16_t wakeSamples_[kMaxWakeSamples];
 };

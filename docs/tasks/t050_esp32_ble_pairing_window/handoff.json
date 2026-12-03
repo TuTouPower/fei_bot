@@ -1,0 +1,15 @@
+{
+  "tid": "t050",
+  "attempt": 1,
+  "execution_id": "16c0f6b1684b48d4826cbe455dd20cbf",
+  "status": "done",
+  "branch": "t050_esp32_ble_pairing_window",
+  "base_sha": "6b57bf9e313c6bd07d61481123e563247c744bf1",
+  "spec_source_sha": "6b57bf9e313c6bd07d61481123e563247c744bf1",
+  "tests": "`pytest tests/unit -q`（513 passed）；Android `./src/gradlew -p src :app:testDebugUnitTest :testapp:testDebugUnitTest :testapp:processReleaseMainManifest assembleDebug lintDebug` 通过；`python3 -m py_compile scripts/*.py tests/e2e/*.py` 与 `pytest .repo_template/tests -q -m contract`（393 passed, 1 skipped）通过；`./src/firmware/build.sh` 合一固件构建通过（1193952 bytes）",
+  "blackbox": "`adb get-state` 与 `python3 tests/e2e/test_testapp.py` 选中 11 项、执行 11 项、通过 11 项、失败 0 项（终版 `[deploy] AC-004` 实机覆盖保 NVS 重刷回连 `HOGP connection state=2`、超 10s 空闲设置页 `unpair` 经单次重鉴权成功重开 180s 窗及蓝牙重配对恢复控制闭环）",
+  "review": "Round 4 独立代码与测试双评审均零 finding PASS（`reviewed_scope=81bdac79a06a4747`，`coverage=3/4`，`AC-001`..`AC-003` 为 `re_verified`，`[deploy] AC-004` 为 `trust_prior` 附真机实测）",
+  "review_scope": "81bdac79a06a4747",
+  "pending": [],
+  "findings": []
+}

@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "control_session.h"
+#include "pairing_window.h"
 #include "voice_session.h"
 #include "wake_selection.h"
 
@@ -143,4 +144,27 @@ int main() {
   assert(voice.recording());
   voice.feed(silence.data(), 41600, send);
   assert(!voice.recording() && packets.back()[3] == AudioFlags::kEnd);
+
+  // 实体按键正常按住说话（触发语音采集并有语音输入）即使超过 8 秒也不触发解除绑定
+  aifei::PairingResetButton pttReset;
+  assert(!pttReset.poll(true, false, false, 50000));
+  assert(!pttReset.poll(true, false, false, 50020));
+  assert(pttReset.justPressed());
+  voice.trigger(50020, send);
+  assert(voice.recording() && !voice.heardSpeech());
+  voice.feed(speech.data(), 50100, send);
+  assert(voice.heardSpeech());
+  assert(!pttReset.poll(true, voice.recording(), voice.heardSpeech(), 58020));
+  voice.stop(send);
+  assert(!voice.recording() && !voice.heardSpeech());
+  assert(!pttReset.poll(true, voice.recording(), voice.heardSpeech(), 58500));
+  assert(!pttReset.poll(false, voice.recording(), voice.heardSpeech(), 58600));
+  assert(!pttReset.poll(false, voice.recording(), voice.heardSpeech(), 58620));
+
+  // 说话结束后无须再次 trigger（模拟断连/静音态）直接按住满 8 秒，必须能成功解绑
+  assert(!pttReset.poll(true, voice.recording(), voice.heardSpeech(), 60000));
+  assert(!pttReset.poll(true, voice.recording(), voice.heardSpeech(), 60020));
+  assert(pttReset.justPressed());
+  assert(!pttReset.poll(true, voice.recording(), voice.heardSpeech(), 68019));
+  assert(pttReset.poll(true, voice.recording(), voice.heardSpeech(), 68020));
 }

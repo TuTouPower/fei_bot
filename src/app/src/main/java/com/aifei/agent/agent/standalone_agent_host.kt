@@ -168,6 +168,37 @@ internal object StandaloneAgentHost {
         }
     }
 
+    fun unpairPeripheral(): Boolean {
+        val client = activeClient() ?: return false
+        val ok = try {
+            client.unpair()
+        } catch (e: Exception) {
+            Log.w(TAG, "unpairPeripheral failed: ${e.message}")
+            updatePeripheral {
+                it.copy(lastError = "解除绑定失败：${e.message ?: e.javaClass.simpleName}")
+            }
+            return false
+        }
+        if (!ok) {
+            updatePeripheral { it.copy(lastError = "外设拒绝解除绑定") }
+            return false
+        }
+        voiceRuntime?.cancelAll()
+        synchronized(lock) {
+            closeSessionLocked()
+            updatePeripheral {
+                PeripheralStatusSnapshot(
+                    connected = false,
+                    linkSummary = "已解除绑定，外设已重开 3 分钟配对窗",
+                    blePaired = false,
+                    pairingWindowOpen = true,
+                    pairingWindowRemainingSec = 180,
+                )
+            }
+        }
+        return true
+    }
+
     internal fun activeTransport(): BleGattTransport? = transport
     internal fun activeClient(): BleHidClient? = clientOverride ?: session?.client
     internal fun activePointer(): PointerExecutor? = pointerExecutor
@@ -423,6 +454,9 @@ internal object StandaloneAgentHost {
             activeWakeWord = active,
             wakeCatalogError = wakeError,
             lastError = statusError ?: wakeError,
+            blePaired = status?.blePaired,
+            pairingWindowOpen = status?.pairingWindowOpen,
+            pairingWindowRemainingSec = status?.pairingWindowRemainingSec,
         )
     }
 

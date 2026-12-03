@@ -120,6 +120,7 @@ def test_split_request_rejects_non_numeric_id(probe, line):
     [
         ("ping", "ping", 0, "", ""),
         ("status", "status", 0, "", ""),
+        ("unpair", "unpair", 0, "", ""),
         ("reset", "reset", 0, "", ""),
         ("home", "home", 0, "", ""),
         ("press", "press", 0, "", ""),
@@ -178,6 +179,7 @@ def test_parse_accepts_valid_commands(probe, line, kind, count, values, text):
         "scroll 128 0",
         "scroll 0",
         "ping extra",
+        "unpair extra",
         "home 1",
         "key",
         "key ctrl + a",

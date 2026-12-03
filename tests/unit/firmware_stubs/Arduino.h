@@ -20,10 +20,16 @@ extern int consumer_releases;
 extern std::string serial_output;
 extern bool usb_mounted;
 extern bool usb_suspended;
+extern bool button_pressed;
 }  // namespace firmware_test
 
 inline uint32_t millis() { return firmware_test::clock_ms; }
 inline void delay(uint32_t ms) { firmware_test::clock_ms += ms; }
+inline constexpr int INPUT_PULLUP = 0x05;
+inline constexpr int LOW = 0;
+inline constexpr int HIGH = 1;
+inline void pinMode(int, int) {}
+inline int digitalRead(int) { return firmware_test::button_pressed ? LOW : HIGH; }
 
 template <class T, class L, class H>
 typename std::common_type<T, L, H>::type constrain(T value, L low, H high) {

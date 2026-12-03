@@ -522,6 +522,61 @@ def test_parse_hid_status_enforces_unified_three_path_and_required_booleans():
             hid_client.parse_hid_status(bad)
 
 
+def test_parse_hid_status_validates_and_preserves_optional_pairing_fields():
+    assert hid_client.parse_hid_status(
+        {
+            "mode": "ble_abs",
+            "ble_abs": True,
+            "path_guard": True,
+            "keyboard": False,
+            "ble_paired": False,
+            "pairing_window_open": True,
+            "pairing_window_remaining_sec": 175,
+        }
+    ) == {
+        "mode": "ble_abs",
+        "ble_abs": True,
+        "path_guard": True,
+        "keyboard": False,
+        "ble_paired": False,
+        "pairing_window_open": True,
+        "pairing_window_remaining_sec": 175,
+    }
+
+    for bad in (
+        {
+            "mode": "ble_abs",
+            "ble_abs": True,
+            "path_guard": True,
+            "keyboard": False,
+            "ble_paired": "yes",
+        },
+        {
+            "mode": "ble_abs",
+            "ble_abs": True,
+            "path_guard": True,
+            "keyboard": False,
+            "pairing_window_open": 1,
+        },
+        {
+            "mode": "ble_abs",
+            "ble_abs": True,
+            "path_guard": True,
+            "keyboard": False,
+            "pairing_window_remaining_sec": -1,
+        },
+        {
+            "mode": "ble_abs",
+            "ble_abs": True,
+            "path_guard": True,
+            "keyboard": False,
+            "pairing_window_remaining_sec": True,
+        },
+    ):
+        with pytest.raises(BridgeError):
+            hid_client.parse_hid_status(bad)
+
+
 def test_relative_pointer_uses_firmware_home_and_guarded_in_mode_commands(monkeypatch):
     monkeypatch.setattr(hid_client.time, "sleep", lambda *_: None)
     bridge, sent = _fake_rel_bridge()
@@ -800,3 +855,28 @@ def test_cli_tap_in_unified_abs_modes_uses_in_mode_and_rejects_legacy_or_unguard
             assert expected_msg in str(excinfo.value)
         finally:
             bad_server.close()
+
+
+def test_cli_unpair_sends_authenticated_unpair_command(monkeypatch, capsys):
+    def unpair_handler(conn, reader, lines):
+        while raw := reader.readline():
+            line = raw.decode("utf-8").strip()
+            lines.append(line)
+            if line.startswith("hello "):
+                conn.sendall(b"ok hello\n")
+                continue
+            req_id, _, cmd = line.partition(" ")
+            assert cmd == "unpair"
+            conn.sendall(f"{req_id} ok\n".encode("utf-8"))
+
+    server = FakeFirmwareServer(unpair_handler)
+    try:
+        _run_cli(
+            monkeypatch,
+            ["--host", "127.0.0.1", "--port", str(server.port), "--token", "cli-tok", "unpair"],
+        )
+        hid_client.main()
+        assert capsys.readouterr().out.strip() == "ok"
+        assert server.received_lines == ["hello cli-tok", "1 unpair"]
+    finally:
+        server.close()

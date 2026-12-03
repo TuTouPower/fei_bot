@@ -22,6 +22,7 @@ class BleHidClientTest {
         var state = LinkState.CONNECTED
         val writes = mutableListOf<String>()
         var replies = mutableMapOf<String, String>()
+        var rawReplies = mutableMapOf<String, String>()
         var failNext = false
         var onWrite: ((String) -> Unit)? = null
 
@@ -32,6 +33,7 @@ class BleHidClientTest {
                 failNext = false
                 throw IOException("transport down")
             }
+            rawReplies[line]?.let { return it }
             val id = line.substringBefore(' ')
             if (line == "hello test-token") {
                 return replies[line] ?: "ok hello"
@@ -229,5 +231,198 @@ class BleHidClientTest {
         transport.replies["1 status"] =
             "ok {\"mode\":\"usb_abs\",\"ble_abs\":true,\"path_guard\":true,\"keyboard\":false}"
         assertEquals(HidMode.USB_ABS, client.status())
+    }
+
+    @Test
+    fun `unpair sends authenticated unpair command and closes logical session`() {
+        val transport = FakeTransport()
+        val client = connectedClient(transport)
+        assertTrue(client.unpair())
+        assertEquals("1 unpair", transport.writes.last())
+        assertTrue(!client.connected)
+        // 解绑成功后下一次重新连入不再先发送多余的 reset
+        client.connect()
+        assertEquals(listOf("hello test-token", "1 unpair", "hello test-token"), transport.writes)
+    }
+
+    @Test
+    fun `unpair throws and restores reset on reconnect when firmware returns error`() {
+        val transport = FakeTransport()
+        val client = connectedClient(transport)
+        transport.replies["1 unpair"] = "err unpair failed"
+        try {
+            client.unpair()
+            fail("固件返回 err unpair failed 时 unpair 应抛异常")
+        } catch (e: HidLinkException) {
+            assertTrue(e.message!!.contains("unpair failed"))
+        }
+        client.onDisconnected()
+        client.connect()
+        assertEquals("2 reset", transport.writes.last())
+    }
+
+    @Test
+    fun `unpair re-authenticates once when firmware idle session times out with err auth`() {
+        val transport = FakeTransport()
+        val client = connectedClient(transport, maxPending = 1)
+        transport.rawReplies["1 unpair"] = "err auth"
+
+        assertTrue(client.unpair())
+        assertEquals(
+            listOf("hello test-token", "1 unpair", "hello test-token", "2 unpair"),
+            transport.writes
+        )
+        assertTrue(!client.connected)
+    }
+
+    @Test
+    fun `in-gesture command refuses silent re-auth on err auth and marks disconnected`() {
+        val transport = FakeTransport()
+        val client = connectedClient(transport)
+        transport.rawReplies["1 in_mode ble_abs tap 500 500"] = "err auth"
+
+        try {
+            client.sendInGesture("in_mode ble_abs tap 500 500", client.stopEpoch)
+            fail("手势途中会话失效不应静默续签")
+        } catch (e: HidLinkException) {
+            assertTrue(e.message!!.contains("鉴权"))
+        }
+        assertEquals(listOf("hello test-token", "1 in_mode ble_abs tap 500 500"), transport.writes)
+        assertTrue(!client.connected)
+    }
+
+    @Test
+    fun `persistent err auth fails after single re-auth attempt without looping`() {
+        val transport = FakeTransport()
+        val client = connectedClient(transport)
+        transport.rawReplies["1 status"] = "err auth"
+        transport.rawReplies["2 status"] = "err auth"
+
+        try {
+            client.send("status")
+            fail("二次 err auth 应失败退出")
+        } catch (e: HidLinkException) {
+            assertTrue(e.message!!.contains("鉴权"))
+        }
+        assertEquals(
+            listOf("hello test-token", "1 status", "hello test-token", "2 status"),
+            transport.writes
+        )
+        assertTrue(!client.connected)
+    }
+
+    @Test
+    fun `silent re-auth keeps connected true during handshake and cancels if emergencyStop intervenes`() {
+        val helloStarted = CountDownLatch(1)
+        val allowHelloFinish = CountDownLatch(1)
+        val connectedDuringHandshake: Boolean
+        val transport = object : HidTransport {
+            val writes = mutableListOf<String>()
+            var hellos = 0
+
+            override fun write(line: String): String {
+                writes.add(line)
+                if (line == "hello test-token") {
+                    hellos++
+                    if (hellos == 2) {
+                        helloStarted.countDown()
+                        check(allowHelloFinish.await(3, TimeUnit.SECONDS))
+                    }
+                    return "ok hello"
+                }
+                if (line == "1 ping") return "err auth"
+                return "${line.substringBefore(' ')} ok"
+            }
+
+            override fun state() = LinkState.CONNECTED
+            override fun close() = Unit
+        }
+        val client = BleHidClient(transport, "test-token").apply { connect() }
+        val pingTask = java.util.concurrent.FutureTask { runCatching { client.send("ping") } }
+        thread { pingTask.run() }
+        assertTrue(helloStarted.await(2, TimeUnit.SECONDS))
+        connectedDuringHandshake = client.connected
+        client.emergencyStop()
+        allowHelloFinish.countDown()
+
+        val result = pingTask.get(2, TimeUnit.SECONDS)
+        assertTrue("重鉴权握手期间 connected 不应抖动为 false", connectedDuringHandshake)
+        assertTrue("途中被 emergencyStop 打断的普通指令不应重发", result.isFailure)
+        assertEquals(
+            listOf("hello test-token", "1 ping", "hello test-token", "2 reset"),
+            transport.writes
+        )
+    }
+
+    @Test
+    fun `concurrent err auth performs single re-hello and retries cleanly`() {
+        val bothHitErrAuth = CountDownLatch(2)
+        val releaseHello = CountDownLatch(1)
+        val transport = object : HidTransport {
+            val writes = mutableListOf<String>()
+            var hellos = 0
+            @Volatile var reauthComplete = false
+
+            override fun write(line: String): String {
+                synchronized(writes) { writes.add(line) }
+                if (line == "hello test-token") {
+                    val count = synchronized(writes) { ++hellos }
+                    if (count == 2) {
+                        check(releaseHello.await(3, TimeUnit.SECONDS))
+                        reauthComplete = true
+                    }
+                    return "ok hello"
+                }
+                if (line.endsWith("ping") && !reauthComplete) {
+                    bothHitErrAuth.countDown()
+                    return "err auth"
+                }
+                return "${line.substringBefore(' ')} ok"
+            }
+
+            override fun state() = LinkState.CONNECTED
+            override fun close() = Unit
+        }
+        val client = BleHidClient(transport, "test-token", maxPending = 2).apply { connect() }
+        val t1 = java.util.concurrent.FutureTask { client.send("ping") }
+        val t2 = java.util.concurrent.FutureTask { client.send("ping") }
+        thread { t1.run() }
+        thread { t2.run() }
+        assertTrue("两路并发 ping 都应先命中 err auth", bothHitErrAuth.await(2, TimeUnit.SECONDS))
+        releaseHello.countDown()
+
+        assertEquals("ok", t1.get(3, TimeUnit.SECONDS))
+        assertEquals("ok", t2.get(3, TimeUnit.SECONDS))
+        assertEquals(2, transport.hellos)
+        assertEquals(4, transport.writes.count { it.endsWith("ping") })
+    }
+
+    @Test
+    fun `failed reset during reconnect preserves resetOnReconnect for next connect`() {
+        val transport = FakeTransport()
+        val client = connectedClient(transport)
+        client.onDisconnected()
+        transport.rawReplies["1 reset"] = "err auth"
+
+        try {
+            client.connect()
+            fail("reset 失败时重连应报错中止")
+        } catch (_: HidLinkException) {
+        }
+        assertTrue(!client.connected)
+
+        transport.rawReplies.remove("1 reset")
+        client.connect()
+        assertEquals(
+            listOf(
+                "hello test-token",
+                "hello test-token",
+                "1 reset",
+                "hello test-token",
+                "2 reset",
+            ),
+            transport.writes
+        )
+        assertTrue(client.connected)
     }
 }

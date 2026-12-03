@@ -39,6 +39,9 @@ enum class BLEPermission { ReadEncrypted, WriteEncrypted };
 namespace firmware_ble_stub {
 inline BLEConnInfo peer;
 inline uint8_t last_mouse_buttons = 0;
+inline bool advertising = false;
+inline bool advertise_on_disconnect = true;
+inline std::vector<TestBleAddress> bonded_devices;
 inline std::function<void(BLEServer, const BLEConnInfo &)> on_connected;
 inline std::function<void(BLEServer, const BLEConnInfo &, uint8_t)> on_disconnected;
 inline std::function<void(BLEServer &, const BLEConnInfo &)> on_identity;
@@ -49,6 +52,9 @@ inline std::array<bool, 6> subscribed{};
 inline void reset() {
   peer = {};
   last_mouse_buttons = 0;
+  advertising = false;
+  advertise_on_disconnect = true;
+  bonded_devices.clear();
   subscribed.fill(false);
 }
 }  // namespace firmware_ble_stub
@@ -139,6 +145,7 @@ class BLEServer {
     return true;
   }
   void start() {}
+  void advertiseOnDisconnect(bool enable) { firmware_ble_stub::advertise_on_disconnect = enable; }
   BLEService createService(BLEUUID, uint16_t) { return {}; }
 };
 
@@ -158,7 +165,15 @@ class BLEAdvertising {
  public:
   void setAppearance(int) {}
   void setScanResponse(bool) {}
-  bool start() { return true; }
+  bool start() {
+    firmware_ble_stub::advertising = true;
+    return true;
+  }
+  bool stop() {
+    firmware_ble_stub::advertising = false;
+    return true;
+  }
+  bool isAdvertising() const { return firmware_ble_stub::advertising; }
 };
 
 enum class BLEIOCapability { NoInputNoOutput };
@@ -168,6 +183,22 @@ class BLESecurity {
   void setAuthenticationMode(bool, bool, bool) {}
   void onSecurityRequest(std::function<bool(const BLEConnInfo &)> cb) {
     firmware_ble_stub::on_security_request = std::move(cb);
+  }
+  std::vector<TestBleAddress> getBondedDevices() const {
+    return firmware_ble_stub::bonded_devices;
+  }
+  bool deleteBond(const TestBleAddress &address) {
+    auto &devices = firmware_ble_stub::bonded_devices;
+    devices.erase(std::remove_if(devices.begin(), devices.end(),
+                                 [&](const TestBleAddress &item) {
+                                   return item.value == address.value;
+                                 }),
+                  devices.end());
+    return true;
+  }
+  bool deleteAllBonds() {
+    firmware_ble_stub::bonded_devices.clear();
+    return true;
   }
 };
 
@@ -180,7 +211,7 @@ class BLEStub {
   BLESecurity getSecurity() { return {}; }
   BLEServer createServer() { return {}; }
   BLEAdvertising getAdvertising() { return {}; }
-  void startAdvertising() {}
+  void startAdvertising() { firmware_ble_stub::advertising = true; }
 };
 
 inline BLEStub BLE;
@@ -192,6 +223,7 @@ inline void pairRelativeOnly(uint16_t handle = 1, const char *addr = "12:34:56:7
   if (on_connected) on_connected(server, peer);
   if (on_security_request) on_security_request(peer);
   peer.secured = true;
+  bonded_devices.push_back({addr});
   if (on_identity) on_identity(server, peer);
   for (uint8_t id : {uint8_t(2), uint8_t(3)}) {
     subscribed[id] = true;

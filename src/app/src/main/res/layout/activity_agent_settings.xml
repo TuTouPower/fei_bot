@@ -135,6 +135,14 @@
             android:layout_marginTop="6dp"
             android:text="连接外设并读取唤醒词" />
 
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnUnpairPeripheral"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="解除外设绑定并重开配对窗" />
+
         <Spinner
             android:id="@+id/spinnerWakeWord"
             android:layout_width="match_parent"

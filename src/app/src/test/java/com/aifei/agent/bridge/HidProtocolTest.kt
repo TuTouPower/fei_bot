@@ -85,6 +85,37 @@ class HidProtocolTest {
     }
 
     @Test
+    fun `parseStatus parses and validates optional ble pairing window fields`() {
+        val status = HidProtocol.parseStatus(
+            "{\"mode\":\"ble_abs\",\"ble_abs\":true,\"path_guard\":true,\"keyboard\":false," +
+                "\"ble_paired\":false,\"pairing_window_open\":true,\"pairing_window_remaining_sec\":120}"
+        )
+        assertEquals(false, status.blePaired)
+        assertEquals(true, status.pairingWindowOpen)
+        assertEquals(120, status.pairingWindowRemainingSec)
+
+        val omitted = HidProtocol.parseStatus(
+            "{\"mode\":\"ble_abs\",\"ble_abs\":true,\"path_guard\":true,\"keyboard\":false}"
+        )
+        assertNull(omitted.blePaired)
+        assertNull(omitted.pairingWindowOpen)
+        assertNull(omitted.pairingWindowRemainingSec)
+
+        for (bad in listOf(
+            "{\"mode\":\"ble_abs\",\"ble_abs\":true,\"path_guard\":true,\"keyboard\":false,\"ble_paired\":\"true\"}",
+            "{\"mode\":\"ble_abs\",\"ble_abs\":true,\"path_guard\":true,\"keyboard\":false,\"pairing_window_open\":1}",
+            "{\"mode\":\"ble_abs\",\"ble_abs\":true,\"path_guard\":true,\"keyboard\":false,\"pairing_window_remaining_sec\":-1}",
+            "{\"mode\":\"ble_abs\",\"ble_abs\":true,\"path_guard\":true,\"keyboard\":false,\"pairing_window_remaining_sec\":true}",
+        )) {
+            try {
+                HidProtocol.parseStatus(bad)
+                fail("非法配对状态字段应被拒绝: $bad")
+            } catch (_: HidProtocolException) {
+            }
+        }
+    }
+
+    @Test
     fun `parseWakeList uses structured JSON and supports empty catalog or escaped strings`() {
         val parsed = HidProtocol.parseWakeList(
             "{\"active\":\"nihao \\\"xiaozhi\\\"\",\"words\":[\"nihao \\\"xiaozhi\\\"\",\"sophia\"]}"
