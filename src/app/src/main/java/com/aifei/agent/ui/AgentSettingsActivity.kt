@@ -104,6 +104,8 @@ class AgentSettingsActivity : AppCompatActivity() {
         StandaloneAgentHost.ensureInitialized()
         setContentView(R.layout.activity_agent_settings)
 
+        val focusSection = intent.getStringExtra(EXTRA_FOCUS_SECTION)
+
         val asrBase = findViewById<EditText>(R.id.etAsrBase)
         val asrKey = findViewById<EditText>(R.id.etAsrKey)
         val asrModel = findViewById<EditText>(R.id.etAsrModel)
@@ -320,6 +322,20 @@ class AgentSettingsActivity : AppCompatActivity() {
             val elapsed = StandaloneAgentHost.hardStop()
             status.text = "已下发急停并释放外设（${elapsed}ms）。"
         }
+
+        val targetView = when (focusSection) {
+            ReadinessDiagnostics.SECTION_ASR -> asrBase
+            ReadinessDiagnostics.SECTION_VLM -> vlmBase
+            ReadinessDiagnostics.SECTION_PERIPHERAL -> hidToken
+            ReadinessDiagnostics.SECTION_BACKUP -> findViewById<Button>(R.id.btnRestoreAgentBackup)
+            else -> null
+        }
+        targetView?.post {
+            if (!isDestroyed) {
+                if (!targetView.requestFocus()) targetView.requestFocusFromTouch()
+                targetView.parent?.requestChildFocus(targetView, targetView)
+            }
+        }
     }
 
     private fun requestBackupPassphrase(uri: Uri, restore: Boolean) {
@@ -400,6 +416,7 @@ class AgentSettingsActivity : AppCompatActivity() {
     }
 
     companion object {
+        internal const val EXTRA_FOCUS_SECTION = "aifei.extra.FOCUS_SECTION"
         internal var secretStoreFactory: ((Context) -> SecretStore)? = null
     }
 }

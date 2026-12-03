@@ -23,9 +23,14 @@ internal data class AgentConfig(
     val historyMaxAgeDays: Int = DEFAULT_HISTORY_MAX_AGE_DAYS,
 ) {
     fun isStandaloneReady(): Boolean = validationError() == null
-    fun validationError(): String? = when {
+
+    fun vlmValidationError(): String? = when {
         vlmBaseUrl.isBlank() || vlmApiKey.isBlank() || vlmModel.isBlank() -> "缺少多模态模型配置"
         !isHttpUrl(vlmBaseUrl) -> "多模态接口地址须以 http:// 或 https:// 开头"
+        else -> null
+    }
+
+    fun validationError(): String? = vlmValidationError() ?: when {
         asrBaseUrl.isNotBlank() && !isHttpUrl(asrBaseUrl) -> "语音接口地址须以 http:// 或 https:// 开头"
         maxSteps !in 1..MAX_STEPS_LIMIT -> "步数上限需在 1..$MAX_STEPS_LIMIT"
         stuckThreshold !in 1..maxSteps -> "无变化阈值需在 1..$maxSteps"
