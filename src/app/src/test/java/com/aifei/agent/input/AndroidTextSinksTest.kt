@@ -1,8 +1,10 @@
 package com.aifei.agent.input
 
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityWindowInfo
 import org.junit.Assert.assertEquals
@@ -15,6 +17,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import java.io.File
 import java.util.concurrent.Callable
@@ -250,5 +253,46 @@ class AndroidTextSinksTest {
         assertTrue("需启用窗口内容读取以定位粘贴浮窗", xml.contains("android:canRetrieveWindowContent=\"true\""))
         assertTrue("需启用跨交互窗口读取标志", xml.contains("flagRetrieveInteractiveWindows"))
         assertFalse("严禁声明无障碍手势权限", xml.contains("canPerformGestures"))
+    }
+
+    @Test
+    fun `transient clipboard activity isolates task stack and disables window animation`() {
+        val app = RuntimeEnvironment.getApplication()
+        val info = app.packageManager.getActivityInfo(
+            ComponentName(app, TransientClipboardActivity::class.java),
+            0,
+        )
+        assertEquals("瞬态剪贴板页不得复用主任务栈", "", info.taskAffinity.orEmpty())
+        assertEquals(
+            "瞬态剪贴板页须以 singleInstance 独占任务栈，避免拉起 MainActivity/AgentSettingsActivity",
+            ActivityInfo.LAUNCH_SINGLE_INSTANCE,
+            info.launchMode,
+        )
+        assertTrue(
+            "瞬态剪贴板页须声明 excludeFromRecents",
+            (info.flags and ActivityInfo.FLAG_EXCLUDE_FROM_RECENTS) != 0,
+        )
+        assertTrue(
+            "瞬态剪贴板页须声明 noHistory",
+            (info.flags and ActivityInfo.FLAG_NO_HISTORY) != 0,
+        )
+
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val writer = AndroidClipboardWriter(app, timeoutMs = 20L)
+            executor.submit(Callable { writer.writeAndReturnFocus("isolate-check") }).get()
+            val started = Shadows.shadowOf(app).nextStartedActivity
+            assertNotNull("应发起 TransientClipboardActivity 启动 Intent", started)
+            assertTrue(
+                "应携带 FLAG_ACTIVITY_NEW_TASK",
+                (started.flags and Intent.FLAG_ACTIVITY_NEW_TASK) != 0,
+            )
+            assertTrue(
+                "应携带 FLAG_ACTIVITY_NO_ANIMATION 避免闪烁切换",
+                (started.flags and Intent.FLAG_ACTIVITY_NO_ANIMATION) != 0,
+            )
+        } finally {
+            executor.shutdownNow()
+        }
     }
 }

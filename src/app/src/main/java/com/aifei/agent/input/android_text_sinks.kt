@@ -406,7 +406,7 @@ class AndroidClipboardWriter(
         TransientClipboardActivity.stageText(requestId, text)
         val finished = try {
             val intent = Intent(context, TransientClipboardActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
                 .putExtra(TransientClipboardActivity.EXTRA_REQUEST_ID, requestId)
             context.startActivity(intent)
             completed.await(timeoutMs, TimeUnit.MILLISECONDS)
@@ -433,7 +433,7 @@ class TransientClipboardActivity : Activity() {
         requestId = intent.getIntExtra(EXTRA_REQUEST_ID, 0)
         // 无待写文本（旧调用方或直接拉起）时立即关闭交还焦点
         if (!hasStagedText(requestId)) {
-            finish()
+            finishWithoutAnimation()
         }
     }
 
@@ -471,7 +471,13 @@ class TransientClipboardActivity : Activity() {
             }.getOrDefault(false)
             writeResults[requestId] = ok
         }
+        finishWithoutAnimation()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun finishWithoutAnimation() {
         finish()
+        overridePendingTransition(0, 0)
     }
 
     companion object {
