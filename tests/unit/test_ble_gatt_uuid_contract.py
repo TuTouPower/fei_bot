@@ -52,3 +52,24 @@ def test_voice_gatt_uuids_match_between_app_and_firmware():
         assert re.search(rf"const val {app_cmd}: Byte = {re.escape(fw_char)}\.code\.toByte\(\)", app), (
             f"ble_voice_gatt.kt 缺少或不一致 {app_cmd}"
         )
+
+
+def test_ota_gatt_uuids_match_between_app_and_firmware():
+    app_file = ROOT / "src/app/src/main/java/com/aifei/agent/bridge/ble_ota_gatt.kt"
+    fw_file = ROOT / "src/firmware/hid_bridge/ota_service.h"
+    assert app_file.exists(), "缺少 App 侧 BLE OTA 通道定义 ble_ota_gatt.kt"
+    assert fw_file.exists(), "缺少固件侧 BLE OTA 服务定义 ota_service.h"
+    app = app_file.read_text(encoding="utf-8")
+    firmware = fw_file.read_text(encoding="utf-8")
+    for fw_name, app_key in (
+        ("kServiceUuid", "SERVICE_UUID"),
+        ("kDataUuid", "DATA_UUID"),
+        ("kNotifyUuid", "NOTIFY_UUID"),
+    ):
+        app_uuid = re.search(rf"val {app_key}: UUID = UUID.fromString\(\"([^\"]+)\"\)", app)
+        fw_uuid = re.search(rf"{fw_name} = \"([^\"]+)\"", firmware)
+        assert app_uuid, f"ble_ota_gatt.kt 缺少 {app_key}"
+        assert fw_uuid, f"ota_service.h 缺少 {fw_name}"
+        assert app_uuid.group(1) == fw_uuid.group(1), f"OTA {app_key} 与固件不一致"
+    assert "BLEPermission::WriteEncrypted" in firmware, "ota_service.h 数据特征必须强制加密写入"
+    assert "BLEPermission::ReadEncrypted" in firmware, "ota_service.h 通知特征必须强制加密读取"

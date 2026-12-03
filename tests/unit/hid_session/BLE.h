@@ -3,6 +3,7 @@
 #include "arduino_stubs.h"
 #include <array>
 #include <functional>
+#include <map>
 
 struct TestAddress {
     std::string value;
@@ -23,7 +24,10 @@ struct BLEConnInfo {
 class BLEServer;
 class BLECharacteristic;
 class BLEService;
-struct BLEUUID { explicit BLEUUID(const char*) {} };
+struct BLEUUID {
+    explicit BLEUUID(const char* v = "") : value(v ? v : "") {}
+    std::string value;
+};
 enum BLEProperty { Read = 1, Write = 2, WriteNR = 4, Notify = 8 };
 enum class BLEPermission { ReadEncrypted, WriteEncrypted };
 using portMUX_TYPE = int;
@@ -33,6 +37,7 @@ inline void taskEXIT_CRITICAL(portMUX_TYPE*) {}
 namespace ble_sdk {
 inline BLEConnInfo peer;
 inline std::function<void(BLECharacteristic&, const BLEConnInfo&)> control_write;
+inline std::function<void(BLECharacteristic&, const BLEConnInfo&)> ota_data_write;
 inline std::string control_value;
 inline std::vector<std::string> control_replies;
 inline std::vector<std::array<uint8_t, 5>> mouse_reports;
@@ -55,6 +60,7 @@ inline std::vector<std::array<uint8_t, 7>> touch_reports;
 inline uint32_t min_notify_interval_ms = 0;
 inline uint32_t last_notify_ms = 0;
 inline size_t notify_failures = 0;
+inline std::map<std::string, BLEPermission> characteristic_permissions;
 }
 
 class BLEServer {
@@ -78,10 +84,15 @@ public:
 
 class BLECharacteristic {
 public:
-    explicit BLECharacteristic(uint8_t id = 0) : id_(id) {}
+    explicit BLECharacteristic(uint8_t id = 0, std::string uuid = "")
+        : id_(id), uuid_(std::move(uuid)) {}
     explicit operator bool() const { return true; }
     void onWrite(const decltype(ble_sdk::control_write)& callback) {
-        ble_sdk::control_write = callback;
+        if (uuid_.rfind("b2fe", 0) == 0) {
+            ble_sdk::ota_data_write = callback;
+        } else {
+            ble_sdk::control_write = callback;
+        }
     }
     const uint8_t* getValue(size_t* length) const {
         *length = ble_sdk::control_value.size();
@@ -134,12 +145,16 @@ public:
 
 private:
     uint8_t id_;
+    std::string uuid_;
 };
 
 class BLEService {
 public:
     explicit operator bool() const { return true; }
-    BLECharacteristic createCharacteristic(BLEUUID, int, BLEPermission) { return BLECharacteristic(); }
+    BLECharacteristic createCharacteristic(BLEUUID uuid, int, BLEPermission perm) {
+        ble_sdk::characteristic_permissions[uuid.value] = perm;
+        return BLECharacteristic(0, uuid.value);
+    }
 };
 
 inline BLEService BLEServer::createService(BLEUUID, uint16_t) { return {}; }

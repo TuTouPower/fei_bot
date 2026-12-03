@@ -6,12 +6,14 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.text.InputType
 import android.view.View
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ProgressBar
 import android.widget.RadioGroup
 import android.widget.Spinner
 import android.widget.TextView
@@ -83,6 +85,9 @@ class AgentSettingsActivity : AppCompatActivity() {
     private val restoreBackup = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { requestBackupPassphrase(it, restore = true) }
     }
+    private val pickOtaFirmware = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { importOtaFirmware(it) }
+    }
     private val bluetoothConnectPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -114,6 +119,13 @@ class AgentSettingsActivity : AppCompatActivity() {
         val hidToken = findViewById<EditText>(R.id.etHidToken)
         val peripheralStatus = findViewById<TextView>(R.id.tvPeripheralStatus)
         val wakeSpinner = findViewById<Spinner>(R.id.spinnerWakeWord)
+        val otaFirmwareInfo = findViewById<TextView>(R.id.tvOtaFirmwareInfo)
+        val otaPackageStatus = findViewById<TextView>(R.id.tvOtaPackageStatus)
+        val selectOtaBtn = findViewById<Button>(R.id.btnSelectOtaFirmware)
+        val startOtaBtn = findViewById<Button>(R.id.btnStartOta)
+        val abortOtaBtn = findViewById<Button>(R.id.btnAbortOta)
+        val otaProgressBar = findViewById<ProgressBar>(R.id.pbOtaProgress)
+        val otaProgressText = findViewById<TextView>(R.id.tvOtaProgress)
         val pointerGroup = findViewById<RadioGroup>(R.id.rgBlePointerPolicy)
         val scopeGroup = findViewById<RadioGroup>(R.id.rgScopeMode)
         val announceStepsCheck = findViewById<CheckBox>(R.id.cbAnnounceSteps)
@@ -170,12 +182,45 @@ class AgentSettingsActivity : AppCompatActivity() {
                 wakeSpinner.setSelection(selectedIndex)
             }
             applyWakeButton.isEnabled = snap.connected && wakeWords.isNotEmpty()
+            otaFirmwareInfo.text = when {
+                !snap.connected -> "当前固件：未连接外设"
+                snap.fwVersion.isBlank() -> "当前固件：未知（外设未回报 OTA 信息）"
+                else -> buildString {
+                    append("当前固件：v").append(snap.fwVersion)
+                    if (snap.otaSlot.isNotBlank()) append(" ｜ 分区 ").append(snap.otaSlot)
+                    if (snap.otaState.isNotBlank()) append(" ｜ ").append(snap.otaState)
+                    if (snap.otaRollbackDetected) {
+                        append(" ｜ 已自动回滚（失败槽位：").append(snap.otaLastInvalidSlot ?: "未知").append("）")
+                    }
+                }
+            }
         }
         renderPeripheral()
 
+        fun renderOta() {
+            val otaSnap = StandaloneAgentHost.otaState.value
+            val peripheral = StandaloneAgentHost.peripheralState.value
+            otaPackageStatus.text = otaSnap.selectedSummary
+            selectOtaBtn.isEnabled = !otaSnap.active
+            startOtaBtn.isEnabled = !otaSnap.active && otaSnap.selectedImage != null && peripheral.connected
+            abortOtaBtn.isEnabled = otaSnap.active
+            otaProgressBar.visibility = if (otaSnap.active || otaSnap.progressPercent > 0) View.VISIBLE else View.GONE
+            otaProgressBar.progress = otaSnap.progressPercent
+            otaProgressText.text = otaSnap.errorMessage?.let { "错误：$it" } ?: otaSnap.statusMessage
+        }
+        renderOta()
+
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                StandaloneAgentHost.peripheralState.collect { renderPeripheral() }
+                launch {
+                    StandaloneAgentHost.peripheralState.collect {
+                        renderPeripheral()
+                        renderOta()
+                    }
+                }
+                launch {
+                    StandaloneAgentHost.otaState.collect { renderOta() }
+                }
             }
         }
 
@@ -235,6 +280,15 @@ class AgentSettingsActivity : AppCompatActivity() {
                 status.text = if (ok) "已切换板载唤醒词：$selectedWord" else "外设未连接或切换唤醒词失败"
             }
         }
+
+        bindOtaControls(
+            hidToken = hidToken,
+            otaProgressText = otaProgressText,
+            status = status,
+            selectOtaBtn = selectOtaBtn,
+            startOtaBtn = startOtaBtn,
+            abortOtaBtn = abortOtaBtn,
+        )
 
         saveButton.setOnClickListener {
             val steps = maxSteps.text.toString().toIntOrNull() ?: AgentConfig.DEFAULT_MAX_STEPS
@@ -348,6 +402,69 @@ class AgentSettingsActivity : AppCompatActivity() {
         }
         dialog.setOnDismissListener { input.text.clear() }
         dialog.show()
+    }
+
+    private fun bindOtaControls(
+        hidToken: EditText,
+        otaProgressText: TextView,
+        status: TextView,
+        selectOtaBtn: Button,
+        startOtaBtn: Button,
+        abortOtaBtn: Button,
+    ) {
+        selectOtaBtn.setOnClickListener {
+            pickOtaFirmware.launch(arrayOf("application/octet-stream", "*/*"))
+        }
+
+        startOtaBtn.setOnClickListener {
+            val token = hidToken.text.toString().trim().ifEmpty {
+                StandaloneAgentHost.activeHidToken()
+            }
+            if (token.isEmpty()) {
+                val msg = "请先填写外设鉴权口令（HID Token）"
+                otaProgressText.text = msg
+                status.text = msg
+                return@setOnClickListener
+            }
+            StandaloneAgentHost.startOtaUpgrade(applicationContext, token)
+        }
+
+        abortOtaBtn.setOnClickListener {
+            StandaloneAgentHost.abortOtaUpgrade()
+        }
+    }
+
+    internal fun importOtaFirmware(uri: Uri) {
+        val displayName = resolveFileName(uri)
+        lifecycleScope.launch {
+            withContext(Dispatchers.IO) {
+                val opened = runCatching { contentResolver.openInputStream(uri) }
+                val stream = opened.getOrNull()
+                if (opened.isFailure || stream == null) {
+                    val detail = opened.exceptionOrNull()?.message ?: "文件流不可用"
+                    StandaloneAgentHost.reportOtaSelectionError("无法读取所选固件文件（$displayName：$detail）")
+                } else {
+                    stream.use { input ->
+                        StandaloneAgentHost.selectOtaFirmware(displayName, input)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun resolveFileName(uri: Uri): String {
+        runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        val name = cursor.getString(idx)
+                        if (!name.isNullOrBlank()) return name
+                    }
+                }
+            }
+        }
+        return uri.lastPathSegment ?: "firmware.bin"
     }
 
     private fun readBackup(uri: Uri): String {

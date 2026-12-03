@@ -64,8 +64,8 @@ internal object BleVoiceGatt {
         gatt: BluetoothGatt,
         characteristic: BluetoothGattCharacteristic,
         value: ByteArray,
+        writeType: Int = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT,
     ): Boolean {
-        val writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
         return if (Build.VERSION.SDK_INT >= 33) {
             gatt.writeCharacteristic(characteristic, value, writeType) == BluetoothStatusCodes.SUCCESS
         } else {

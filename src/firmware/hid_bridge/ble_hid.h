@@ -188,6 +188,13 @@ public:
     }
   }
 
+  void disconnectOwner() {
+    const uint32_t handle = peer_.load();
+    if (handle != NO_PEER) {
+      server_.disconnect(static_cast<uint16_t>(handle));
+    }
+  }
+
   bool ready() const {
     const uint32_t handle = peer_.load();
     return armedEpoch_ == epoch_.load() && linkReady(handle);

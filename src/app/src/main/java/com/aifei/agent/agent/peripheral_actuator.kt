@@ -83,6 +83,11 @@ internal data class PeripheralStatusSnapshot(
     val activeWakeWord: String = "",
     val wakeCatalogError: String? = null,
     val lastError: String? = null,
+    val fwVersion: String = "",
+    val otaSlot: String = "",
+    val otaState: String = "",
+    val otaRollbackDetected: Boolean = false,
+    val otaLastInvalidSlot: String? = null,
 )
 
 /** 端侧任务执行器：将 LocalAgentRuntime 动作绑定到纯鼠标 PointerExecutor、免键盘 TextInputRouter 与全局急停。 */

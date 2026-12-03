@@ -104,6 +104,8 @@ class BleGattTransport(
     @Volatile private var connectedDevice: PeripheralIdentity? = null
     @Volatile private var writeCharacteristic: BluetoothGattCharacteristic? = null
     @Volatile private var voiceControlCharacteristic: BluetoothGattCharacteristic? = null
+    @Volatile private var otaDataCharacteristic: BluetoothGattCharacteristic? = null
+    @Volatile private var otaNotifyCharacteristic: BluetoothGattCharacteristic? = null
     @Volatile private var mtu = BleControlGatt.DEFAULT_MTU
     @Volatile private var writeStatus = BluetoothGatt.GATT_FAILURE
     private val commandLock = Any()
@@ -112,8 +114,10 @@ class BleGattTransport(
     private val commandEpoch = AtomicInteger()
     @Volatile private var commandReply: ReplySlot? = null
     @Volatile private var emergencyReply: ReplySlot? = null
+    private val otaNotifyQueue = LinkedBlockingQueue<String>(32)
     private val connected = AtomicBoolean(false)
     private val serviceDiscoveryStarted = AtomicBoolean(false)
+    private val serviceCacheRefreshed = AtomicBoolean(false)
     @Volatile private var writeAck = CountDownLatch(1)
     @Volatile private var ready = CountDownLatch(1)
 
@@ -141,6 +145,7 @@ class BleGattTransport(
         commandEpoch.incrementAndGet()
         commandReply?.lines?.offer("")
         emergencyReply?.lines?.offer("")
+        otaNotifyQueue.offer("")
     }
 
     private val callback = object : BluetoothGattCallback() {
@@ -176,6 +181,14 @@ class BleGattTransport(
                 ready.countDown()
                 return
             }
+            if (gatt.getService(BleOtaGatt.SERVICE_UUID) == null &&
+                serviceCacheRefreshed.compareAndSet(false, true) &&
+                refreshGattCache(gatt) &&
+                gatt.discoverServices()
+            ) {
+                android.util.Log.i("BleGattTransport", "Refreshed GATT cache for OTA service discovery")
+                return
+            }
             val characteristic = gatt.getService(BleControlGatt.SERVICE_UUID)
                 ?.getCharacteristic(BleControlGatt.WRITE_UUID)
             val descriptor = characteristic?.getDescriptor(BleControlGatt.CCCD_UUID)
@@ -198,12 +211,27 @@ class BleGattTransport(
                         return
                     }
                     writeCharacteristic = descriptor.characteristic
-                    if (!subscribeVoiceIfPresent(gatt)) {
+                    if (!subscribeVoiceIfPresent(gatt) && !subscribeOtaIfPresent(gatt)) {
                         connected.set(true)
                         ready.countDown()
                     }
                 }
                 BleVoiceGatt.AUDIO_UUID -> {
+                    if (!subscribeOtaIfPresent(gatt)) {
+                        connected.set(true)
+                        ready.countDown()
+                    }
+                }
+                BleOtaGatt.NOTIFY_UUID -> {
+                    android.util.Log.i("BleGattTransport", "OTA notify CCCD write status=$status")
+                    if (status == BluetoothGatt.GATT_SUCCESS) {
+                        val otaSvc = gatt.getService(BleOtaGatt.SERVICE_UUID)
+                        otaDataCharacteristic = otaSvc?.getCharacteristic(BleOtaGatt.DATA_UUID)
+                        otaNotifyCharacteristic = descriptor.characteristic
+                    } else {
+                        otaDataCharacteristic = null
+                        otaNotifyCharacteristic = null
+                    }
                     connected.set(true)
                     ready.countDown()
                 }
@@ -221,6 +249,40 @@ class BleGattTransport(
             )
         }
 
+        private fun subscribeOtaIfPresent(gatt: BluetoothGatt): Boolean {
+            otaDataCharacteristic = null
+            otaNotifyCharacteristic = null
+            val otaSvc = gatt.getService(BleOtaGatt.SERVICE_UUID) ?: run {
+                android.util.Log.w("BleGattTransport", "OTA service unavailable services=${gatt.services.map { it.uuid }}")
+                return false
+            }
+            otaSvc.getCharacteristic(BleOtaGatt.DATA_UUID) ?: run {
+                android.util.Log.w("BleGattTransport", "OTA DATA_UUID missing")
+                return false
+            }
+            val notifyChar = otaSvc.getCharacteristic(BleOtaGatt.NOTIFY_UUID) ?: run {
+                android.util.Log.w("BleGattTransport", "OTA NOTIFY_UUID missing")
+                return false
+            }
+            val cccd = notifyChar.getDescriptor(BleControlGatt.CCCD_UUID) ?: run {
+                android.util.Log.w("BleGattTransport", "OTA NOTIFY CCCD missing")
+                return false
+            }
+            if (!gatt.setCharacteristicNotification(notifyChar, true)) {
+                android.util.Log.w("BleGattTransport", "setCharacteristicNotification failed for OTA NOTIFY")
+                return false
+            }
+            val started = BleVoiceGatt.writeDescriptorCompat(
+                gatt, cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            )
+            if (!started) android.util.Log.w("BleGattTransport", "writeDescriptorCompat failed for OTA NOTIFY")
+            return started
+        }
+
+        private fun refreshGattCache(gatt: BluetoothGatt): Boolean = runCatching {
+            (gatt.javaClass.getMethod("refresh").invoke(gatt) as? Boolean) == true
+        }.getOrDefault(false)
+
         override fun onCharacteristicWrite(
             gatt: BluetoothGatt?,
             characteristic: BluetoothGattCharacteristic?,
@@ -228,12 +290,15 @@ class BleGattTransport(
         ) {
             val uuid = characteristic?.uuid
             if (gatt == null || gatt !== this@BleGattTransport.gatt ||
-                (uuid != BleControlGatt.WRITE_UUID && uuid != BleVoiceGatt.CONTROL_UUID)
+                (uuid != BleControlGatt.WRITE_UUID &&
+                    uuid != BleVoiceGatt.CONTROL_UUID &&
+                    uuid != BleOtaGatt.DATA_UUID)
             ) return
             writeStatus = status
             writeAck.countDown()
         }
 
+        @Suppress("DEPRECATION")
         override fun onCharacteristicChanged(
             gatt: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic,
@@ -242,6 +307,7 @@ class BleGattTransport(
             when (characteristic.uuid) {
                 BleControlGatt.WRITE_UUID -> characteristic.value?.let { offerReply(String(it, StandardCharsets.UTF_8).trim()) }
                 BleVoiceGatt.AUDIO_UUID -> characteristic.value?.let { onAudioPacket?.invoke(it) }
+                BleOtaGatt.NOTIFY_UUID -> characteristic.value?.let { otaNotifyQueue.offer(String(it, StandardCharsets.UTF_8).trim()) }
             }
         }
 
@@ -254,14 +320,17 @@ class BleGattTransport(
             when (characteristic.uuid) {
                 BleControlGatt.WRITE_UUID -> offerReply(String(value, StandardCharsets.UTF_8).trim())
                 BleVoiceGatt.AUDIO_UUID -> onAudioPacket?.invoke(value)
+                BleOtaGatt.NOTIFY_UUID -> otaNotifyQueue.offer(String(value, StandardCharsets.UTF_8).trim())
             }
         }
     }
 
     fun connect(device: BluetoothDevice): Boolean {
         close()
+        otaNotifyQueue.clear()
         ready = CountDownLatch(1)
         serviceDiscoveryStarted.set(false)
+        serviceCacheRefreshed.set(false)
         connectedDevice = PeripheralIdentity(address = device.address, name = device.name)
         gatt = device.connectGatt(context, false, callback)
         val ok = try {
@@ -378,6 +447,51 @@ class BleGattTransport(
         ok && writeStatus == BluetoothGatt.GATT_SUCCESS
     }
 
+    internal fun hasOtaService(): Boolean =
+        otaDataCharacteristic != null && otaNotifyCharacteristic != null
+
+    internal fun otaMaxPayloadBytes(): Int =
+        (mtu - BleControlGatt.ATT_HEADER_BYTES - BleOtaGatt.PACKET_HEADER_BYTES)
+            .coerceAtMost(BleOtaGatt.MAX_CHUNK_PAYLOAD)
+
+    internal fun drainOtaNotifications() {
+        otaNotifyQueue.clear()
+    }
+
+    internal fun pollOtaNotify(timeoutMs: Long): String {
+        if (!connected.get()) throw HidLinkException("GATT 链路已断开")
+        val msg = otaNotifyQueue.poll(timeoutMs, TimeUnit.MILLISECONDS)
+        if (msg == null) {
+            if (!connected.get()) throw HidLinkException("GATT 链路已断开")
+            throw HidLinkException("OTA 确认超时")
+        }
+        if (msg.isEmpty() || !connected.get()) throw HidLinkException("GATT 链路已断开")
+        return msg
+    }
+
+    internal fun writeOtaChunk(packet: ByteArray, withResponse: Boolean) = synchronized(attWriteLock) {
+        val connection = gatt ?: throw HidLinkException("GATT 链路未连接")
+        val chr = otaDataCharacteristic ?: throw HidLinkException("外设固件不支持 BLE OTA 服务")
+        if (!connected.get() || connection !== gatt) throw HidLinkException("GATT 链路已断开")
+        val maxBytes = mtu - BleControlGatt.ATT_HEADER_BYTES
+        if (packet.size > maxBytes) throw HidLinkException("OTA 分块超过链路 MTU ($maxBytes 字节)")
+        writeStatus = BluetoothGatt.GATT_FAILURE
+        writeAck = CountDownLatch(1)
+        val writeType = if (withResponse) {
+            BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        } else {
+            BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+        }
+        val started = BleVoiceGatt.writeCharacteristicCompat(connection, chr, packet, writeType)
+        if (!started) throw HidLinkException("OTA 分块写入未启动")
+        if (!writeAck.await(BleControlGatt.REPLY_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+            throw HidLinkException("OTA 分块写入超时")
+        }
+        if (writeStatus != BluetoothGatt.GATT_SUCCESS) {
+            throw HidLinkException("OTA 分块写入失败（状态 $writeStatus）")
+        }
+    }
+
     override fun state(): LinkState =
         if (connected.get() && writeCharacteristic != null) LinkState.CONNECTED else LinkState.DISCONNECTED
 
@@ -388,6 +502,8 @@ class BleGattTransport(
         connectedDevice = null
         writeCharacteristic = null
         voiceControlCharacteristic = null
+        otaDataCharacteristic = null
+        otaNotifyCharacteristic = null
         mtu = BleControlGatt.DEFAULT_MTU
         ready.countDown()
         writeStatus = BluetoothGatt.GATT_FAILURE

@@ -34,8 +34,13 @@ def session_probe(tmp_path_factory, request):
         "ble_hid.h",
         "dual_hid.h",
         "gatt_control.h",
+        "ota_session.h",
+        "ota_service.h",
     ):
         shutil.copyfile(FIRMWARE / filename, directory / filename)
+    stubs_dir = Path(__file__).with_name("firmware_stubs")
+    for ota_stub in ("esp_ota_ops.h", "esp_system.h"):
+        shutil.copyfile(stubs_dir / ota_stub, directory / ota_stub)
     (directory / "Preferences.h").write_text('#include "arduino_stubs.h"\n')
     (directory / "freertos").mkdir()
     for header in ("FreeRTOS.h", "portmacro.h"):

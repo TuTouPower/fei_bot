@@ -119,4 +119,15 @@ python3 tests/e2e/test_testapp.py
 |合一固件构建|首次 `./src/firmware/build.sh --download-models`，之后 `./src/firmware/build.sh` 离线打包。需要 `arduino-cli` 和 `esp32:esp32@4.0.0`|
 |双模逻辑单测|`pytest tests/unit/test_firmware_dual_mode.py` 用 native probe 验证路径选择、绝对指令门控、GATT 会话鉴权/长度/参数校验与断链/超时/接管释放|
 |语音与唤醒单测|`pytest tests/unit/test_firmware_audio.py tests/unit/test_firmware_wake.py tests/unit/test_wake_model_package.py -q`|
+|BLE OTA 升级单测|`pytest tests/unit/test_firmware_ota.py tests/unit/test_ble_gatt_uuid_contract.py -q` 与 `./src/gradlew -p src :app:testDebugUnitTest --tests "*.BleOtaTest" --tests "*.OtaSettingsUiTest"`|
 |真机回归|`python3 tests/e2e/test_testapp.py`（确定性回归，覆盖范围见 `blackbox_verify`）与 `python3 tests/e2e/run_regression.py --mode all`（多步长任务/纯视觉，需解锁设备）|
+
+## BLE OTA 无线升级与回滚验收
+
+- 离线单测由 `tests/unit/test_firmware_ota.py` 覆盖镜像头、字节长度/分块越界、乱序偏移、SHA-256 核验、中断取消、命令互斥与双分区/NVS 保护，由 `BleOtaTest` / `OtaSettingsUiTest` 覆盖手机端 `OtaImageValidator` 校验、窗口确认重传、取消与回滚 UI 反馈、升级与本地任务互斥。
+- 真机无线升级验收流程（魅族 20 + ESP32-S3 N16R8，仅依赖电源或充电口且无需电脑）：
+    1. 先经串口使用 `scripts/firmware_flash.py backup` + `verify-backup` 保留 16 MiB 完整备份并确保板载已有 `v0.4.0` 以上支持 OTA 的合一固件。
+    2. 打开取屏 App「端侧 Agent 设置」并连接已配对的 `AI Fei Bluetooth HID`，核验显示当前固件版本号、活动槽位（`app0`）与 `valid` 状态。
+    3. 选中损坏/不合法 `.bin` 文件，确认本地校验拦截（头部非法、芯片 ID 不符、体积超限或完整度错误被固件 `ota_end` 拒收）且不切换启动槽位。
+    4. 选中新版本合一应用镜像（如 `hid_bridge_v0.4.1.bin`），点按「开始无线升级」：核验实时百分比进度（约 39.8 KiB/s、1.2 MB 约 30 s 内完成），升级中点按「中止升级」可在数秒内发送 `ota_abort` 安全取消；完整跑完后外设切换 `app1` 重启、手机自动回连并在新镜像自检通过后展示新版本号与 `app1 | valid`，原有蓝牙配对及 13 套 WakeNet9 唤醒词完好保留。
+    5. 演练回滚：向非活跃槽位下发自检失败的测试镜像，外设重启后自检触发 `esp_ota_mark_app_invalid_rollback_and_reboot()` 自动切回上一健康分区，手机回连后界面显式提示已自动回滚及失败槽位名称。

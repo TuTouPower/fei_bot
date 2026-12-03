@@ -182,8 +182,10 @@ inline constexpr auto KeyboardLayout_en_US = [] {
 inline void log_e(const char*) {}
 struct Preferences {
     bool begin(const char*, bool) { return true; }
+    bool isKey(const char*) const { return false; }
     String getString(const char*) const { return phone; }
     size_t putString(const char*, const String& value) { phone = value; return phone.length(); }
+    bool remove(const char*) { return false; }
     static inline String phone;
 };
 

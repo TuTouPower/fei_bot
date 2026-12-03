@@ -52,6 +52,7 @@ class VoiceService {
   void request(int index) { request_.store(index); }
   int takeResult() { return result_.exchange(-1); }
   bool initialized() const { return initialized_.load(); }
+  void setOtaBusy(bool busy) { otaBusy_.store(busy); }
 
  private:
   using WakeChange = aifei::audio::WakeChange;
@@ -305,6 +306,12 @@ class VoiceService {
                static_cast<bool>(audio_.notify(handle, data, length));
       };
       syncLink(state, link, subscription, ready, send);
+      if (otaBusy_.load()) {
+        state.stream.abort();
+        state.used = 0;
+        delay(5);
+        continue;
+      }
       applyControls(state, prefs, storageReady, link, ready, micReady, send);
       pollButton(state, ready, micReady, send);
 
@@ -328,5 +335,6 @@ class VoiceService {
   std::atomic<int> request_{-1};
   std::atomic<int> result_{-1};
   std::atomic<bool> initialized_{false};
+  std::atomic<bool> otaBusy_{false};
   int16_t wakeSamples_[kMaxWakeSamples];
 };

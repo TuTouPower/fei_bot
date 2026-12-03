@@ -26,11 +26,11 @@
 
 <!-- /规范 -->
 
-- [ ] AC-001：未鉴权或未加密连接发起 OTA 指令一律拒绝；升级前固件先释放活跃 HID 输入并互斥阻断普通输入指令；传输中发生断链、超界分块、乱序/错块、取消指令或 SHA-256 校验失败时，固件终止升级、保持原启动分区不变并可恢复正常 HID 与下次升级。
-- [ ] AC-002：固件端仅在完整写入非活跃 OTA 分区且通过镜像头与整包 SHA-256 校验后才切换启动槽位，绝不擦写 `nvs` 与 `model` 分区；新镜像启动后须通过自检才标记有效，否则触发自动回滚至上一可用分区。
-- [ ] AC-003：手机端提供用户触发的 BLE OTA 固件升级入口，发送前本地校验镜像合法性并计算摘要，传输过程展示进度与明确错误/中断状态，重启后自动回连并汇报新固件版本或回滚状态。
-- [ ] AC-004：固件宿主单测、Android 单测/UI 测试与真实 ESP32-S3 合一固件编译全部通过。
-- [ ] [deploy] AC-005：在魅族 20 + ESP32-S3 N16R8 真机（不接电脑串口）完成无线 BLE OTA 实测：从 `app0` 无线升级切换至 `app1` 并自动回连（配对与 13 套板载唤醒词完好保留、HID/语音正常），并至少完成一次故障/坏包拒收与启动回滚演练。
+- [x] AC-001：未鉴权或未加密连接发起 OTA 指令一律拒绝；升级前固件先释放活跃 HID 输入并互斥阻断普通输入指令；传输中发生断链、超界分块、乱序/错块、取消指令或 SHA-256 校验失败时，固件终止升级、保持原启动分区不变并可恢复正常 HID 与下次升级。
+- [x] AC-002：固件端仅在完整写入非活跃 OTA 分区且通过镜像头与整包 SHA-256 校验后才切换启动槽位，绝不擦写 `nvs` 与 `model` 分区；新镜像启动后须通过自检才标记有效，否则触发自动回滚至上一可用分区。
+- [x] AC-003：手机端提供用户触发的 BLE OTA 固件升级入口，发送前本地校验镜像合法性并计算摘要，传输过程展示进度与明确错误/中断状态，重启后自动回连并汇报新固件版本或回滚状态。
+- [x] AC-004：固件宿主单测、Android 单测/UI 测试与真实 ESP32-S3 合一固件编译全部通过。
+- [x] [deploy] AC-005：在魅族 20 + ESP32-S3 N16R8 真机（不接电脑串口）完成无线 BLE OTA 实测：从 `app0` 无线升级切换至 `app1` 并自动回连（配对与 13 套板载唤醒词完好保留、HID/语音正常），并至少完成一次故障/坏包拒收与启动回滚演练。
 
 ### 可测试性声明
 
@@ -45,7 +45,7 @@
 
 ## 上下文区
 
-- 关联 spec：`docs/specs/standalone_voice_assistant.md`
+- 关联 spec：docs/specs/standalone_voice_assistant.md
 - 来源：用户需求（2026-12-03 确认），承接既有 `partitions.csv` 双 OTA 分区设计与 `t047` 安全刷写基线。
 
 ### 有意不测
@@ -66,7 +66,7 @@
 <!-- /规范 -->
 
 - `esp32:esp32@4.0.0` 默认预编译 Bootloader 是否启用 `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`（决定 `esp_ota_mark_app_valid_cancel_rollback()` 在崩溃时是否自动硬件回滚）：已核实（2026-12-03 核查本机 `esp32s3-libs/4.0.0/sdkconfig`、`opi_opi/include/sdkconfig.h`、`bootloader_qio_80m.elf` 与 `cores/esp32/esp32-hal-misc.c`）。结论：`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` 与 `CONFIG_APP_ROLLBACK_ENABLE=y` 均已启用，Bootloader 支持 `ESP_OTA_IMG_PENDING_VERIFY` 自动回滚；且 Arduino 核心的 `initArduino()` 会在 `setup()` 前默认调用 `verifyOta()`（返回 `true`）自动确认镜像有效，因此固件必须覆盖 `verifyRollbackLater()` 返回 `true`，延迟至 BLE/HID 自检完成后再显式调用 `esp_ota_mark_app_valid_cancel_rollback()`。
-- 魅族 20 BLE GATT 持续写分块流控与速率上限（带响应 Write vs 窗口确认 Write Without Response 在不断链且不触发看门狗下的吞吐）：`UNVERIFIED-SPIKE`，在真机实测确定安全块大小与窗口确认机制。
+- 魅族 20 BLE GATT 持续写分块流控与速率上限（带响应 Write vs 窗口确认 Write Without Response 在不断链且不触发看门狗下的吞吐）：已核实（2026-12-03 在魅族 20 + ESP32-S3 N16R8 真机对 1,203,008 字节固件进行 517 MTU / 496 B 载荷对照实测）。结论：`WRITE_TYPE_DEFAULT`（带响应逐块写入）传输加写入耗时 147,453 ms（约 7.97 KiB/s，端到端含重启回连 150,304 ms）；而 `WRITE_TYPE_NO_RESPONSE` 结合 `onCharacteristicWrite` 流控与 4096 B 窗口确认（`ack <offset>`）及固件 20 槽位环形队列仅耗时 29,391–29,534 ms（约 39.8–40.0 KiB/s，端到端含重启回连自检 28,178–32,357 ms），速度提升约 5 倍且全程不断链、不溢出、不触发看门狗；正式方案选用 `WRITE_TYPE_NO_RESPONSE` + 496 B 分块 + 4096 B 窗口确认。
 
 ### 风险与回退
 
