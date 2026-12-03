@@ -4,6 +4,7 @@
     <string name="accessibility_service_description">在开启共享后，截图并加密发送到配对的接收端。</string>
     <string name="import_pairing">导入配对文件</string>
     <string name="enable_capture">开启取屏权限</string>
+    <string name="start_standalone_standby">开启独立待命（闭眼休眠）</string>
     <string name="start_sharing">开始共享画面</string>
     <string name="not_sharing">未共享</string>
     <string name="agent_settings">端侧 Agent 设置</string>

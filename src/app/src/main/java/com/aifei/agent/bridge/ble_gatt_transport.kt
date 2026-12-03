@@ -240,9 +240,13 @@ class BleGattTransport(
         ready = CountDownLatch(1)
         serviceDiscoveryStarted.set(false)
         gatt = device.connectGatt(context, false, callback)
-        if (gatt != null && ready.await(BleControlGatt.CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS) && connected.get()) {
-            return true
+        val ok = try {
+            gatt != null && ready.await(BleControlGatt.CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS) && connected.get()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
         }
+        if (ok) return true
         close()
         return false
     }

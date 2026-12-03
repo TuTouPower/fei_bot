@@ -71,14 +71,15 @@ python3 tests/e2e/test_testapp.py
 5. 纯鼠标默认模式与屏幕软键盘共存验收：在魅族 20 清除旧蓝牙配对缓存后重新配对默认固件（`ENABLE_KEYBOARD=0`），保持蓝牙「输入设备」开关开启，确认 `status.keyboard=false`、`type`/`key` 立即返回 `err keyboard disabled`、指针移动/点击/长按/拖动/滚轮及 `back`/`homescreen` 正常，且系统搜索框聚焦时搜狗完整软键盘正常弹出、无「Shift + 空格」外接实体键盘提示条。
 6. 蓝牙无线绝对触控探测与落点验收（`t040`）：断开手机 USB 数据线，仅通过蓝牙连接已烧录合一固件的 ESP32-S3，核验 `dumpsys input` 同时枚举外接直驱 `TOUCH_SCREEN`（`INPUT_PROP_DIRECT`，`ABS_MT_SLOT 0..1`）与 `Cursor Input Mapper` 且 `mGlobalConfiguration` 保持 `-keyb/v/h`；通过调试广播触发 `AndroidBleAbsProbe` 与 `PointerExecutor`，确认首轮探测返回 `supported` 并落盘偏好；依次在 `TestInputProbeActivity`（验证三次直点、长按与纯水平滑动均为 `SOURCE_TOUCHSCREEN/TOOL_TYPE_FINGER` 且落点误差 `<= 1 px`、无鼠标箭头）、`TestCanvasActivity`（斜向画线与清空按钮直点）、`TestFormActivity`（直点打开表单与提交）与 `TestWebActivity`（直点网页按钮与滑动）完成验收；随后下发 `ble_mode rel` 验证 `status.mode=ble_rel`、绝对指令被拒且相对 `move` 正常，再切回 `ble_mode abs` 并通过调试广播在 5 秒长按期间触发 `reset`，核验立即抬起且手势回报中断。若在不兼容 ROM 上探测返回不支持，则验证自动切 `ble_mode rel` 并经相对鼠标路径完成同一组点击滑动。
 
-## 唤醒自愈真机验收
+## 唤醒自愈与独立待命按需取屏真机验收
 
-设备占用时本用例不跑，登记 pending，待设备空闲后补验；离线侧以 `:app:testDebugUnitTest` 覆盖 Intent 路由、自愈判定与通知停止状态机。
+设备占用时本用例不跑，登记 pending，待设备空闲后补验；离线侧以 `:app:testDebugUnitTest` 覆盖 Intent 路由、自愈判定、免电脑独立待命状态机、空闲零截图门控、按需取帧冷却退避与通知停止/急停状态机。
 
-1. `adb shell pm grant com.aifei.agent android.permission.WRITE_SECURE_SETTINGS`，确认无障碍服务已开启并完成 Mac 配对。
-2. 将 App 从最近任务划掉或执行 `adb shell am force-stop com.aifei.agent`，贴近 `NTAG215` 标签拉起；`adb shell dumpsys accessibility` 应显示 `AiFeiAccessibilityService` 已绑定，App 自动进入待命并退回桌面，测试组件可立即取得最新帧。
-3. 重复清理后插拔 ESP32 USB 设备（VID `12346`）拉起，核验同样的自愈绑定与后台待命；若 Flyme「强行停止」态屏蔽 USB 广播，按 NFC 主通道回退并记录。
-4. 熄屏/锁屏后确认取帧暂停但共享未停止，解锁后恢复上送；点按通知「暂停/停止待命」确认会话释放、前台通知消失。
+1. `adb shell pm grant com.aifei.agent android.permission.WRITE_SECURE_SETTINGS`，确认无障碍服务已开启并在「端侧 Agent 设置」填好本地多模态模型配置与外设口令（无需导入电脑配对文件，不启动 `screen_receiver.py`）。
+2. 将 App 从最近任务划掉或执行 `adb shell am force-stop com.aifei.agent`，贴近 `NTAG215` 标签拉起；`adb shell dumpsys accessibility` 应显示 `AiFeiAccessibilityService` 已绑定，App 自动进入 `StandbyMode.STANDALONE` 并退回后台，通知栏显示「暂停/停止待命」与「急停释放」。
+3. 静置独立待命 60 秒，确认 `onDemandCaptures` 保持为 `0`（零周期性截图）；随后发起多步含中文输入的任务，核验外设真实完成应用拉起、点击、免键盘中文上屏与滑动，任务结束或急停后 `onDemandCaptures` 不再增长。
+4. 在长按或执行中点按通知栏/设置页「急停释放」，核验在途请求取消且外设 1 秒内收到 `reset` 并中止手势；点按「暂停/停止待命」确认会话释放、前台通知消失。
+5. 重复清理后插拔 ESP32 USB 设备（VID `12346`）拉起，核验同样的自愈绑定与后台待命；若 Flyme「强行停止」态屏蔽 USB 广播，按 NFC 主通道回退并记录。
 
 ## BLE 桥接与中文输入真机验收
 

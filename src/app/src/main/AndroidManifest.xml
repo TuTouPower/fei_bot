@@ -18,6 +18,13 @@
     <uses-feature android:name="android.hardware.nfc" android:required="false" />
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
 
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
@@ -75,6 +82,10 @@
 
         <receiver
             android:name=".service.StopSharingReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".service.HardStopReceiver"
             android:exported="false" />
 
         <activity

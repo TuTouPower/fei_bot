@@ -1,0 +1,17 @@
+{
+  "tid": "t041",
+  "attempt": 1,
+  "execution_id": "307009dfd23f45d08808a6c81cc36c1e",
+  "status": "done",
+  "branch": "t041_app_standalone_ondemand_capture",
+  "base_sha": "e8e8a93f93f8823d4de4cbf55cf92686960966fc",
+  "spec_source_sha": "e8e8a93f93f8823d4de4cbf55cf92686960966fc",
+  "tests": "`py_compile` 通过；`pytest tests/unit -q` 455/455 通过；Gradle `:app:testDebugUnitTest`（176 tests）/`:testapp:testDebugUnitTest`（19 tests）/`:testapp:processReleaseMainManifest`/`assembleDebug`/`lintDebug` 全部通过；模板契约 393 passed / 1 skipped",
+  "blackbox": "魅族 20 真机 `python3 tests/e2e/test_testapp.py` 11/11 通过；脱离电脑（无配对文件、无 `screen_receiver.py`）独立待命静置 62 秒及复测均保持 `captures=0 -> 0`、蓝牙连接 ESP32（`ble_abs`, 13 唤醒词）执行 7 步中文任务完成且 `etName=\"你好，独立助手\"`、结束后恢复零截图休眠（`15 -> 15`）、`HardStopReceiver` 42ms 中止 5 秒长按并释放按键",
+  "review": "双轴独立复审 Round 3 均 PASS（`reviewed_scope: 19137c59ca317a7d`，代码轴 0 finding、测试轴 0 blocking / 1 minor 挂账 `p036`，AC-001..AC-004 全部 `TICK-VALID`）",
+  "review_scope": "19137c59ca317a7d",
+  "pending": [],
+  "findings": [
+    "d005"
+  ]
+}

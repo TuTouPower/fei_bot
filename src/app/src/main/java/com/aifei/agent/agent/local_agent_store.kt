@@ -24,6 +24,8 @@ internal class LocalAgentStore(
         vlmBaseUrl = prefs.getString(VLM_BASE_URL, "").orEmpty(),
         vlmApiKey = secrets.read(VLM_KEY).orEmpty(),
         vlmModel = prefs.getString(VLM_MODEL, "").orEmpty(),
+        hidToken = secrets.read(HID_TOKEN).orEmpty(),
+        wakeWord = prefs.getString(WAKE_WORD, "").orEmpty(),
         maxSteps = prefs.getInt(MAX_STEPS, AgentConfig.DEFAULT_MAX_STEPS),
         stuckThreshold = prefs.getInt(STUCK_THRESHOLD, AgentConfig.DEFAULT_STUCK_THRESHOLD),
         maxHistory = prefs.getInt(MAX_HISTORY, AgentConfig.DEFAULT_MAX_HISTORY),
@@ -34,11 +36,13 @@ internal class LocalAgentStore(
     fun saveConfig(config: AgentConfig) {
         secrets.write(ASR_KEY, config.asrApiKey)
         secrets.write(VLM_KEY, config.vlmApiKey)
+        secrets.write(HID_TOKEN, config.hidToken)
         prefs.edit()
             .putString(ASR_BASE_URL, config.asrBaseUrl)
             .putString(ASR_MODEL, config.asrModel)
             .putString(VLM_BASE_URL, config.vlmBaseUrl)
             .putString(VLM_MODEL, config.vlmModel)
+            .putString(WAKE_WORD, config.wakeWord)
             .putInt(MAX_STEPS, config.maxSteps)
             .putInt(STUCK_THRESHOLD, config.stuckThreshold)
             .putInt(MAX_HISTORY, config.maxHistory)
@@ -123,6 +127,8 @@ internal class LocalAgentStore(
         const val VLM_BASE_URL = "vlm_base_url"
         const val VLM_KEY = "vlm_api_key"
         const val VLM_MODEL = "vlm_model"
+        const val HID_TOKEN = "hid_token"
+        const val WAKE_WORD = "wake_word"
         const val MAX_STEPS = "max_steps"
         const val STUCK_THRESHOLD = "stuck_threshold"
         const val MAX_HISTORY = "max_history"

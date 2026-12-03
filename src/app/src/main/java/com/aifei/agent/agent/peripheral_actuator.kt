@@ -1,0 +1,127 @@
+package com.aifei.agent.agent
+
+import com.aifei.agent.bridge.BleHidClient
+import com.aifei.agent.bridge.HidLinkException
+import com.aifei.agent.bridge.HidMode
+import com.aifei.agent.executor.ExecutorAborted
+import com.aifei.agent.executor.PointerExecutor
+import com.aifei.agent.input.TextInputException
+import com.aifei.agent.input.TextInputRouter
+
+/** 外设连接与板载唤醒词状态快照，供设置页与主界面观察。 */
+internal data class PeripheralStatusSnapshot(
+    val connected: Boolean = false,
+    val linkSummary: String = "外设未连接",
+    val mode: HidMode = HidMode.UNKNOWN,
+    val wakeWords: List<String> = DEFAULT_WAKE_WORDS,
+    val activeWakeWord: String = DEFAULT_WAKE_WORDS.first(),
+    val lastError: String? = null,
+) {
+    companion object {
+        val DEFAULT_WAKE_WORDS = listOf(
+            "nihaoxiaozhi",
+            "sophia",
+            "hiandy",
+            "hijason",
+            "hijoy",
+            "hitelly",
+            "hijolly",
+            "xiaoyutongxue",
+            "haixiaoou",
+            "haixiaoxiang",
+            "haixiaowu",
+            "hixiaoxing",
+            "himiaomiao",
+        )
+    }
+}
+
+/** 端侧任务执行器：将 LocalAgentRuntime 动作绑定到纯鼠标 PointerExecutor、免键盘 TextInputRouter 与全局急停。 */
+internal class PeripheralActuator(
+    private val clientProvider: () -> BleHidClient?,
+    private val pointerProvider: () -> PointerExecutor?,
+    private val textRouterProvider: () -> TextInputRouter?,
+    private val launcher: (String) -> Boolean,
+    private val stop: HardStopController,
+    private val sleeper: (Long) -> Unit = { Thread.sleep(it) },
+) : Actuator {
+    override fun execute(action: AgentAction): ExecutionResult {
+        if (stop.isStopped()) return ExecutionResult(false, "已急停")
+        return try {
+            dispatchAction(action)
+        } catch (e: ExecutorAborted) {
+            ExecutionResult(false, e.message ?: "外设执行中止")
+        } catch (e: TextInputException) {
+            ExecutionResult(false, e.message ?: "文字输入失败")
+        } catch (e: HidLinkException) {
+            ExecutionResult(false, e.message ?: "外设通信失败")
+        } catch (e: Exception) {
+            ExecutionResult(false, e.message ?: "执行异常")
+        }
+    }
+
+    override fun releaseAll() {
+        runCatching { clientProvider()?.emergencyStop() }
+    }
+
+    private fun dispatchAction(action: AgentAction): ExecutionResult = when (action) {
+        is AgentAction.Tap -> runPointer { it.tap(action.x, action.y) }
+        is AgentAction.LongPress -> runPointer { it.longPress(action.x, action.y, DEFAULT_HOLD_MS) }
+        is AgentAction.Swipe -> runPointer {
+            it.swipe(action.x1, action.y1, action.x2, action.y2, action.durationMs)
+        }
+        is AgentAction.Type -> runText { it.dispatch(action.text) }
+        is AgentAction.Key -> handleKey(action.combo)
+        is AgentAction.Launch -> if (launcher(action.packageName)) {
+            ExecutionResult(true)
+        } else {
+            ExecutionResult(false, "无法打开目标应用：${action.packageName}")
+        }
+        is AgentAction.Wait -> {
+            waitCancellably(action.ms.toLong())
+            ExecutionResult(!stop.isStopped(), if (stop.isStopped()) "已急停" else "")
+        }
+        AgentAction.Back -> runClient { it.send("back") }
+        AgentAction.Home -> runClient { it.send("homescreen") }
+        AgentAction.Finish -> ExecutionResult(true)
+    }
+
+    private fun handleKey(combo: String): ExecutionResult = when (combo.trim().lowercase()) {
+        "back" -> runClient { it.send("back") }
+        "home", "homescreen" -> runClient { it.send("homescreen") }
+        "enter", "return", "search", "send", "done", "go" -> runText { it.submit() }
+        else -> ExecutionResult(false, "纯鼠标外设不支持实体按键组合：$combo")
+    }
+
+    private inline fun runPointer(block: (PointerExecutor) -> Unit): ExecutionResult {
+        val pointer = pointerProvider() ?: return ExecutionResult(false, "外设未连接，无法执行指针操作")
+        block(pointer)
+        return ExecutionResult(true)
+    }
+
+    private inline fun runClient(block: (BleHidClient) -> Unit): ExecutionResult {
+        val client = clientProvider() ?: return ExecutionResult(false, "外设未连接，无法发送指令")
+        block(client)
+        return ExecutionResult(true)
+    }
+
+    private inline fun runText(block: (TextInputRouter) -> Any?): ExecutionResult {
+        val router = textRouterProvider() ?: return ExecutionResult(false, "文字输入路由未就绪")
+        block(router)
+        return ExecutionResult(true)
+    }
+
+    private fun waitCancellably(ms: Long) {
+        var remaining = ms.coerceAtLeast(0L)
+        while (remaining > 0L && !stop.isStopped()) {
+            val chunk = minOf(remaining, WAIT_SLICE_MS)
+            sleeper(chunk)
+            remaining -= chunk
+        }
+    }
+
+    private companion object {
+        const val DEFAULT_HOLD_MS = 650
+        const val WAIT_SLICE_MS = 100L
+    }
+}

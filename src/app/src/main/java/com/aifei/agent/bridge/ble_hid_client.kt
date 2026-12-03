@@ -118,6 +118,16 @@ class BleHidClient(
 
     fun status(): HidMode = statusInfo().mode
 
+    fun wakeList(): WakeWordCatalog = HidProtocol.parseWakeList(send("wake_list"))
+
+    fun wakeSet(wordId: String): Boolean {
+        val normalized = wordId.trim()
+        if (normalized.isEmpty() || normalized.any { it.isWhitespace() }) {
+            throw HidLinkException("非法唤醒词标识: $wordId")
+        }
+        return send("wake_set $normalized") == "ok"
+    }
+
     /** 急停可越过正在等待应答的手势，且不占普通待发队列。 */
     fun emergencyStop() {
         val id = synchronized(stateLock) {

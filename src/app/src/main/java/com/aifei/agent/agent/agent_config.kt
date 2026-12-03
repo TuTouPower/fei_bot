@@ -8,19 +8,29 @@ internal data class AgentConfig(
     val vlmBaseUrl: String = "",
     val vlmApiKey: String = "",
     val vlmModel: String = "",
+    val hidToken: String = "",
+    val wakeWord: String = "",
     val maxSteps: Int = DEFAULT_MAX_STEPS,
     val stuckThreshold: Int = DEFAULT_STUCK_THRESHOLD,
     val maxHistory: Int = DEFAULT_MAX_HISTORY,
     val historyMaxAgeDays: Int = DEFAULT_HISTORY_MAX_AGE_DAYS,
     val screenshotMaxAgeDays: Int = DEFAULT_SCREENSHOT_MAX_AGE_DAYS,
 ) {
+    fun isStandaloneReady(): Boolean = validationError() == null
     fun validationError(): String? = when {
         vlmBaseUrl.isBlank() || vlmApiKey.isBlank() || vlmModel.isBlank() -> "缺少多模态模型配置"
+        !isHttpUrl(vlmBaseUrl) -> "多模态接口地址须以 http:// 或 https:// 开头"
+        asrBaseUrl.isNotBlank() && !isHttpUrl(asrBaseUrl) -> "语音接口地址须以 http:// 或 https:// 开头"
         maxSteps !in 1..MAX_STEPS_LIMIT -> "步数上限需在 1..$MAX_STEPS_LIMIT"
         stuckThreshold !in 1..maxSteps -> "无变化阈值需在 1..$maxSteps"
         maxHistory < 1 -> "历史条数上限须为正数"
         historyMaxAgeDays < 1 || screenshotMaxAgeDays < 1 -> "清理天数须为正数"
         else -> null
+    }
+
+    private fun isHttpUrl(raw: String): Boolean {
+        val trimmed = raw.trim().lowercase()
+        return trimmed.startsWith("http://") || trimmed.startsWith("https://")
     }
 
     fun vlmEndpoint(): String = endpoint(vlmBaseUrl, "/v1/chat/completions")

@@ -12,7 +12,7 @@
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="端侧 Agent 设置"
+            android:text="端侧 Agent 与外设设置"
             android:textColor="@color/text_primary"
             android:textSize="20sp"
             android:textStyle="bold" />
@@ -29,6 +29,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:hint="Base URL"
+            android:importantForAutofill="no"
             android:inputType="textUri" />
 
         <EditText
@@ -36,6 +37,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:hint="API Key（系统加密存储）"
+            android:importantForAutofill="no"
             android:inputType="textPassword" />
 
         <EditText
@@ -43,6 +45,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:hint="模型名"
+            android:importantForAutofill="no"
             android:inputType="text" />
 
         <TextView
@@ -57,6 +60,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:hint="Base URL"
+            android:importantForAutofill="no"
             android:inputType="textUri" />
 
         <EditText
@@ -64,6 +68,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:hint="API Key（系统加密存储）"
+            android:importantForAutofill="no"
             android:inputType="textPassword" />
 
         <EditText
@@ -71,6 +76,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:hint="模型名"
+            android:importantForAutofill="no"
             android:inputType="text" />
 
         <EditText
@@ -78,7 +84,53 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:hint="最大步数"
+            android:importantForAutofill="no"
             android:inputType="number" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="单板外设连接与板载唤醒词"
+            android:textColor="@color/text_secondary" />
+
+        <TextView
+            android:id="@+id/tvPeripheralStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="外设未连接"
+            android:textColor="@color/text_primary" />
+
+        <EditText
+            android:id="@+id/etHidToken"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="外设鉴权口令（HID Token，系统加密存储）"
+            android:importantForAutofill="no"
+            android:inputType="textPassword" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnConnectPeripheral"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="连接外设并读取唤醒词" />
+
+        <Spinner
+            android:id="@+id/spinnerWakeWord"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnApplyWakeWord"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="切换板载唤醒词" />
 
         <TextView
             android:layout_width="match_parent"
@@ -131,6 +183,6 @@
             style="@style/Widget.Material3.Button.OutlinedButton"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="硬急停（HID 接缝待 t036）" />
+            android:text="硬急停（中止任务并释放外设）" />
     </LinearLayout>
 </ScrollView>
