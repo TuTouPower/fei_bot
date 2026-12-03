@@ -9,6 +9,8 @@ import sys
 import time
 from pathlib import Path
 
+from agent_runtime_common import load_properties
+
 ROOT = Path(__file__).resolve().parent.parent
 logger = logging.getLogger(__name__)
 
@@ -54,20 +56,8 @@ def parse_hid_status(status):
     }
 
 
-def load_properties():
-    values = {}
-    path = ROOT / "src" / "local.properties"
-    if path.exists():
-        for line in path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                key, value = line.split("=", 1)
-                values[key.strip()] = value.strip()
-    return values
-
-
 def bridge_config(host=None, port=None, token=None):
-    props = load_properties()
+    props = load_properties(ROOT)
     host = host or os.environ.get("HID_HOST") or props.get("hid.host", "")
     port = port or os.environ.get("HID_PORT") or props.get("hid.port", "7203")
     token = token or os.environ.get("HID_TOKEN") or props.get("hid.token", "")

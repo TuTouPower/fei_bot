@@ -3,14 +3,9 @@ from dataclasses import dataclass
 
 import pytest
 
-from agent_runtime import (
-    AgentRuntime,
-    AgentRuntimeError,
-    RuntimeConfig,
-    UiObservation,
-    detect_high_risk,
-    package_allowed,
-)
+from agent_runtime import AgentRuntime, RuntimeConfig
+from agent_runtime_common import AgentRuntimeError
+from agent_runtime_observation import UiObservation, detect_high_risk, package_allowed
 
 
 @dataclass

@@ -9,8 +9,8 @@ fei_bot 当前以「脱离电脑的端侧随身语音 AI 助手」为默认生�
 |手机端 App|`src/app`|默认独立助手形态：NFC/USB 物理拉起后自检并自愈无障碍绑定，进入零轮询独立待命；任务期按需无障碍取帧与读窗口，经 `LocalAgentRuntime` / `StandaloneAgentHost` 完成端侧加密存储、第 0 层 Intent 直达、VLM 决策、安全护栏、`PeripheralActuator` 外设执行与免键盘文字输入，以及 `StandaloneVoiceRuntime` 语音收发与离线中文 TTS 播报；开发调试区可选开启 HTTPS 画面推流供 Mac 回归|
 |测试 App|`src/testapp`|常见手机能力的回归靶场：列表、表单、上传、相机、标签页、弹窗、WebView、媒体、画板、输入检测|
 |ESP32-S3 合一固件|`src/firmware/hid_bridge`|USB 绝对 HID、BLE 多点直驱绝对触控 + 相对鼠标回退、私有 BLE 控制与音频服务。核心 0 负责采音、WakeNet9、VAD 和 ADPCM，核心 1 负责 HID。Wi-Fi TCP 由开发开关启用|
-|Mac 编排|`scripts/`|画面接收端（`screen_receiver.py`）、HID 客户端（`hid_client.py`）、决策编排运行时（`agent_runtime.py`，观察复核、动作与回读、模型客户端分列 `agent_runtime_*.py`）与中文输入路由（`chinese_input.py`）|
-|测试|`tests/`|`unit/` 离线单测；`e2e/` 设备回归（`test_testapp.py`、`run_regression.py`）、兼容入口（`e2e_agent.py`）、模拟桥（`mock_hid_bridge.py`）|
+|Mac 编排|`scripts/`|画面接收端（`screen_receiver.py`）、HID 客户端（`hid_client.py`）、决策编排运行时（`agent_runtime.py`，仅暴露编排循环；常量/配置、观察复核、动作与回读、模型客户端分别从 `agent_runtime_common.py` / `agent_runtime_observation.py` / `agent_runtime_action.py` / `agent_runtime_model.py` 直接导入）与中文输入路由（`chinese_input.py`）|
+|测试|`tests/`|`unit/` 离线单测；`e2e/` 设备回归（`test_testapp.py`、`run_regression.py`）、设备编排入口（`e2e_agent.py`）、共享 ADB 层（`adb_common.py`）与模拟桥（`mock_hid_bridge.py`）|
 |模板工具链|`.repo_template/`|task 状态机、模板同步、hooks、契约测试|
 
 ## 数据流

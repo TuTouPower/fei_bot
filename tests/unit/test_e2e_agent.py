@@ -10,18 +10,17 @@ import pytest
 
 import e2e_agent
 
+from agent_runtime_action import describe, element_signature
+from agent_runtime_common import TEST_APP
+from agent_runtime_model import WorkBuddyClient, clamp_int, normalize_decision
+from agent_runtime_observation import UiObservation, package_allowed
 from hid_client import BridgeError
 
 from e2e_agent import (
     Adb,
     E2EError,
     HidGestures,
-    clamp_int,
-    describe,
-    element_signature,
     frame_is_fresh,
-    normalize_decision,
-    package_allowed,
 )
 
 
@@ -772,13 +771,13 @@ class _CliRuntimeApp:
         self._sequence = 0
 
     def ui_state(self):
-        return e2e_agent.UiObservation(e2e_agent.TEST_APP, True, 1000, 1000)
+        return UiObservation(TEST_APP, True, 1000, 1000)
 
     def ui_elements(self, width, height):
         return [
             {
                 "label": "当前页面：首页",
-                "package": e2e_agent.TEST_APP,
+                "package": TEST_APP,
                 "resource_id": "",
                 "text": "当前页面：首页",
                 "class": "TextView",
@@ -805,7 +804,7 @@ class _CliRuntimeApp:
     require_device = ensure_test_app = ensure_accessibility = home = start_test_app = stop_sharing = lambda self: None
 
 
-class _CliWorkBuddy(e2e_agent.WorkBuddy):
+class _CliWorkBuddy(WorkBuddyClient):
     def __init__(self, *args, **kwargs):
         pass
 
@@ -907,7 +906,7 @@ def test_main_real_blocked_runtime_exits_one(cli_runtime, monkeypatch, tmp_path,
     risk_elements = [
         {
             "label": "确认支付",
-            "package": e2e_agent.TEST_APP,
+            "package": TEST_APP,
             "resource_id": "",
             "text": "确认支付",
             "class": "Button",
@@ -1063,7 +1062,7 @@ def test_hid_gestures_ble_rel_executes_execute_action_input_text_with_keyboard_f
     monkeypatch.setattr(hid_client.time, "sleep", lambda *_: None)
     monkeypatch.setenv("AIFEI_REL_MOUSE_GAIN", "2.0")
     adb = Mock()
-    adb.current_package.return_value = e2e_agent.TEST_APP
+    adb.current_package.return_value = TEST_APP
     bridge = _bridge_with_mode("ble_rel", keyboard=True)
     sent = []
     bridge.send.side_effect = lambda cmd: sent.append(cmd) or "ok"

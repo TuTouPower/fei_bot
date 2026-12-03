@@ -2,36 +2,26 @@
 import argparse
 import json
 import re
-import shlex
 import socket
-import subprocess
 import sys
+from pathlib import Path
 
-ADB_BIN = "adb"
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+from adb_common import AdbBase, TEST_APP
 
 
-class Adb:
+class Adb(AdbBase):
     def __init__(self, serial=None):
-        self.serial = serial or None
+        super().__init__(serial=serial, error_cls=RuntimeError)
         self.screen = None
         self.last_pixel = (0, 0)
 
-    def command(self, *args, check=True):
-        command = [ADB_BIN]
-        if self.serial:
-            command.extend(["-s", self.serial])
-        command.extend(args)
-        result = subprocess.run(command, capture_output=True, text=True, timeout=30)
-        if check and result.returncode != 0:
-            raise RuntimeError(result.stderr.strip() or result.stdout.strip())
-        return result.stdout.strip()
-
-    def shell(self, command):
-        return self.command("shell", command)
-
     def screen_size(self):
         if self.screen is None:
-            output = self.shell("wm size")
+            output = self.shell_text("wm size")
             match = re.search(r"Physical size:\s*(\d+)x(\d+)", output) or re.search(r"(\d+)x(\d+)", output)
             if not match:
                 raise RuntimeError("无法读取屏幕分辨率")
@@ -47,37 +37,24 @@ class Adb:
 
     def tap(self, x, y):
         px, py = self.pixel(x, y)
-        self.shell(f"input tap {px} {py}")
+        self.tap_pixel(px, py)
 
     def swipe(self, x1, y1, x2, y2, duration):
         px1, py1 = self.pixel(x1, y1)
         px2, py2 = self.pixel(x2, y2)
-        self.shell(f"input swipe {px1} {py1} {px2} {py2} {int(duration)}")
+        self.swipe_pixel(px1, py1, px2, py2, int(duration))
 
     def hold(self, x, y, ms):
         px, py = self.pixel(x, y)
-        self.shell(f"input swipe {px} {py} {px} {py} {int(ms)}")
-
-    def current_package(self):
-        output = self.shell("dumpsys window")
-        for line in output.splitlines():
-            if "mCurrentFocus=" in line or "mFocusedApp=" in line:
-                match = re.search(r"u0 ([A-Za-z0-9._]+)/", line)
-                if match:
-                    return match.group(1)
-        return "unknown"
+        self.swipe_pixel(px, py, px, py, int(ms))
 
     def type_text(self, text):
-        if self.current_package() == "com.aifei.testapp":
-            self.command(
-                "shell",
-                f"am broadcast -a com.aifei.testapp.action.SET_TEXT "
-                f"-n com.aifei.testapp/.TestTextReceiver --es text {shlex.quote(text)}",
-            )
+        if self.current_package() == TEST_APP:
+            self.send_testapp_text(text, check=True)
             return
         if any(ord(char) > 127 for char in text):
             raise RuntimeError("mock 非测试 App 只支持 ASCII")
-        self.shell("input text " + shlex.quote(text.replace(" ", "%s")))
+        self.input_ascii_text(text)
 
     def key(self, combo):
         mapping = {
@@ -97,11 +74,11 @@ class Adb:
         name = mapping.get(combo.lower().strip())
         if not name:
             raise RuntimeError(f"mock 不支持按键 {combo}")
-        self.shell(f"input keyevent {name}")
+        self.keyevent(name)
 
     def click(self):
         px, py = self.last_pixel
-        self.shell(f"input tap {px} {py}")
+        self.tap_pixel(px, py)
 
 
 class MockBridge:
@@ -167,10 +144,10 @@ class MockBridge:
             self.adb.key(arg)
             return "ok"
         if name == "homescreen":
-            self.adb.shell("input keyevent KEYCODE_HOME")
+            self.adb.keyevent("KEYCODE_HOME")
             return "ok"
         if name == "back":
-            self.adb.shell("input keyevent KEYCODE_BACK")
+            self.adb.keyevent("KEYCODE_BACK")
             return "ok"
         if name == "click":
             self.adb.click()

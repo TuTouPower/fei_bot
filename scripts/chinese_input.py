@@ -180,21 +180,18 @@ def split_text_segments(text: str) -> list[TextSegment]:
 
 
 def lookup_pinyin(char: str, custom_lookup: Optional[Callable[[str], Optional[str]]] = None) -> Optional[str]:
-    """查询单个汉字的拼音（不含声调）。"""
+    """查询单个汉字的拼音（不含声调）：pypinyin 可用时作为唯一权威，仅未安装时回退内置常用字表。"""
     if custom_lookup is not None:
         result = custom_lookup(char)
         if result:
             return result
-    if char in COMMON_PINYIN_MAP:
-        return COMMON_PINYIN_MAP[char]
     try:
         from pypinyin import Style, lazy_pinyin  # type: ignore
-
-        items = lazy_pinyin(char, style=Style.NORMAL)
-        if items and items[0] and items[0].isascii():
-            return items[0].lower()
     except ImportError:
-        pass
+        return COMMON_PINYIN_MAP.get(char)
+    items = lazy_pinyin(char, style=Style.NORMAL)
+    if items and items[0] and items[0].isascii():
+        return items[0].lower()
     return None
 
 

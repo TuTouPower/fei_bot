@@ -5,10 +5,11 @@ from types import SimpleNamespace
 
 import pytest
 
+import adb_common
 import test_testapp as regression
 
 
-class DeviceUi:
+class DeviceUi(adb_common.AdbBase):
     def __init__(self, defect=None, *, override_size=False):
         self.defect = defect
         self.override_size = override_size

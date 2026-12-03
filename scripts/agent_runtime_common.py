@@ -45,3 +45,16 @@ SYSTEM_UI_PACKAGES = frozenset(
 )
 
 ALLOWED_PACKAGES = frozenset({TEST_APP}) | SYSTEM_UI_PACKAGES
+
+
+def load_properties(root: Path = ROOT) -> dict[str, str]:
+    """读取 src/local.properties 中的键值对（Mac 侧唯一属性解析实现）。"""
+    values: dict[str, str] = {}
+    path = root / "src" / "local.properties"
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                key, value = line.split("=", 1)
+                values[key.strip()] = value.strip()
+    return values

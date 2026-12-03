@@ -7,8 +7,12 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPT_DIR))
-from e2e_agent import Adb, TEST_APP
+SCRIPTS_DIR = SCRIPT_DIR.parents[1] / "scripts"
+for _path in (SCRIPTS_DIR, SCRIPT_DIR):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
+from agent_runtime_common import TEST_APP
+from e2e_agent import Adb
 
 TESTS = []
 
@@ -112,14 +116,13 @@ class Ui:
 
     def tap_node(self, node):
         x, y = node.center
-        self.adb.shell(f"input tap {x} {y}")
+        self.adb.tap_pixel(x, y)
 
     def tap_class(self, class_part):
         node = self.find_class(class_part)
         if node is None:
             raise AssertionError(f"找不到控件 {class_part}")
-        x, y = node.center
-        self.adb.shell(f"input tap {x} {y}")
+        self.tap_node(node)
 
     def input(self, text):
         self.adb.input_text(text)
@@ -139,14 +142,14 @@ class Ui:
         if node is None:
             raise AssertionError(f"找不到「{text}」")
         x, y = node.center
-        self.adb.shell(f"input swipe {x} {y} {x} {y} {ms}")
+        self.adb.swipe_pixel(x, y, x, y, ms)
 
     def swipe_node(self, text, dx, dy, ms=300):
         node = self.find(text)
         if node is None:
             raise AssertionError(f"找不到「{text}」")
         x, y = node.center
-        self.adb.shell(f"input swipe {x} {y} {x + dx} {y + dy} {ms}")
+        self.adb.swipe_pixel(x, y, x + dx, y + dy, ms)
 
     def scroll_to(self, text, *, down=True):
         node = self.find(text)
@@ -162,7 +165,7 @@ class Ui:
         if not down:
             start, end = end, start
         for _ in range(4):
-            self.adb.shell(f"input swipe {x} {start} {x} {end} 300")
+            self.adb.swipe_pixel(x, start, x, end, 300)
             node = self.find(text)
             if node is not None:
                 return node
@@ -228,7 +231,7 @@ def test_form(suite):
     if len(edit_texts) < 2:
         raise AssertionError("表单输入框不足两个")
     x, y = edit_texts[1].center
-    suite.adb.shell(f"input tap {x} {y}")
+    suite.adb.tap_pixel(x, y)
     ui.input("hello")
     ui.wait_text("hello")
     ui.tap("同意测试条款")
@@ -256,7 +259,7 @@ def test_input_probe(suite):
     if pad is None:
         raise AssertionError("找不到触摸区域")
     x, y = pad.center
-    suite.adb.shell(f"input tap {x} {y}")
+    suite.adb.tap_pixel(x, y)
     ui.wait_text("TOUCHSCREEN", timeout=4)
     probe = suite.adb.run("exec-out", "run-as", TEST_APP, "cat", "files/input_probe.jsonl")
     if "TOUCHSCREEN" not in probe:
@@ -297,7 +300,7 @@ def test_controls(suite):
     cancel = ui.any_text(["取消", "Cancel"], timeout=4)
     if cancel is not None:
         x, y = cancel.center
-        suite.adb.shell(f"input tap {x} {y}")
+        suite.adb.tap_pixel(x, y)
     else:
         ui.back()
     ui.wait_text("控件与弹窗")
@@ -305,7 +308,7 @@ def test_controls(suite):
     cancel = ui.any_text(["取消", "Cancel"], timeout=4)
     if cancel is not None:
         x, y = cancel.center
-        suite.adb.shell(f"input tap {x} {y}")
+        suite.adb.tap_pixel(x, y)
     else:
         ui.back()
     ui.wait_text("控件与弹窗")
@@ -391,7 +394,7 @@ def test_media(suite):
     left, _, right, _ = gallery.bounds
     _, y = gallery.center
     inset = (right - left) // 8
-    suite.adb.shell(f"input swipe {right - inset} {y} {left + inset} {y} 300")
+    suite.adb.swipe_pixel(right - inset, y, left + inset, y, 300)
     ui.wait_text("画廊第 2 页", contains=False)
 
 
@@ -405,7 +408,7 @@ def test_canvas(suite):
         raise AssertionError("找不到画板")
     x1, y1, x2, y2 = canvas.bounds
     cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
-    suite.adb.shell(f"input swipe {cx - 150} {cy} {cx + 150} {cy} 400")
+    suite.adb.swipe_pixel(cx - 150, cy, cx + 150, cy, 400)
     ui.wait_text("画线")
     ui.tap("撤销")
     ui.wait_text("已撤销")
