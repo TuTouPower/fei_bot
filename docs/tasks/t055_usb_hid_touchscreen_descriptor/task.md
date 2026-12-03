@@ -64,7 +64,7 @@
 
 <!-- /规范 -->
 
-- Android `EventHub` 对同一 USB 复合接口下 Digitizer Touch Screen 与独立滚轮报告的分类及 `-keyb/v/h` 行为：`UNVERIFIED-BLOCKING`，须在魅族 20 真机物理插线后通过 `dumpsys input`、`dumpsys activity` 与 `TestInputProbeActivity` 实测确认。
+- Android `EventHub` 对同一 USB 复合接口下 Digitizer Touch Screen 与独立滚轮报告的分类及 `-keyb/v/h` 行为：`UNVERIFIED-SPIKE`，需在实现并刷入实验固件后于魅族 20 真机物理插线通过 `dumpsys input`、`dumpsys activity` 与 `TestInputProbeActivity` 实测确认（按用户安排置于最终插线验证阶段）。
 
 ### 风险与回退
 

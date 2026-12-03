@@ -65,7 +65,7 @@
 
 <!-- /规范 -->
 
-- `esp32:esp32@4.0.0` 默认预编译 Bootloader 是否启用 `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`（决定 `esp_ota_mark_app_valid_cancel_rollback()` 在崩溃时是否自动硬件回滚）：`UNVERIFIED-BLOCKING`，开工前须核查已安装核心的 `sdkconfig`/bootloader 行为并形成验证结论（若未启用则确定定制 bootloader 或确认双阶段验证策略）。
+- `esp32:esp32@4.0.0` 默认预编译 Bootloader 是否启用 `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`（决定 `esp_ota_mark_app_valid_cancel_rollback()` 在崩溃时是否自动硬件回滚）：已核实（2026-12-03 核查本机 `esp32s3-libs/4.0.0/sdkconfig`、`opi_opi/include/sdkconfig.h`、`bootloader_qio_80m.elf` 与 `cores/esp32/esp32-hal-misc.c`）。结论：`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` 与 `CONFIG_APP_ROLLBACK_ENABLE=y` 均已启用，Bootloader 支持 `ESP_OTA_IMG_PENDING_VERIFY` 自动回滚；且 Arduino 核心的 `initArduino()` 会在 `setup()` 前默认调用 `verifyOta()`（返回 `true`）自动确认镜像有效，因此固件必须覆盖 `verifyRollbackLater()` 返回 `true`，延迟至 BLE/HID 自检完成后再显式调用 `esp_ota_mark_app_valid_cancel_rollback()`。
 - 魅族 20 BLE GATT 持续写分块流控与速率上限（带响应 Write vs 窗口确认 Write Without Response 在不断链且不触发看门狗下的吞吐）：`UNVERIFIED-SPIKE`，在真机实测确定安全块大小与窗口确认机制。
 
 ### 风险与回退
