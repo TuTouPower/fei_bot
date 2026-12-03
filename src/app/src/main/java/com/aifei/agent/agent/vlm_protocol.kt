@@ -15,6 +15,11 @@ internal data class ObservationView(
     val locked: Boolean = false,
     val secureFrame: Boolean = false,
     val passwordField: Boolean = false,
+    val lastActionSummary: String? = null,
+    val screenChangedSinceLastAction: Boolean? = null,
+    val callBannerPresent: Boolean = false,
+    val callBannerHint: String? = null,
+    val selfAppForeground: Boolean = false,
 )
 
 internal sealed class AgentAction {
@@ -47,12 +52,21 @@ internal object VlmRequestBuilder {
 {"thought":"简短理由","risk":false,"frame_seq":<本次输入的帧序号>,"action":{"type":"tap|long_press|swipe|type|key|launch|wait|back|home|finish","x":0,"y":0,"x2":0,"y2":0,"duration_ms":350,"text":"","combo":"","package":"","ms":200}}
 外设默认纯鼠标且无实体键盘：输入文字请直接输出 type（由端侧按直填→鼠标点粘贴菜单→屏幕按键完成），切勿依赖 Ctrl+V 或实体回车；遇到页面自带数字盘时可用 tap 逐键点击，提交/确认优先点击页面上的搜索/发送/提交按钮或屏幕软键盘右下角动作键。
 仅在用户需要本人操作时输出 {"ask_user":"需要你确认的问题","frame_seq":<帧序号>}；任务完成时用 finish 并在 reply 填写结果。
-检测到支付、转账、密码、删除或受保护界面时置 risk=true，不得给出输入动作。
+检测到支付、转账、密码、删除、受保护界面或全屏来电接听页时置 risk=true，绝不代接或代挂来电；顶栏出现来电悬浮横幅时严禁点击横幅区域。
+若当前前台为本助手自身应用（com.aifei.agent），禁止对本应用界面元素下发点击或输入动作，只能输出 home 回桌面、launch 切往目标应用或 finish。
+若上下文提示「上一步动作后画面是否变化：否」，严禁假装操作成功或直接汇报已完成，应核对原因并调整位置或动作。
 """.trimIndent()
 
     fun systemPrompt(scopeMode: AgentScopeMode): String {
         val scopeRule = when (scopeMode) {
-            AgentScopeMode.DAILY -> "当前为日常使用模式：允许操作常规第三方应用与系统界面；仅在锁屏、受保护界面、密码框或涉及支付、转账、密码、删除等高风险动作时置 risk=true。"
+            AgentScopeMode.DAILY -> """
+当前为日常使用模式：允许操作常规第三方应用与系统界面；仅在锁屏、受保护界面、密码框、来电界面或涉及支付、转账、密码、删除等高风险动作时置 risk=true。
+日常应用实战防坑规范：
+1. 开屏广告、领券或促销弹窗：只点击外侧关闭按钮「×」或「跳过」，严禁点击弹窗卡片主体或立即领取按钮以免误跳转；
+2. 订单或商品列表卡片：点击卡片中部正文或金额区进入详情，避开顶部店铺名称、头像或进店链接；
+3. 系统权限请求弹窗（定位、相册、通知、通讯录等）：默认点击「不允许 / 暂不 / 仅本次拒绝」，除非用户任务明确要求开启该权限；
+4. 滑动幅度区分：普通信息流或商品/订单列表采用小于半屏的短距离滑动（如纵向位移 250~400）防漏项，仅短视频全屏流才使用长距离翻页滑动（纵向位移 600 以上）。
+""".trimIndent()
             AgentScopeMode.DEV_TEST -> "当前为开发测试模式：只允许操作测试 App com.aifei.testapp 与系统界面；其他包一律 risk=true。"
         }
         return "$BASE_SYSTEM_PROMPT\n$scopeRule"
@@ -76,6 +90,18 @@ internal object VlmRequestBuilder {
             append('\n')
             append("锁屏：").append(observation.locked).append("；受保护帧：").append(observation.secureFrame)
             append("；密码框：").append(observation.passwordField).append('\n')
+            append("上一步动作：").append(observation.lastActionSummary ?: "无（首步）").append('\n')
+            when (observation.screenChangedSinceLastAction) {
+                true -> append("上一步动作后画面是否变化：是\n")
+                false -> append("上一步动作后画面是否变化：否（画面未变化，严禁假装操作成功或虚构已完成，请核对位置或改用其他操作）\n")
+                null -> append("上一步动作后画面是否变化：无（首步）\n")
+            }
+            if (observation.selfAppForeground || AgentPackages.isSelfPackage(observation.foregroundPackage)) {
+                append("安全提示：当前前台为本助手自身界面，禁止点击或输入自身界面元素，请改用 home 或 launch 切往目标应用。\n")
+            }
+            if (observation.callBannerPresent || !observation.callBannerHint.isNullOrBlank()) {
+                append("安全提示：").append(observation.callBannerHint ?: "顶栏存在来电悬浮横幅，严禁点击横幅区域").append('\n')
+            }
             if (observation.elements.isNotEmpty()) {
                 append("界面元素：").append(observation.elements.joinToString(" | ")).append('\n')
             }

@@ -119,7 +119,7 @@ internal class PeripheralActuator(
         is AgentAction.Swipe -> runPointer {
             it.swipe(action.x1, action.y1, action.x2, action.y2, action.durationMs)
         }
-        is AgentAction.Type -> runText { it.dispatch(action.text) }
+        is AgentAction.Type -> handleType(action.text)
         is AgentAction.Key -> handleKey(action.combo)
         is AgentAction.Launch -> if (launcher(action.packageName)) {
             ExecutionResult(true)
@@ -133,6 +133,17 @@ internal class PeripheralActuator(
         AgentAction.Back -> runClient { it.send("back") }
         AgentAction.Home -> runClient { it.send("homescreen") }
         AgentAction.Finish -> ExecutionResult(true)
+    }
+
+    private fun handleType(text: String): ExecutionResult {
+        val router = textRouterProvider() ?: return ExecutionResult(false, "文字输入路由未就绪")
+        val route = router.dispatch(text)
+        val committed = route != com.aifei.agent.input.InputRoute.EMPTY
+        return ExecutionResult(
+            ok = true,
+            reason = if (committed) "" else "输入内容为空，未执行上屏",
+            textCommitted = committed,
+        )
     }
 
     private fun handleKey(combo: String): ExecutionResult = when (combo.trim().lowercase()) {

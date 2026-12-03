@@ -1,0 +1,17 @@
+{
+  "tid": "t051",
+  "attempt": 1,
+  "execution_id": "f78c64a03ab446c8a1388f103c7cabf1",
+  "status": "done",
+  "branch": "t051_agent_superapp_guardrails_and_presend",
+  "base_sha": "6b57bf9e313c6bd07d61481123e563247c744bf1",
+  "spec_source_sha": "6b57bf9e313c6bd07d61481123e563247c744bf1",
+  "tests": "Python 语法检查通过，`pytest tests/unit -q` 467 通过；Android `:app:testDebugUnitTest`（229 通过）、`:testapp:testDebugUnitTest`（19 通过）、`:testapp:processReleaseMainManifest`、`assembleDebug`、`lintDebug` 全部通过；模板契约 393 通过、1 跳过。",
+  "blackbox": "通过 Robolectric + OkHttp 拦截器驱动真实 `LocalAgentController`、`AccessibilityUiObserver`、`TextInputRouter` 与 `PeripheralActuator` 验证来电暂停、自身界面防自噬、未上屏拦截重填与同目标防重发全链路；魅族 20 当前处于锁屏状态（`showing=true`），按 `testing.md` 设备不可用分支执行软件门禁与离线回归单测（`test_e2e_regression.py` 已含于 467 项 Python 单测通过）。",
+  "review": "Round 2 独立代码与测试复审均 PASS（`reviewed_scope: 07b34dcb1d91c13c`，代码轴 0 finding，测试轴 0 blocking / 1 minor `t051_test_f003` 登记 `p040`，AC-001..AC-003 全部 `TICK-VALID`）。",
+  "review_scope": "07b34dcb1d91c13c",
+  "pending": [
+    "p040"
+  ],
+  "findings": []
+}
